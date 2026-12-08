@@ -1,26 +1,19 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { useRef } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiPeer, ApiTypeStory } from '../../../api/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
 
-import {
-  getSenderTitle,
-  getStoryMediaHash,
-} from '../../../global/helpers';
+import { getPeerTitle } from '../../../global/helpers/peers';
 import buildClassName from '../../../util/buildClassName';
-import { getPictogramDimensions } from '../helpers/mediaDimensions';
-import { getPeerColorClass } from '../helpers/peerColor';
 import renderText from '../helpers/renderText';
 
 import { useFastClick } from '../../../hooks/useFastClick';
-import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
 
+import CompactMediaPreview, { canRenderCompactMediaPreview } from '../CompactMediaPreview';
 import Icon from '../icons/Icon';
+import PeerColorWrapper from '../PeerColorWrapper';
 
 import './EmbeddedMessage.scss';
 
@@ -30,36 +23,31 @@ type OwnProps = {
   noUserColors?: boolean;
   isProtected?: boolean;
   observeIntersectionForLoading?: ObserveFn;
+  observeIntersectionForPlaying?: ObserveFn;
   onClick: NoneToVoidFunction;
 };
 
 const NBSP = '\u00A0';
 
-const EmbeddedStory: FC<OwnProps> = ({
+const EmbeddedStory = ({
   story,
   sender,
   noUserColors,
   isProtected,
   observeIntersectionForLoading,
+  observeIntersectionForPlaying,
   onClick,
-}) => {
+}: OwnProps) => {
   const { showNotification } = getActions();
 
-  const lang = useOldLang();
-
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  const isIntersecting = useIsIntersecting(ref, observeIntersectionForLoading);
+  const lang = useLang();
   const isFullStory = story && 'content' in story;
   const isExpiredStory = story && 'isDeleted' in story;
-  const isVideoStory = isFullStory && Boolean(story.content.video);
-  const title = isFullStory ? 'Story' : (isExpiredStory ? 'ExpiredStory' : 'Loading');
+  const title = isFullStory ? 'AttachStory' : (isExpiredStory ? 'ExpiredStory' : 'Loading');
 
-  const mediaBlobUrl = useMedia(isFullStory && getStoryMediaHash(story, 'pictogram'), !isIntersecting);
-  const mediaThumbnail = isVideoStory ? story.content.video!.thumbnail?.dataUri : undefined;
-  const pictogramUrl = mediaBlobUrl || mediaThumbnail;
+  const hasPictogram = isFullStory && canRenderCompactMediaPreview(story.content);
 
-  const senderTitle = sender ? getSenderTitle(lang, sender) : undefined;
+  const senderTitle = sender ? getPeerTitle(lang, sender) : undefined;
   const handleFastClick = useLastCallback(() => {
     if (story && !isExpiredStory) {
       onClick();
@@ -73,17 +61,27 @@ const EmbeddedStory: FC<OwnProps> = ({
   const { handleClick, handleMouseDown } = useFastClick(handleFastClick);
 
   return (
-    <div
-      ref={ref}
+    <PeerColorWrapper
+      peerColor={sender?.color}
+      noUserColors={noUserColors}
+      shouldReset
       className={buildClassName(
         'EmbeddedMessage',
-        getPeerColorClass(sender, noUserColors, true),
-        pictogramUrl && 'with-thumb',
+        hasPictogram && 'with-thumb',
       )}
       onClick={handleClick}
       onMouseDown={handleMouseDown}
     >
-      {pictogramUrl && renderPictogram(pictogramUrl, isProtected)}
+      {isFullStory && hasPictogram && (
+        <CompactMediaPreview
+          media={story.content}
+          className="embedded-thumb"
+          isPictogram
+          isProtected={isProtected}
+          observeIntersectionForLoading={observeIntersectionForLoading}
+          observeIntersectionForPlaying={observeIntersectionForPlaying}
+        />
+      )}
       <div className="message-text with-message-color">
         <p className="embedded-text-wrapper">
           {isExpiredStory && (
@@ -96,29 +94,8 @@ const EmbeddedStory: FC<OwnProps> = ({
         </p>
         <div className="message-title">{renderText(senderTitle || NBSP)}</div>
       </div>
-    </div>
+    </PeerColorWrapper>
   );
 };
-
-function renderPictogram(
-  srcUrl: string,
-  isProtected?: boolean,
-) {
-  const { width, height } = getPictogramDimensions();
-
-  return (
-    <div className="embedded-thumb">
-      <img
-        src={srcUrl}
-        width={width}
-        height={height}
-        alt=""
-        className="pictogram"
-        draggable={false}
-      />
-      {isProtected && <span className="protector" />}
-    </div>
-  );
-}
 
 export default EmbeddedStory;

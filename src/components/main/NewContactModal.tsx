@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useRef, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -7,24 +6,24 @@ import { getActions, withGlobal } from '../../global';
 import type { ApiCountryCode, ApiUser, ApiUserStatus } from '../../api/types';
 
 import { getUserStatus } from '../../global/helpers';
-import { selectUser, selectUserStatus } from '../../global/selectors';
+import { selectUser, selectUserFullInfo, selectUserStatus } from '../../global/selectors';
+import { IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
 import { formatPhoneNumberWithCode } from '../../util/phoneNumber';
-import { IS_TOUCH_ENV } from '../../util/windowEnvironment';
+import { DEFAULT_MAX_NOTE_LENGTH } from '../../limits';
 import renderText from '../common/helpers/renderText';
 
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
 import useFlag from '../../hooks/useFlag';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import Avatar from '../common/Avatar';
 import Button from '../ui/Button';
 import Checkbox from '../ui/Checkbox';
 import InputText from '../ui/InputText';
 import Modal from '../ui/Modal';
+import TextArea from '../ui/TextArea';
 
 import './NewContactModal.scss';
-
-const ANIMATION_DURATION = 200;
 
 export type OwnProps = {
   isOpen: boolean;
@@ -36,30 +35,37 @@ type StateProps = {
   user?: ApiUser;
   userStatus?: ApiUserStatus;
   phoneCodeList: ApiCountryCode[];
+  contactNoteLimit: number;
+  noteText?: string;
 };
 
-const NewContactModal: FC<OwnProps & StateProps> = ({
+const NewContactModal = ({
   isOpen,
   userId,
   isByPhoneNumber,
   user,
   userStatus,
   phoneCodeList,
-}) => {
+  contactNoteLimit,
+  noteText,
+}: OwnProps & StateProps) => {
   const { updateContact, importContact, closeNewContactDialog } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const renderingUser = useCurrentOrPrev(user);
   const renderingIsByPhoneNumber = useCurrentOrPrev(isByPhoneNumber);
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>();
 
   const [isShown, markIsShown, unmarkIsShown] = useFlag();
   const [firstName, setFirstName] = useState<string>(renderingUser?.firstName ?? '');
   const [lastName, setLastName] = useState<string>(renderingUser?.lastName ?? '');
   const [phone, setPhone] = useState<string>(renderingUser?.phoneNumber ?? '');
+  const [note, setNote] = useState<string>('');
   const [shouldSharePhoneNumber, setShouldSharePhoneNumber] = useState<boolean>(true);
   const canBeSubmitted = Boolean(firstName && (!isByPhoneNumber || phone));
+
+  const noteSymbolsLeft = contactNoteLimit - note.length;
+  const noteRef = useRef<HTMLTextAreaElement>();
 
   useEffect(() => {
     if (isOpen) {
@@ -67,13 +73,14 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
       setFirstName(renderingUser?.firstName ?? '');
       setLastName(renderingUser?.lastName ?? '');
       setPhone(renderingUser?.phoneNumber ?? '');
+      setNote(noteText ?? '');
       setShouldSharePhoneNumber(true);
     }
-  }, [isOpen, markIsShown, renderingUser?.firstName, renderingUser?.lastName, renderingUser?.phoneNumber]);
+  }, [isOpen, markIsShown, noteText, renderingUser?.firstName, renderingUser?.lastName, renderingUser?.phoneNumber]);
 
   useEffect(() => {
     if (!IS_TOUCH_ENV && isShown) {
-      setTimeout(() => { inputRef.current?.focus(); }, ANIMATION_DURATION);
+      inputRef.current?.focus();
     }
   }, [isShown]);
 
@@ -89,14 +96,21 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
     setLastName(e.target.value);
   }, []);
 
+  const handleNoteChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setNote(e.target.value);
+  }, []);
+
   const handleClose = useCallback(() => {
     closeNewContactDialog();
     setFirstName('');
     setLastName('');
     setPhone('');
+    setNote('');
   }, [closeNewContactDialog]);
 
   const handleSubmit = useCallback(() => {
+    const noteToSend = note.trim() ? { text: note, entities: [] } : undefined;
+
     if (isByPhoneNumber || !userId) {
       importContact({
         firstName,
@@ -109,9 +123,10 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
         firstName,
         lastName,
         shouldSharePhoneNumber,
+        note: noteToSend,
       });
     }
-  }, [firstName, importContact, isByPhoneNumber, lastName, phone, shouldSharePhoneNumber, updateContact, userId]);
+  }, [firstName, importContact, isByPhoneNumber, lastName, note, phone, shouldSharePhoneNumber, updateContact, userId]);
 
   if (!isOpen && !isShown) {
     return undefined;
@@ -150,20 +165,34 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
           tabIndex={0}
           onChange={handleLastNameChange}
         />
+        <TextArea
+          ref={noteRef}
+          id="user-note"
+          label={lang('UserNoteTitle')}
+          onChange={handleNoteChange}
+          value={note}
+          maxLength={contactNoteLimit}
+          maxLengthIndicator={noteSymbolsLeft.toString()}
+          noReplaceNewlines
+        />
+        <p className="NewContactModal__help-text NewContactModal__help-text__edit">
+          {lang('EditUserNoteHint')}
+        </p>
         <p className="NewContactModal__help-text">
           {renderText(
-            lang('NewContact.Phone.Hidden.Text', renderingUser?.firstName || ''),
+            lang('NewContactPhoneHiddenText', { user: renderingUser?.firstName || '' }),
             ['emoji', 'simple_markdown'],
           )}
         </p>
         <Checkbox
+          className="dialog-checkbox"
           checked={shouldSharePhoneNumber}
           tabIndex={0}
           onCheck={setShouldSharePhoneNumber}
-          label={lang('lng_new_contact_share')}
+          label={lang('NewContactShare')}
         />
         <p className="NewContactModal__help-text">
-          {renderText(lang('AddContact.SharedContactExceptionInfo', renderingUser?.firstName))}
+          {renderText(lang('AddContactSharedContactExceptionInfo', { user: renderingUser?.firstName }))}
         </p>
       </>
     );
@@ -178,7 +207,7 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
             ref={inputRef}
             value={phone}
             inputMode="tel"
-            label={lang('lng_contact_phone')}
+            label={lang('ContactPhone')}
             tabIndex={0}
             onChange={handlePhoneChange}
           />
@@ -213,17 +242,17 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
         <Button
           isText
           className="confirm-dialog-button"
-          onClick={handleClose}
-        >
-          {lang('Cancel')}
-        </Button>
-        <Button
-          isText
-          className="confirm-dialog-button"
           disabled={!canBeSubmitted}
           onClick={handleSubmit}
         >
           {lang('Done')}
+        </Button>
+        <Button
+          isText
+          className="confirm-dialog-button"
+          onClick={handleClose}
+        >
+          {lang('Cancel')}
         </Button>
       </div>
     </Modal>
@@ -231,12 +260,17 @@ const NewContactModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { userId }): StateProps => {
+  (global, { userId }): Complete<StateProps> => {
     const user = userId ? selectUser(global, userId) : undefined;
+    const userFullInfo = userId ? selectUserFullInfo(global, userId) : undefined;
+    const contactNoteLimit = global.appConfig?.contactNoteLimit || DEFAULT_MAX_NOTE_LENGTH;
+
     return {
       user,
       userStatus: userId ? selectUserStatus(global, userId) : undefined,
       phoneCodeList: global.countryList.phoneCodes,
+      contactNoteLimit,
+      noteText: userFullInfo?.note?.text,
     };
   },
 )(NewContactModal));

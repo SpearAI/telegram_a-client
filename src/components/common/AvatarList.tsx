@@ -1,14 +1,14 @@
 import type { FC } from '../../lib/teact/teact';
-import React, { memo, useMemo } from '../../lib/teact/teact';
+import { memo, useMemo } from '../../lib/teact/teact';
 
 import type { ApiPeer } from '../../api/types';
 import type { AvatarSize } from './Avatar';
 
 import buildClassName from '../../util/buildClassName';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
-import Avatar from './Avatar';
+import Avatar, { AVATAR_SIZES } from './Avatar';
 
 import styles from './AvatarList.module.scss';
 
@@ -29,7 +29,10 @@ const AvatarList: FC<OwnProps> = ({
   limit = DEFAULT_LIMIT,
   badgeText,
 }) => {
-  const lang = useOldLang();
+  const lang = useLang();
+
+  const pxSize = typeof size === 'number' ? size : AVATAR_SIZES[size];
+
   const renderingBadgeText = useMemo(() => {
     if (badgeText) return badgeText;
     if (!peers?.length || peers.length <= limit) return undefined;
@@ -38,7 +41,8 @@ const AvatarList: FC<OwnProps> = ({
 
   return (
     <div
-      className={buildClassName(className, styles.root, styles[`size-${size}`])}
+      className={buildClassName(className, styles.root)}
+      style={`--_size: ${pxSize}px;`}
       dir={lang.isRtl ? 'rtl' : 'ltr'}
     >
       {peers?.slice(0, limit).map((peer) => <Avatar size={size} peer={peer} className={styles.avatar} />)}

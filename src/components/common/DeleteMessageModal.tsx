@@ -1,48 +1,54 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useEffect,
+import {
+  memo,
+  useEffect,
   useMemo,
   useState,
 } from '../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../global';
 
-import type {
-  ApiChat, ApiChatMember, ApiMessage, ApiPeer,
-} from '../../api/types';
-import type { IAlbum } from '../../types';
+import type { ApiChat, ApiChatMember, ApiUser } from '../../api/types';
+import type { ReactionDeletionContext } from '../../global/types';
 import type { IRadioOption } from '../ui/CheckboxGroup';
 
 import {
   getHasAdminRight,
-  getPrivateChatUserId,
-  getUserFirstOrLastName, getUserFullName,
-  isChatBasicGroup,
-  isChatSuperGroup, isOwnMessage,
+  getUserFirstOrLastName, isChatBasicGroup,
+  isChatChannel,
+  isChatSuperGroup,
   isSystemBot,
-  isUserId,
 } from '../../global/helpers';
+import { getPeerFullTitle, getPeerTitle } from '../../global/helpers/peers';
 import {
-  selectAllowedMessageActionsSlow,
+  getSendersFromSelectedMessages,
   selectBot,
-  selectChat, selectChatFullInfo, selectCurrentMessageIds,
-  selectCurrentMessageList, selectSender, selectSenderFromMessage, selectTabState,
+  selectCanDeleteSelectedMessages,
+  selectChat,
+  selectChatFullInfo,
+  selectIsChatWithBot,
+  selectPeer,
+  selectSenderFromMessage,
+  selectTabState,
   selectUser,
 } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
+import { isUserId } from '../../util/entities/ids';
+import { buildCollectionByCallback, unique } from '../../util/iteratees';
 import { MEMO_EMPTY_ARRAY } from '../../util/memo';
 import renderText from './helpers/renderText';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import useManagePermissions from '../right/hooks/useManagePermissions';
 
 import PermissionCheckboxList from '../main/PermissionCheckboxList';
 import Button from '../ui/Button';
+import Checkbox from '../ui/Checkbox';
 import CheckboxGroup from '../ui/CheckboxGroup';
 import ListItem from '../ui/ListItem';
 import Modal from '../ui/Modal';
 import Avatar from './Avatar';
+import AvatarList from './AvatarList';
 import Icon from './icons/Icon';
 
 import styles from './DeleteMessageModal.module.scss';
@@ -53,152 +59,274 @@ export type OwnProps = {
 
 type StateProps = {
   chat?: ApiChat;
-  isGroup?: boolean;
+  isChannel?: boolean;
   isSuperGroup?: boolean;
-  sender: ApiPeer | undefined;
-  currentUserId?: string;
+  messageIds?: number[];
   canDeleteForAll?: boolean;
-  contactName?: string;
+  contactUser?: ApiUser;
+  currentUserId?: string;
   willDeleteForCurrentUserOnly?: boolean;
   willDeleteForAll?: boolean;
-  messageIdList: number[] | undefined;
   adminMembersById?: Record<string, ApiChatMember>;
   chatBot?: boolean;
   isSchedule?: boolean;
-  message?: ApiMessage;
-  album?: IAlbum;
   onConfirm?: NoneToVoidFunction;
-  isOwn?: boolean;
   canBanUsers?: boolean;
+  isOwner?: boolean;
+  linkedChatId?: string;
+  reactionContext?: ReactionDeletionContext;
 };
 
-const DeleteMessageModal: FC<OwnProps & StateProps> = ({
+const DELETE_ALL_VALUE = 'delete_all';
+const DELETE_ALL_MESSAGES_VALUE = 'all_messages';
+const DELETE_ALL_REACTIONS_VALUE = 'all_reactions';
+
+function isPeerIdValue(value: string) {
+  return !Number.isNaN(Number(value));
+}
+
+const DeleteMessageModal = ({
   isOpen,
   chat,
-  isGroup,
+  isChannel,
   isSuperGroup,
-  sender,
-  currentUserId,
-  messageIdList,
   isSchedule,
-  message,
-  album,
+  currentUserId,
+  messageIds,
+  isOwner,
   canDeleteForAll,
-  contactName,
+  contactUser,
   willDeleteForCurrentUserOnly,
   willDeleteForAll,
-  onConfirm,
-  adminMembersById,
   chatBot,
-  isOwn,
+  adminMembersById,
   canBanUsers,
-}) => {
+  linkedChatId,
+  onConfirm,
+  reactionContext,
+}: OwnProps & StateProps) => {
   const {
+    closeDeleteMessageModal,
     deleteMessages,
-    deleteScheduledMessages,
     reportChannelSpam,
     deleteChatMember,
+    deleteScheduledMessages,
+    exitMessageSelectMode,
     updateChatMemberBannedRights,
-    closeDeleteMessageModal,
+    deleteParticipantHistory,
+    deleteParticipantReaction,
+    deleteParticipantReactions,
+    reportMessageReaction,
   } = getActions();
 
   const prevIsOpen = usePreviousDeprecated(isOpen);
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const contactName = getUserFirstOrLastName(lang, contactUser);
 
   const {
     permissions, havePermissionChanged, handlePermissionChange, resetPermissions,
   } = useManagePermissions(chat?.defaultBannedRights);
 
-  const [chosenDeleteOption, setChosenDeleteOption] = useState<string[] | undefined>(undefined);
-  const [chosenBanOption, setChosenBanOptions] = useState<string[] | undefined>(undefined);
-  const [chosenSpanOption, setChosenSpanOptions] = useState<string[] | undefined>(undefined);
+  const [peerIdsToDeleteAll, setPeerIdsToDeleteAll] = useState<string[]>([]);
+  const [shouldDeleteAllMessages, setShouldDeleteAllMessages] = useState(false);
+  const [shouldDeleteAllReactions, setShouldDeleteAllReactions] = useState(false);
+  const [peerIdsToBan, setPeerIdsToBan] = useState<string[]>([]);
+  const [peerIdsToReportSpam, setPeerIdsToReportSpam] = useState<string[]>([]);
   const [isMediaDropdownOpen, setIsMediaDropdownOpen] = useState(false);
   const [isAdditionalOptionsVisible, setIsAdditionalOptionsVisible] = useState(false);
-  const isSenderOwner = useMemo(() => {
-    return sender && adminMembersById && adminMembersById[sender.id] && adminMembersById[sender.id].isOwner;
-  }, [sender, adminMembersById]);
+  const [shouldDeleteForAll, setShouldDeleteForAll] = useState(true);
 
-  const user = useMemo(() => {
-    const usersById = getGlobal().users.byId;
-    if (!sender || isSchedule) return undefined;
-
-    return usersById[sender.id];
-  }, [isSchedule, sender]);
-
-  const shouldShowAdditionalOptions = useMemo(() => {
-    return user && user.id !== currentUserId;
-  }, [user, currentUserId]);
-
-  const shouldShowOptions = shouldShowAdditionalOptions && !canDeleteForAll && !isSchedule && (isGroup || isSuperGroup);
-
-  const userName = useMemo(() => {
-    const usersById = getGlobal().users.byId;
-    if (!sender || isSchedule) return '';
-
-    return getUserFullName(usersById[sender.id]);
-  }, [isSchedule, sender]);
-
-  const ACTION_SPAM_OPTION: IRadioOption[] = useMemo(() => {
-    if (!user) {
-      return [];
+  const peerList = useMemo(() => {
+    if (isChannel || !messageIds || !chat) {
+      return MEMO_EMPTY_ARRAY;
     }
-
-    return [
-      {
-        value: user.id,
-        label: lang('ReportSpamTitle'),
-      },
-    ];
-  }, [lang, user]);
-
-  const ACTION_DELETE_OPTION: IRadioOption[] = useMemo(() => {
-    if (!user) {
-      return [];
+    const global = getGlobal();
+    if (reactionContext) {
+      const peer = selectPeer(global, reactionContext.peerId);
+      return peer ? [peer] : MEMO_EMPTY_ARRAY;
     }
+    const senderArray = getSendersFromSelectedMessages(global, chat.id, messageIds);
+    return senderArray ? unique(senderArray)
+      .filter((peer) => (
+        peer?.id !== chat?.id
+        && peer?.id !== linkedChatId
+        && peer?.id !== chat?.linkedMonoforumId
+      )) : MEMO_EMPTY_ARRAY;
+  }, [chat, isChannel, linkedChatId, messageIds, reactionContext]);
 
-    return [
-      {
-        value: user.id,
-        label: lang('DeleteAllFrom', userName),
-      },
-    ];
-  }, [lang, user, userName]);
-
-  const ACTION_BAN_OPTION: IRadioOption[] = useMemo(() => {
-    if (!user) {
-      return [];
-    }
-
-    return [
-      {
-        value: user.id,
-        label: (message && isAdditionalOptionsVisible ? lang('KickFromSupergroup') : lang('DeleteBan', userName)),
-      },
-    ];
-  }, [isAdditionalOptionsVisible, lang, message, user, userName]);
-
-  const toggleAdditionalOptions = useLastCallback(() => {
-    setIsAdditionalOptionsVisible(!isAdditionalOptionsVisible);
+  const buildNestedOptionListWithAvatars = useLastCallback(() => {
+    return peerList.map((member) => {
+      return {
+        value: member.id,
+        label: getPeerTitle(lang, member) || '',
+        leftElement: <Avatar size="small" peer={member} />,
+      };
+    });
   });
 
-  const filterMessageIdByUserId = useLastCallback((userIds: string[], selectedMessageIdList: number[]) => {
+  const peerListToDeleteAll = useMemo(() => {
+    return peerList.filter((peer) => (
+      peer.id !== linkedChatId
+      && peer.id !== chat?.linkedMonoforumId
+      && peer.id !== currentUserId
+    ));
+  }, [peerList, currentUserId, linkedChatId, chat?.linkedMonoforumId]);
+
+  const peerListToReportSpam = useMemo(() => {
+    return peerList.filter((peer) => (
+      peer.id !== currentUserId
+      && peer.id !== linkedChatId
+      && peer.id !== chat?.linkedMonoforumId
+    ));
+  }, [peerList, currentUserId, linkedChatId, chat?.linkedMonoforumId]);
+
+  const peerListToBan = useMemo(() => {
+    const isCurrentUserInList = peerList.some((peer) => peer.id === currentUserId);
+    const shouldReturnEmpty = !canBanUsers || isCurrentUserInList;
+
+    if (shouldReturnEmpty) {
+      return MEMO_EMPTY_ARRAY;
+    }
+
+    return peerList.filter((peer) => {
+      const isAdmin = adminMembersById?.[peer.id];
+      return isOwner || !isAdmin;
+    });
+  }, [peerList, isOwner, currentUserId, canBanUsers, adminMembersById]);
+
+  const shouldShowAdditionalOptions = useMemo(() => {
+    return Boolean(peerListToDeleteAll.length || peerListToReportSpam.length || peerListToBan.length);
+  }, [peerListToDeleteAll, peerListToReportSpam, peerListToBan]);
+
+  const shouldShowOption = Boolean(reactionContext) || (shouldShowAdditionalOptions
+    && !canDeleteForAll && !isSchedule && isSuperGroup);
+
+  const peerNames = useMemo(() => {
+    if (!peerList || isSchedule) return {};
+    return buildCollectionByCallback(peerList, (peer) => [peer.id, getPeerFullTitle(lang, peer)]);
+  }, [isSchedule, lang, peerList]);
+
+  const ACTION_SPAM_OPTION: IRadioOption[] = useMemo(() => {
+    return [
+      {
+        value: messageIds && peerList.length >= 2 ? 'spam' : peerList?.[0]?.id,
+        label: lang('ReportSpamTitle'),
+        nestedOptions: messageIds && peerList.length >= 2 ? [
+          ...buildNestedOptionListWithAvatars().filter((opt) => opt.value !== linkedChatId
+            && opt.value !== chat?.linkedMonoforumId
+            && opt.value !== currentUserId),
+        ] : undefined,
+      },
+    ];
+  }, [messageIds, peerList, lang, linkedChatId, chat?.linkedMonoforumId, currentUserId]);
+
+  const ACTION_DELETE_OPTION: IRadioOption[] = useMemo(() => {
+    if (messageIds && peerList.length >= 2) {
+      return [
+        {
+          value: DELETE_ALL_VALUE,
+          label: lang('DeleteAllFromUsers'),
+          nestedOptions: buildNestedOptionListWithAvatars().filter((opt) => opt.value !== linkedChatId
+            && opt.value !== chat?.linkedMonoforumId
+            && opt.value !== currentUserId),
+        },
+      ];
+    }
+
+    const peer = peerList[0];
+    if (!peer) return MEMO_EMPTY_ARRAY;
+    return [
+      {
+        value: DELETE_ALL_VALUE,
+        label: lang('DeleteAllFrom', { user: peerNames[peer.id] }),
+        nestedOptions: [
+          { value: DELETE_ALL_MESSAGES_VALUE, label: lang('DeleteAllMessages') },
+          { value: DELETE_ALL_REACTIONS_VALUE, label: lang('DeleteAllReactions') },
+        ],
+      },
+    ];
+  }, [
+    messageIds, peerList, lang, peerNames,
+    linkedChatId, chat?.linkedMonoforumId, currentUserId,
+  ]);
+
+  const ACTION_BAN_OPTION: IRadioOption[] = useMemo(() => {
+    return [
+      {
+        value: messageIds && peerList.length >= 2 ? 'ban' : peerList?.[0]?.id,
+        label: messageIds && peerList.length >= 2
+          ? (isAdditionalOptionsVisible ? lang('DeleteRestrictUsers') : lang('DeleteBanUsers'))
+          : (isAdditionalOptionsVisible ? lang('KickFromSupergroup')
+            : lang('DeleteBan', { user: Object.values(peerNames)[0] })),
+        nestedOptions: messageIds && peerList.length >= 2 ? [
+          ...buildNestedOptionListWithAvatars(),
+        ] : undefined,
+      },
+    ];
+  }, [isAdditionalOptionsVisible, lang, messageIds, peerList, peerNames]);
+
+  const toggleAdditionalOptions = useLastCallback(() => {
+    setIsAdditionalOptionsVisible((prev) => !prev);
+  });
+
+  const filterMessageIdByPeerId = useLastCallback((peerIds: string[], selectedMessageIdList: number[]) => {
     if (!chat) return MEMO_EMPTY_ARRAY;
+    const global = getGlobal();
     return selectedMessageIdList.filter((msgId) => {
-      const senderPeer = selectSenderFromMessage(getGlobal(), chat.id, msgId);
-      return senderPeer && userIds.includes(senderPeer.id);
+      const sender = selectSenderFromMessage(global, chat.id, msgId);
+      return sender && peerIds.includes(sender.id);
+    });
+  });
+
+  const handleReportSpam = useLastCallback((userMessagesMap: Record<string, number[]>) => {
+    Object.entries(userMessagesMap).forEach(([userId, messageIdList]) => {
+      if (messageIdList.length) {
+        reportChannelSpam({
+          participantId: userId,
+          chatId: chat!.id,
+          messageIds: messageIdList,
+        });
+      }
     });
   });
 
   const handleDeleteMessages = useLastCallback((filteredMessageIdList: number[]) => {
-    if (filteredMessageIdList?.length) {
-      deleteMessages({ messageIds: filteredMessageIdList, shouldDeleteForAll: true });
+    deleteMessages({ messageIds: filteredMessageIdList, shouldDeleteForAll: true });
+  });
+
+  const handleDeleteAllPeerMessages = useLastCallback((peerIdList: string[]) => {
+    if (!chat) return;
+    peerIdList.forEach((peerId) => {
+      deleteParticipantHistory({ peerId, chatId: chat.id });
+    });
+  });
+
+  const handleDeleteAllFromPeer = useLastCallback((peerId: string, shouldUseNotificationPluralLang?: boolean) => {
+    if (!chat) return;
+    if (shouldDeleteAllMessages) {
+      deleteParticipantHistory({ peerId, chatId: chat.id });
     }
+    if (shouldDeleteAllReactions) {
+      deleteParticipantReactions({ chatId: chat.id, peerId, shouldUseNotificationPluralLang });
+    }
+  });
+
+  const selectedDeletionOptions = useMemo(() => {
+    const selection: string[] = [];
+    if (shouldDeleteAllMessages) selection.push(DELETE_ALL_MESSAGES_VALUE);
+    if (shouldDeleteAllReactions) selection.push(DELETE_ALL_REACTIONS_VALUE);
+    return selection;
+  }, [shouldDeleteAllMessages, shouldDeleteAllReactions]);
+
+  const handleDeletionOptionsChange = useLastCallback((selection: string[]) => {
+    setShouldDeleteAllMessages(selection.includes(DELETE_ALL_MESSAGES_VALUE));
+    setShouldDeleteAllReactions(selection.includes(DELETE_ALL_REACTIONS_VALUE));
   });
 
   const handleDeleteMember = useLastCallback((filteredUserIdList: string[]) => {
     filteredUserIdList.forEach((userId) => {
-      deleteChatMember({ chatId: chat!.id, userId });
+      deleteChatMember({ chatId: chat!.id, peerId: userId });
     });
   });
 
@@ -206,92 +334,100 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
     filteredUserIdList.forEach((userId) => {
       updateChatMemberBannedRights({
         chatId: chat!.id,
-        userId,
+        peerId: userId,
         bannedRights: permissions,
       });
     });
   });
 
-  const handleDeleteMessageForAll = useLastCallback(() => {
-    onConfirm?.();
-    const messageIds = album?.messages
-      ? album.messages.map(({ id }) => id)
-      : [message!.id];
-    deleteMessages({ messageIds, shouldDeleteForAll: true });
-    closeDeleteMessageModal();
-  });
-
-  const handleDeleteMessageForSelf = useLastCallback(() => {
-    if (!chat) return;
+  const handleDeleteMessageList = useLastCallback(() => {
+    if (!chat || !messageIds) return;
 
     onConfirm?.();
-    const messageIds = album?.messages
-      ? album.messages.map(({ id }) => id)
-      : [message!.id];
-    if (isSchedule) {
+    if (reactionContext) {
+      const { peerId, count } = reactionContext;
+      const messageId = messageIds[0];
+
+      if (!shouldDeleteAllReactions) {
+        deleteParticipantReaction({
+          chatId: chat.id, messageId, peerId, notificationPluralValue: count,
+        });
+      }
+      handleDeleteAllFromPeer(peerId, count > 1);
+
+      if (peerIdsToReportSpam.includes(peerId)) {
+        reportMessageReaction({ chatId: chat.id, messageId, peerId });
+      }
+
+      if (peerIdsToBan.includes(peerId)) {
+        if (havePermissionChanged) {
+          handleUpdateChatMemberBannedRights([peerId]);
+        } else {
+          handleDeleteMember([peerId]);
+        }
+      }
+    } else if (isSchedule) {
       deleteScheduledMessages({ messageIds });
-    } else if (!isOwn && (chosenSpanOption || chosenDeleteOption || chosenBanOption) && (isGroup || isSuperGroup)) {
-      if (chosenSpanOption && sender) {
-        const filteredMessageIdList = filterMessageIdByUserId(chosenSpanOption, messageIdList!);
-        if (filteredMessageIdList && filteredMessageIdList.length) {
-          reportChannelSpam({ participantId: sender.id, chatId: chat.id, messageIds: filteredMessageIdList });
+    } else if (shouldShowOption) {
+      if (peerIdsToReportSpam?.length) {
+        const global = getGlobal();
+        const peerIdList = peerIdsToReportSpam.filter(isPeerIdValue);
+        const messageList = messageIds.reduce<Record<string, number[]>>((acc, msgId) => {
+          const peer = selectSenderFromMessage(global, chat.id, msgId);
+          if (peer && peerIdList.includes(peer.id)) {
+            if (!acc[peer.id]) {
+              acc[peer.id] = [];
+            }
+            acc[peer.id].push(Number(msgId));
+          }
+          return acc;
+        }, {});
+
+        handleReportSpam(messageList);
+      }
+
+      if (peerList.length >= 2) {
+        if (peerIdsToDeleteAll.length) {
+          handleDeleteAllPeerMessages(peerIdsToDeleteAll.filter(isPeerIdValue));
+        }
+      } else if (peerList[0] && (shouldDeleteAllMessages || shouldDeleteAllReactions)) {
+        handleDeleteAllFromPeer(peerList[0].id, true);
+      }
+
+      if (peerIdsToBan?.length) {
+        const peerIdList = peerIdsToBan.filter(isPeerIdValue);
+        if (havePermissionChanged) {
+          handleUpdateChatMemberBannedRights(peerIdList);
+        } else {
+          handleDeleteMember(peerIdList);
+          const filteredMessageIdList = filterMessageIdByPeerId(peerIdList, messageIds);
+          handleDeleteMessages(filteredMessageIdList);
         }
       }
 
-      if (chosenDeleteOption) {
-        const filteredMessageIdList = filterMessageIdByUserId(chosenDeleteOption, messageIdList!);
-        handleDeleteMessages(filteredMessageIdList);
-      }
-
-      if (chosenBanOption && !havePermissionChanged && message) {
-        const filteredUserIdList = chosenBanOption.filter((userId) => messageIds?.some((msgId) => {
-          const senderPeer = selectSenderFromMessage(getGlobal(), chat.id, msgId);
-          return senderPeer && senderPeer.id === userId;
-        }));
-        handleDeleteMember(filteredUserIdList);
-        deleteMessages({
-          messageIds: [message.id],
-          shouldDeleteForAll: false,
-        });
-      }
-
-      if (chosenBanOption && havePermissionChanged) {
-        const filteredUserIdList = chosenBanOption.filter((userId) => messageIds?.some((msgId) => {
-          const senderPeer = selectSenderFromMessage(getGlobal(), chat.id, msgId);
-          return senderPeer && senderPeer.id === userId;
-        }));
-        handleUpdateChatMemberBannedRights(filteredUserIdList);
+      if (!peerIdsToReportSpam?.length || !peerIdsToDeleteAll?.length || !peerIdsToBan?.length) {
+        deleteMessages({ messageIds, shouldDeleteForAll });
       }
     } else {
-      deleteMessages({
-        messageIds,
-        shouldDeleteForAll: false,
-      });
+      deleteMessages({ messageIds, shouldDeleteForAll });
     }
+
     closeDeleteMessageModal();
+    exitMessageSelectMode();
   });
 
-  const handleDeleteOptionChange = useLastCallback((options: string[]) => {
-    setChosenDeleteOption(options);
-  });
-
-  const handleBanOptionChange = useLastCallback((options: string[]) => {
-    setChosenBanOptions(options);
-  });
-
-  const handleSpanOptionChange = useLastCallback((options: string[]) => {
-    setChosenSpanOptions(options);
-  });
-
-  const handleClose = useLastCallback(() => {
+  const onCloseHandler = useLastCallback(() => {
     closeDeleteMessageModal();
   });
 
   useEffect(() => {
     if (!isOpen && prevIsOpen) {
-      setChosenSpanOptions(undefined);
-      setChosenDeleteOption(undefined);
-      setChosenBanOptions(undefined);
+      setPeerIdsToReportSpam([]);
+      setPeerIdsToDeleteAll([]);
+      setShouldDeleteAllMessages(false);
+      setShouldDeleteAllReactions(false);
+      setPeerIdsToBan([]);
+      setShouldDeleteForAll(true);
       setIsMediaDropdownOpen(false);
       setIsAdditionalOptionsVisible(false);
       resetPermissions();
@@ -300,14 +436,23 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
 
   function renderHeader() {
     return (
-      <div className={shouldShowOptions && styles.container} dir={lang.isRtl ? 'rtl' : undefined}>
-        {shouldShowOptions && (
-          <Avatar
+      <div
+        className={shouldShowOption && styles.container}
+        dir={lang.isRtl ? 'rtl' : undefined}
+      >
+        {shouldShowOption && (
+          <AvatarList
             size="small"
-            peer={user!}
+            peers={peerList}
           />
         )}
-        <h3 className={shouldShowOptions ? styles.title : styles.singleTitle}>{lang('DeleteSingleMessagesTitle')}</h3>
+        <h3 className={buildClassName(shouldShowOption ? styles.title : styles.singleTitle)}>
+          {reactionContext
+            ? lang('DeleteReactionTitle', { count: reactionContext.count }, { pluralValue: reactionContext.count })
+            : lang('ChatDeleteMessagesConfirmation', {
+              count: messageIds?.length || 0,
+            }, { pluralValue: messageIds?.length || 0 })}
+        </h3>
       </div>
     );
   }
@@ -317,19 +462,24 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
       <div className={styles.options}>
         <CheckboxGroup
           options={ACTION_SPAM_OPTION}
-          onChange={handleSpanOptionChange}
-          selected={chosenSpanOption}
+          onChange={setPeerIdsToReportSpam}
+          selected={peerIdsToReportSpam}
+          nestedCheckbox={messageIds && peerList.length >= 2}
         />
-        <CheckboxGroup
-          options={ACTION_DELETE_OPTION}
-          onChange={handleDeleteOptionChange}
-          selected={chosenDeleteOption}
-        />
-        {!isSenderOwner && canBanUsers && (
+        {peerListToDeleteAll?.length > 0 && (
+          <CheckboxGroup
+            options={ACTION_DELETE_OPTION}
+            onChange={peerList.length >= 2 ? setPeerIdsToDeleteAll : handleDeletionOptionsChange}
+            selected={peerList.length >= 2 ? peerIdsToDeleteAll : selectedDeletionOptions}
+            nestedCheckbox
+          />
+        )}
+        {peerListToBan?.length > 0 && (
           <CheckboxGroup
             options={ACTION_BAN_OPTION}
-            onChange={handleBanOptionChange}
-            selected={chosenBanOption}
+            onChange={setPeerIdsToBan}
+            selected={peerIdsToBan}
+            nestedCheckbox={messageIds && peerList.length >= 2}
           />
         )}
       </div>
@@ -342,11 +492,9 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
         isAdditionalOptionsVisible && styles.restrictionContainerOpen)}
       >
         <h3 className={buildClassName(styles.actionTitle, styles.restrictionTitle)}>
-          {lang('UserRestrictionsCanDoUsers', 1)}
+          {lang('UserRestrictionsCanDoUsers', { count: peerList.length }, { pluralValue: peerList.length })}
         </h3>
         <PermissionCheckboxList
-          withCheckbox
-          permissionGroup
           chatId={chat?.id}
           isMediaDropdownOpen={isMediaDropdownOpen}
           setIsMediaDropdownOpen={setIsMediaDropdownOpen}
@@ -364,63 +512,70 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={handleClose}
-      onEnter={canDeleteForAll ? undefined : handleDeleteMessageForSelf}
-      className="delete"
+      onClose={onCloseHandler}
+      onEnter={handleDeleteMessageList}
+      className={styles.root}
+      isNativeDialog
     >
-      <div className={buildClassName(styles.mainContainer, 'custom-scroll')}>
+      <div className={styles.main}>
         {renderHeader()}
-        {shouldShowOptions && (
+        {shouldShowOption && (
           <>
             <p className={styles.actionTitle}>{lang('DeleteAdditionalActions')}</p>
             {renderAdditionalActionOptions()}
             {renderPartiallyRestrictedUser()}
-            {
-              chosenBanOption && canBanUsers && chosenBanOption?.length ? (
-                <ListItem
-                  narrow
-                  className={styles.listItemButton}
-                  buttonClassName={styles.button}
-                  onClick={toggleAdditionalOptions}
-                >
-                  {lang(isAdditionalOptionsVisible ? 'DeleteToggleBanUsers' : 'DeleteToggleRestrictUsers')}
-                  <Icon
-                    name={isAdditionalOptionsVisible ? 'up' : 'down'}
-                    className={buildClassName(styles.button, 'ml-2')}
-                  />
-                </ListItem>
-              ) : setIsAdditionalOptionsVisible(false)
-            }
+            {peerIdsToBan?.length && canBanUsers ? (
+              <ListItem
+                narrow
+                buttonClassName={styles.button}
+                onClick={toggleAdditionalOptions}
+              >
+                {lang(isAdditionalOptionsVisible ? 'DeleteToggleBanUsers' : 'DeleteToggleRestrictUsers')}
+                <Icon
+                  name={isAdditionalOptionsVisible ? 'up' : 'down'}
+                  className={buildClassName(styles.button, 'ml-2')}
+                />
+              </ListItem>
+            ) : setIsAdditionalOptionsVisible(false)}
           </>
         )}
-        {(chatBot || !shouldShowAdditionalOptions) && (
+        {!reactionContext && (canDeleteForAll || chatBot || !shouldShowOption) && (
           <>
-            <p>{lang('AreYouSureDeleteSingleMessage')}</p>
+            <p>
+              {messageIds && messageIds.length > 1
+                ? lang('AreYouSureDeleteFewMessages') : lang('AreYouSureDeleteSingleMessage')}
+            </p>
             {willDeleteForCurrentUserOnly && (
-              <p>{lang('lng_delete_for_me_chat_hint', 1, 'i')}</p>
+              <p>{lang('DeleteForMeChatHint', undefined, { pluralValue: 1 })}</p>
             )}
             {willDeleteForAll && (
-              <p>{lang('lng_delete_for_everyone_hint', 1, 'i')}</p>
+              <p>{lang('DeleteForEveryoneHint', undefined, { pluralValue: 1 })}</p>
             )}
           </>
         )}
-        <div className={canDeleteForAll ? 'dialog-buttons-column'
-          : buildClassName('dialog-buttons', isAdditionalOptionsVisible && styles.dialogButtons)}
+        {canDeleteForAll && (
+          <Checkbox
+            className="dialog-checkbox"
+            label={contactName ? renderText(lang('DeleteMessagesOptionAlso', { user: contactName }))
+              : lang('ConversationDeleteMessagesForEveryone')}
+            checked={shouldDeleteForAll}
+            onCheck={setShouldDeleteForAll}
+          />
+        )}
+        <div className={buildClassName('dialog-buttons',
+          isMediaDropdownOpen ? styles.dialogButtons : styles.proceedButtons)}
         >
-          {canDeleteForAll && (
-            <Button color="danger" className="confirm-dialog-button" isText onClick={handleDeleteMessageForAll}>
-              {contactName && renderText(lang('Conversation.DeleteMessagesFor', contactName))}
-              {!contactName && lang('Conversation.DeleteMessagesForEveryone')}
-            </Button>
-          )}
-          <Button color="danger" className="confirm-dialog-button" isText onClick={handleDeleteMessageForSelf}>
-            {lang(canDeleteForAll ? 'ChatList.DeleteForCurrentUser' : 'Delete')}
-          </Button>
           <Button
+            color="danger"
             className="confirm-dialog-button"
             isText
-            onClick={handleClose}
-          >{lang('Cancel')}
+            testId="delete-message-confirm"
+            onClick={handleDeleteMessageList}
+          >
+            {shouldShowOption ? lang('DeleteProceedBtn') : lang('Delete')}
+          </Button>
+          <Button className="confirm-dialog-button" isText onClick={onCloseHandler} autoFocus>
+            {lang('Cancel')}
           </Button>
         </div>
       </div>
@@ -429,52 +584,49 @@ const DeleteMessageModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const {
       deleteMessageModal,
     } = selectTabState(global);
-    const chatId = deleteMessageModal && deleteMessageModal.message?.chatId;
+    const messageIds = deleteMessageModal?.messageIds;
+    const chatId = deleteMessageModal?.chatId;
+    const { canDeleteForAll } = selectCanDeleteSelectedMessages(global, messageIds);
     const chat = chatId ? selectChat(global, chatId) : undefined;
     const chatFullInfo = chat && selectChatFullInfo(global, chat.id);
-    const { threadId, type } = selectCurrentMessageList(global) || {};
-    const { canDeleteForAll } = (deleteMessageModal && deleteMessageModal.message && threadId
-      && selectAllowedMessageActionsSlow(global, deleteMessageModal.message, threadId)) || {};
-    const adminMembersById = chatFullInfo && chatFullInfo?.adminMembersById;
-    const messageIdList = chat && selectCurrentMessageIds(global, chat.id, threadId!, type!);
-    const isGroup = Boolean(chat) && isChatBasicGroup(chat);
+    const linkedChatId = chatFullInfo?.linkedChatId;
+    const isChannel = Boolean(chat) && isChatChannel(chat);
     const isSuperGroup = Boolean(chat) && isChatSuperGroup(chat);
-    const sender = deleteMessageModal?.message && selectSender(global, deleteMessageModal.message);
-    const contactName = chat && isUserId(chat.id)
-      ? getUserFirstOrLastName(selectUser(global, getPrivateChatUserId(chat)!))
+    const isSchedule = deleteMessageModal?.isSchedule;
+    const onConfirm = deleteMessageModal?.onConfirm;
+    const contactUser = chatId && isUserId(chatId)
+      ? selectUser(global, chatId)
       : undefined;
-    const isChatWithBot = Boolean(deleteMessageModal && deleteMessageModal.message
-      && selectBot(global, deleteMessageModal.message.chatId));
     const chatBot = Boolean(chat && !isSystemBot(chat.id) && selectBot(global, chat.id));
-    const canBanUsers = chat && (chat.isCreator || getHasAdminRight(chat, 'banUsers'));
-    const isOwn = deleteMessageModal && deleteMessageModal.message && isOwnMessage(deleteMessageModal.message);
-
+    const adminMembersById = chatFullInfo?.adminMembersById;
+    const canBanUsers = chat && getHasAdminRight(chat, 'banUsers') && !chat.isMonoforum; // TODO: Ban in channel in case of monoforum
+    const isOwner = chat?.isOwner;
+    const isChatWithBot = chatId ? selectIsChatWithBot(global, chatId) : undefined;
     const willDeleteForCurrentUserOnly = (chat && isChatBasicGroup(chat) && !canDeleteForAll) || isChatWithBot;
-    const willDeleteForAll = chat && isChatSuperGroup(chat);
+    const willDeleteForAll = chat && (isChatSuperGroup(chat) || isChannel);
 
     return {
       chat,
-      isGroup,
+      isChannel,
       isSuperGroup,
+      messageIds,
       currentUserId: global.currentUserId,
-      sender,
-      messageIdList,
-      canDeleteForAll: deleteMessageModal && !deleteMessageModal.isSchedule && canDeleteForAll,
-      contactName,
+      canDeleteForAll: !isSchedule && canDeleteForAll,
+      contactUser,
       willDeleteForCurrentUserOnly,
       willDeleteForAll,
       adminMembersById,
       chatBot,
-      isSchedule: deleteMessageModal && deleteMessageModal.isSchedule,
-      message: deleteMessageModal && deleteMessageModal.message,
-      album: deleteMessageModal && deleteMessageModal.album,
-      onConfirm: deleteMessageModal && deleteMessageModal.onConfirm,
-      isOwn,
       canBanUsers,
+      linkedChatId,
+      isSchedule,
+      isOwner,
+      onConfirm,
+      reactionContext: deleteMessageModal?.reactionContext,
     };
   },
 )(DeleteMessageModal));

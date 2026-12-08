@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -6,19 +6,22 @@ import { getActions, withGlobal } from '../../../global';
 import type {
   ApiMessagePublicForward,
   ApiPostStatistics,
-  StatisticsGraph,
 } from '../../../api/types';
+import type { RegularLangKey } from '../../../types/language';
 import { LoadMoreDirection } from '../../../types';
 
-import { STATISTICS_PUBLIC_FORWARDS_LIMIT } from '../../../config';
+import ensureLovelyChart from '../../../lib/lovelyChartWithStyles';
 import { selectChatFullInfo, selectTabState } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import { callApi } from '../../../api/gramjs';
+import { isGraph } from './helpers/isGraph';
 
 import useForceUpdate from '../../../hooks/useForceUpdate';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import useStatisticsCharts from './hooks/useStatisticsCharts';
 
+import Island, { IslandTitle } from '../../gili/layout/Island';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import Loading from '../../ui/Loading';
 import StatisticsMessagePublicForward from './StatisticsMessagePublicForward';
@@ -26,22 +29,9 @@ import StatisticsOverview from './StatisticsOverview';
 
 import styles from './Statistics.module.scss';
 
-type ILovelyChart = { create: Function };
-let lovelyChartPromise: Promise<ILovelyChart>;
-let LovelyChart: ILovelyChart;
-
-async function ensureLovelyChart() {
-  if (!lovelyChartPromise) {
-    lovelyChartPromise = import('../../../lib/lovely-chart/LovelyChart') as Promise<ILovelyChart>;
-    LovelyChart = await lovelyChartPromise;
-  }
-
-  return lovelyChartPromise;
-}
-
-const GRAPH_TITLES = {
-  viewsGraph: 'Stats.MessageInteractionsTitle',
-  reactionsGraph: 'ReactionsByEmotionChartTitle',
+const GRAPH_TITLES: Record<string, RegularLangKey> = {
+  viewsGraph: 'StatsMessageInteractionsTitle',
+  reactionsGraph: 'Reactions',
 };
 const GRAPHS = Object.keys(GRAPH_TITLES) as (keyof ApiPostStatistics)[];
 
@@ -56,18 +46,20 @@ export type StateProps = {
   dcId?: number;
 };
 
-function Statistics({
+function MessageStatistics({
   chatId,
   isActive,
   statistics,
   dcId,
   messageId,
 }: OwnProps & StateProps) {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const lang = useLang();
+
+  const containerRef = useRef<HTMLDivElement>();
   const [isReady, setIsReady] = useState(false);
-  const loadedCharts = useRef<string[]>([]);
+  const loadedChartsRef = useRef<Set<string>>(new Set());
+  const errorChartsRef = useRef<Set<string>>(new Set());
+  const { addChart, destroyCharts } = useStatisticsCharts();
 
   const { loadMessageStatistics, loadMessagePublicForwards, loadStatisticsAsyncGraph } = getActions();
   const forceUpdate = useForceUpdate();
@@ -80,10 +72,18 @@ function Statistics({
 
   useEffect(() => {
     if (!isActive || messageId) {
-      loadedCharts.current = [];
+      loadedChartsRef.current.clear();
+      errorChartsRef.current.clear();
       setIsReady(false);
     }
   }, [isActive, messageId]);
+
+  // Unsetting `isReady` replaces the chart container with `Loading`, and the charts are created again
+  useEffect(() => {
+    if (!isReady) return undefined;
+
+    return destroyCharts;
+  }, [isReady, destroyCharts]);
 
   // Load async graphs
   useEffect(() => {
@@ -92,18 +92,21 @@ function Statistics({
     }
 
     GRAPHS.forEach((name) => {
-      const graph = statistics[name as keyof typeof statistics];
-      const isAsync = typeof graph === 'string';
+      const graph = statistics[name];
+      if (!isGraph(graph)) {
+        return;
+      }
+      const isAsync = graph.graphType === 'async';
 
       if (isAsync) {
-        loadStatisticsAsyncGraph({ name, chatId, token: graph });
+        loadStatisticsAsyncGraph({ name, chatId, token: graph.token });
       }
     });
   }, [chatId, statistics, loadStatisticsAsyncGraph]);
 
   useEffect(() => {
     (async () => {
-      await ensureLovelyChart();
+      const LovelyChart = await ensureLovelyChart();
 
       if (!isReady) {
         setIsReady(true);
@@ -115,40 +118,44 @@ function Statistics({
       }
 
       GRAPHS.forEach((name, index: number) => {
-        const graph = statistics[name as keyof typeof statistics];
-        const isAsync = typeof graph === 'string';
+        const graph = statistics[name];
+        if (!isGraph(graph)) {
+          return;
+        }
+        const isAsync = graph.graphType === 'async';
+        const isError = graph.graphType === 'error';
 
-        if (isAsync || loadedCharts.current.includes(name)) {
+        if (isAsync || loadedChartsRef.current.has(name)) {
           return;
         }
 
-        if (!graph) {
-          loadedCharts.current.push(name);
+        if (isError) {
+          loadedChartsRef.current.add(name);
+          errorChartsRef.current.add(name);
 
           return;
         }
 
-        const { zoomToken } = graph as StatisticsGraph;
+        const { zoomToken } = graph;
+        const title = lang(GRAPH_TITLES[name]);
 
-        LovelyChart.create(
-          containerRef.current!.children[index],
-          {
-            title: lang((GRAPH_TITLES as Record<string, string>)[name]),
-            ...zoomToken ? {
-              onZoom: (x: number) => callApi('fetchStatisticsAsyncGraph', { token: zoomToken, x, dcId }),
-              zoomOutLabel: lang('Graph.ZoomOut'),
-            } : {},
-            ...graph as StatisticsGraph,
-          },
-        );
+        addChart(new LovelyChart(containerRef.current!.children[index] as HTMLElement, {
+          ...graph,
+          title,
+          ariaLabel: title,
+          onZoom: zoomToken
+            ? (x: number) => callApi('fetchStatisticsAsyncGraph', { token: zoomToken, x, dcId })
+            : undefined,
+          zoomOutLabel: zoomToken ? lang('GraphZoomOut') : undefined,
+        }));
 
-        loadedCharts.current.push(name);
+        loadedChartsRef.current.add(name);
       });
 
       forceUpdate();
     })();
   }, [
-    isReady, statistics, lang, chatId, messageId, loadStatisticsAsyncGraph, dcId, forceUpdate,
+    isReady, statistics, lang, chatId, messageId, loadStatisticsAsyncGraph, dcId, forceUpdate, addChart,
   ]);
 
   const handleLoadMore = useLastCallback(({ direction }: { direction: LoadMoreDirection }) => {
@@ -162,32 +169,41 @@ function Statistics({
   }
 
   return (
-    <div className={buildClassName(styles.root, 'custom-scroll', isReady && styles.ready)}>
-      <StatisticsOverview statistics={statistics} type="message" title={lang('StatisticOverview')} />
+    <div
+      key={`${chatId}-${messageId}`}
+      className={buildClassName(styles.root, 'custom-scroll', isReady && styles.ready)}
+    >
+      <IslandTitle>{lang('StatisticOverview')}</IslandTitle>
+      <Island>
+        <StatisticsOverview statistics={statistics} type="message" />
+      </Island>
 
-      {!loadedCharts.current.length && <Loading />}
+      {(!loadedChartsRef.current.size || !statistics.publicForwardsData) && <Loading />}
 
-      <div ref={containerRef}>
-        {GRAPHS.map((graph) => (
-          <div className={buildClassName(styles.graph, !loadedCharts.current.includes(graph) && styles.hidden)} />
-        ))}
+      <div ref={containerRef} className={styles.graphContainer} data-stricterdom-ignore>
+        {GRAPHS.map((graph) => {
+          const isGraphReady = loadedChartsRef.current.has(graph) && !errorChartsRef.current.has(graph);
+          return (
+            <div className={buildClassName(styles.graph, !isGraphReady && styles.hidden)} />
+          );
+        })}
       </div>
 
       {Boolean(statistics.publicForwards) && (
         <div className={styles.publicForwards}>
-          <h2 className={styles.publicForwardsTitle}>{lang('Stats.Message.PublicShares')}</h2>
-
-          <InfiniteScroll
-            items={statistics.publicForwardsData}
-            itemSelector=".statistic-public-forward"
-            onLoadMore={handleLoadMore}
-            preloadBackwards={STATISTICS_PUBLIC_FORWARDS_LIMIT}
-            noFastList
-          >
-            {(statistics.publicForwardsData as ApiMessagePublicForward[]).map((item) => (
-              <StatisticsMessagePublicForward key={item.messageId} data={item} />
-            ))}
-          </InfiniteScroll>
+          <IslandTitle>{lang('StatsMessagePublicShares')}</IslandTitle>
+          <Island>
+            <InfiniteScroll
+              items={statistics.publicForwardsData}
+              itemSelector=".statistic-public-forward"
+              onLoadMore={handleLoadMore}
+              noFastList
+            >
+              {(statistics.publicForwardsData as ApiMessagePublicForward[]).map((item) => (
+                <StatisticsMessagePublicForward key={item.messageId} data={item} />
+              ))}
+            </InfiniteScroll>
+          </Island>
         </div>
       )}
     </div>
@@ -195,7 +211,7 @@ function Statistics({
 }
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const dcId = selectChatFullInfo(global, chatId)?.statisticsDcId;
     const tabState = selectTabState(global);
     const statistics = tabState.statistics.currentMessage;
@@ -203,4 +219,4 @@ export default memo(withGlobal<OwnProps>(
 
     return { statistics, dcId, messageId };
   },
-)(Statistics));
+)(MessageStatistics));

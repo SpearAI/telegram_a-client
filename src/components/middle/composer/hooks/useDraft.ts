@@ -1,18 +1,19 @@
 import { useEffect, useLayoutEffect, useRef } from '../../../../lib/teact/teact';
 import { getActions } from '../../../../global';
 
-import type { ApiMessage } from '../../../../api/types';
-import type { ApiDraft } from '../../../../global/types';
+import type { ApiDraft, ApiInputRichMessage, ApiMessage } from '../../../../api/types';
 import type { ThreadId } from '../../../../types';
 import type { Signal } from '../../../../util/signals';
 import { ApiMessageEntityTypes } from '../../../../api/types';
 
-import { DRAFT_DEBOUNCE } from '../../../../config';
+import { DRAFT_DEBOUNCE, EDITABLE_INPUT_CSS_SELECTOR } from '../../../../config';
+import { requestMeasure } from '../../../../lib/fasterdom/fasterdom';
+import { areDeepEqual } from '../../../../util/areDeepEqual';
+import focusEditableElement from '../../../../util/focusEditableElement';
 import {
-  requestMeasure,
-} from '../../../../lib/fasterdom/fasterdom';
-import parseHtmlAsFormattedText from '../../../../util/parseHtmlAsFormattedText';
-import { getTextWithEntitiesAsHtml } from '../../../common/helpers/renderTextWithEntities';
+  buildRichMessageFromFormatted,
+  getRichInputAsFormatted,
+} from '../../../ui/textInput/richText';
 
 import useLastCallback from '../../../../hooks/useLastCallback';
 import useLayoutEffectWithPrevDeps from '../../../../hooks/useLayoutEffectWithPrevDeps';
@@ -21,63 +22,69 @@ import { useStateRef } from '../../../../hooks/useStateRef';
 import useBackgroundMode from '../../../../hooks/window/useBackgroundMode';
 import useBeforeUnload from '../../../../hooks/window/useBeforeUnload';
 
-let isFrozen = false;
-
-function freeze() {
-  isFrozen = true;
-
-  requestMeasure(() => {
-    isFrozen = false;
-  });
-}
-
 const useDraft = ({
   draft,
   chatId,
   threadId,
-  getHtml,
-  setHtml,
+  getRichMessage,
+  replaceRichMessage,
   editedMessage,
   isDisabled,
-} : {
+  hasUnresolvedMedia,
+}: {
   draft?: ApiDraft;
   chatId: string;
   threadId: ThreadId;
-  getHtml: Signal<string>;
-  setHtml: (html: string) => void;
+  getRichMessage: Signal<ApiInputRichMessage>;
+  replaceRichMessage: (richMessage?: ApiDraft['richMessage']) => void;
   editedMessage?: ApiMessage;
   isDisabled?: boolean;
+  hasUnresolvedMedia?: boolean;
 }) => {
   const { saveDraft, clearDraft, loadCustomEmojis } = getActions();
 
   const isTouchedRef = useRef(false);
 
+  // Runs before the check, so a draft restored on chat change is compared rather than reset
   useEffect(() => {
-    const html = getHtml();
-    const isLocalDraft = draft?.isLocal !== undefined;
-    if (getTextWithEntitiesAsHtml(draft?.text) === html && !isLocalDraft) {
+    isTouchedRef.current = false;
+  }, [chatId, threadId]);
+  useEffect(() => {
+    if (
+      !hasUnresolvedMedia
+      && areDeepEqual(getDraftRichMessage(draft), getRichMessage())
+      && !draft?.isLocal
+    ) {
       isTouchedRef.current = false;
     } else {
       isTouchedRef.current = true;
     }
-  }, [draft, getHtml]);
-  useEffect(() => {
-    isTouchedRef.current = false;
-  }, [chatId, threadId]);
+  }, [draft, getRichMessage, hasUnresolvedMedia]);
 
   const isEditing = Boolean(editedMessage);
 
   const updateDraft = useLastCallback((prevState: { chatId?: string; threadId?: ThreadId } = {}) => {
     if (isDisabled || isEditing || !isTouchedRef.current) return;
 
-    const html = getHtml();
+    const richMessage = getRichMessage();
+    const currentRichMessage = richMessage.blocks.length ? richMessage : undefined;
+    const formattedRichMessage = currentRichMessage ? getRichInputAsFormatted(currentRichMessage) : undefined;
 
-    if (html) {
+    if (currentRichMessage && !formattedRichMessage) {
       requestMeasure(() => {
         saveDraft({
           chatId: prevState.chatId ?? chatId,
           threadId: prevState.threadId ?? threadId,
-          text: parseHtmlAsFormattedText(html),
+          text: undefined,
+          richMessage: currentRichMessage,
+        });
+      });
+    } else if (formattedRichMessage?.text) {
+      requestMeasure(() => {
+        saveDraft({
+          chatId: prevState.chatId ?? chatId,
+          threadId: prevState.threadId ?? threadId,
+          text: formattedRichMessage,
         });
       });
     } else {
@@ -85,6 +92,7 @@ const useDraft = ({
         chatId: prevState.chatId ?? chatId,
         threadId: prevState.threadId ?? threadId,
         shouldKeepReply: true,
+        shouldKeepSuggestedPost: true,
       });
     }
   });
@@ -97,29 +105,49 @@ const useDraft = ({
       return;
     }
     const isTouched = isTouchedRef.current;
+    const shouldUpdateSuggestedPost = draft?.suggestedPostInfo && !prevDraft?.suggestedPostInfo;
 
     if (chatId === prevChatId && threadId === prevThreadId) {
+      // Saved drafts omit unfinished media, so restoring them would discard local uploads
+      if (hasUnresolvedMedia) return;
       if (isTouched && !draft) return; // Prevent reset from other client if we have local edits
       if (!draft && prevDraft) {
-        setHtml('');
+        replaceRichMessage(undefined);
       }
 
-      if (isTouched) return;
+      if (isTouched && !shouldUpdateSuggestedPost) return;
     }
 
     if (editedMessage || !draft) {
       return;
     }
 
-    setHtml(getTextWithEntitiesAsHtml(draft.text));
+    if (draft.richMessage) {
+      replaceRichMessage(draft.richMessage);
+    } else {
+      replaceRichMessage(buildRichMessageFromFormatted(draft.text));
+    }
+
+    if (shouldUpdateSuggestedPost) {
+      requestMeasure(() => {
+        const messageInput = document.querySelector<HTMLDivElement>(EDITABLE_INPUT_CSS_SELECTOR);
+        if (messageInput) {
+          focusEditableElement(messageInput, true);
+        }
+      });
+    }
+
+    if (draft.richMessage) {
+      return;
+    }
 
     const customEmojiIds = draft.text?.entities
       ?.map((entity) => entity.type === ApiMessageEntityTypes.CustomEmoji && entity.documentId)
       .filter(Boolean) || [];
     if (customEmojiIds.length) loadCustomEmojis({ ids: customEmojiIds });
-  }, [chatId, threadId, draft, getHtml, setHtml, editedMessage, isDisabled]);
+  }, [chatId, threadId, draft, replaceRichMessage, editedMessage, isDisabled, hasUnresolvedMedia]);
 
-  // Save draft on chat change. Should be layout effect to read correct html on cleanup
+  // Save draft on chat change. Should be layout effect to read correct editor value on cleanup
   useLayoutEffect(() => {
     if (isDisabled) {
       return undefined;
@@ -129,19 +157,17 @@ const useDraft = ({
       if (!isEditing) {
         updateDraft({ chatId, threadId });
       }
-
-      freeze();
     };
   }, [chatId, threadId, isEditing, updateDraft, isDisabled]);
 
   const chatIdRef = useStateRef(chatId);
   const threadIdRef = useStateRef(threadId);
   useEffect(() => {
-    if (isDisabled || isFrozen) {
+    if (isDisabled) {
       return;
     }
 
-    if (!getHtml()) {
+    if (!getRichMessage().blocks.length) {
       updateDraft();
 
       return;
@@ -155,10 +181,20 @@ const useDraft = ({
         updateDraft();
       }
     });
-  }, [chatIdRef, getHtml, isDisabled, runDebouncedForSaveDraft, threadIdRef, updateDraft]);
+  }, [
+    chatIdRef, getRichMessage, isDisabled, runDebouncedForSaveDraft, threadIdRef, updateDraft,
+  ]);
 
   useBackgroundMode(updateDraft);
   useBeforeUnload(updateDraft);
 };
 
 export default useDraft;
+
+function getDraftRichMessage(draft?: ApiDraft) {
+  if (draft?.richMessage) {
+    return draft.richMessage;
+  }
+
+  return buildRichMessageFromFormatted(draft?.text);
+}

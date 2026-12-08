@@ -1,7 +1,6 @@
 import '../../../global/actions/calls';
 
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -10,16 +9,17 @@ import type { ApiPhoneCall, ApiUser } from '../../../api/types';
 
 import {
   getStreams, IS_SCREENSHARE_SUPPORTED, switchCameraInputP2p, toggleStreamP2p,
-} from '../../../lib/secret-sauce';
+} from '../../../lib/vibecalls';
 import { selectTabState } from '../../../global/selectors';
 import { selectPhoneCallUser } from '../../../global/selectors/calls';
-import buildClassName from '../../../util/buildClassName';
-import { formatMediaDuration } from '../../../util/dates/dateFormat';
 import {
   IS_ANDROID,
   IS_IOS,
   IS_REQUEST_FULLSCREEN_SUPPORTED,
-} from '../../../util/windowEnvironment';
+} from '../../../util/browser/windowEnvironment';
+import buildClassName from '../../../util/buildClassName';
+import { formatMediaDuration } from '../../../util/dates/duration';
+import { getServerTime } from '../../../util/serverTime';
 import { LOCAL_TGS_URLS } from '../../common/helpers/animatedAssets';
 import renderText from '../../common/helpers/renderText';
 
@@ -27,7 +27,7 @@ import useInterval from '../../../hooks/schedulers/useInterval';
 import useAppLayout from '../../../hooks/useAppLayout';
 import useFlag from '../../../hooks/useFlag';
 import useForceUpdate from '../../../hooks/useForceUpdate';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import AnimatedIcon from '../../common/AnimatedIcon';
 import Avatar from '../../common/Avatar';
@@ -44,58 +44,71 @@ type StateProps = {
   isCallPanelVisible?: boolean;
 };
 
-const PhoneCall: FC<StateProps> = ({
+const PhoneCall = ({
   user,
   isOutgoing,
   phoneCall,
   isCallPanelVisible,
-}) => {
-  const lang = useOldLang();
+}: StateProps) => {
   const {
     hangUp, requestMasterAndAcceptCall, playGroupCallSound, toggleGroupCallPanel, connectToActivePhoneCall,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const lang = useLang();
+  const containerRef = useRef<HTMLDivElement>();
 
   const [isFullscreen, openFullscreen, closeFullscreen] = useFlag();
   const { isMobile } = useAppLayout();
 
-  const toggleFullscreen = useCallback(() => {
-    if (isFullscreen) {
-      closeFullscreen();
+  const isOpen = Boolean(phoneCall && phoneCall.state !== 'discarded' && !isCallPanelVisible);
+
+  const exitFullscreenIfNeeded = useCallback(() => {
+    if (document.fullscreenElement === containerRef.current) {
+      void document.exitFullscreen().catch(() => undefined).then(closeFullscreen);
     } else {
-      openFullscreen();
+      closeFullscreen();
     }
-  }, [closeFullscreen, isFullscreen, openFullscreen]);
+  }, [closeFullscreen]);
 
   const handleToggleFullscreen = useCallback(() => {
     if (!containerRef.current) return;
 
     if (isFullscreen) {
-      document.exitFullscreen().then(closeFullscreen);
+      exitFullscreenIfNeeded();
     } else {
-      containerRef.current.requestFullscreen().then(openFullscreen);
+      void containerRef.current.requestFullscreen().then(openFullscreen).catch(() => undefined);
     }
-  }, [closeFullscreen, isFullscreen, openFullscreen]);
+  }, [exitFullscreenIfNeeded, isFullscreen, openFullscreen]);
 
   useEffect(() => {
     if (!IS_REQUEST_FULLSCREEN_SUPPORTED) return undefined;
-    const container = containerRef.current;
-    if (!container) return undefined;
 
-    container.addEventListener('fullscreenchange', toggleFullscreen);
+    const handleFullscreenChange = () => {
+      if (document.fullscreenElement === containerRef.current) {
+        openFullscreen();
+      } else {
+        closeFullscreen();
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     return () => {
-      container.removeEventListener('fullscreenchange', toggleFullscreen);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
-  }, [toggleFullscreen]);
+  }, [closeFullscreen, openFullscreen]);
+
+  useEffect(() => {
+    if (isOpen || !isFullscreen) return;
+
+    exitFullscreenIfNeeded();
+  }, [exitFullscreenIfNeeded, isFullscreen, isOpen]);
 
   const handleClose = useCallback(() => {
     toggleGroupCallPanel();
     if (isFullscreen) {
-      closeFullscreen();
+      exitFullscreenIfNeeded();
     }
-  }, [closeFullscreen, isFullscreen, toggleGroupCallPanel]);
+  }, [exitFullscreenIfNeeded, isFullscreen, toggleGroupCallPanel]);
 
   const isDiscarded = phoneCall?.state === 'discarded';
   const isBusy = phoneCall?.reason === 'busy';
@@ -142,19 +155,19 @@ const PhoneCall: FC<StateProps> = ({
   const callStatus = useMemo(() => {
     const state = phoneCall?.state;
     if (isHangingUp) {
-      return lang('lng_call_status_hanging');
+      return lang('CallStatusHanging');
     }
     if (isBusy) return 'busy';
     if (state === 'requesting') {
-      return lang('lng_call_status_requesting');
+      return lang('CallStatusRequesting');
     } else if (state === 'requested') {
-      return isOutgoing ? lang('lng_call_status_ringing') : lang('lng_call_status_incoming');
+      return isOutgoing ? lang('CallStatusRinging') : lang('CallStatusIncoming');
     } else if (state === 'waiting') {
-      return lang('lng_call_status_waiting');
+      return lang('CallStatusWaiting');
     } else if (state === 'active' && isConnected) {
       return undefined;
     } else {
-      return lang('lng_call_status_exchanging');
+      return lang('CallStatusExchanging');
     }
   }, [isBusy, isConnected, isHangingUp, isOutgoing, lang, phoneCall?.state]);
 
@@ -162,9 +175,9 @@ const PhoneCall: FC<StateProps> = ({
   const hasPresentation = phoneCall?.screencastState === 'active';
 
   const streams = getStreams();
-  const hasOwnAudio = streams?.ownAudio?.getTracks()[0].enabled;
-  const hasOwnPresentation = streams?.ownPresentation?.getTracks()[0].enabled;
-  const hasOwnVideo = streams?.ownVideo?.getTracks()[0].enabled;
+  const hasOwnAudio = streams?.ownAudio?.getTracks()?.[0]?.enabled ?? false;
+  const hasOwnPresentation = streams?.ownPresentation?.getTracks()?.[0]?.enabled ?? false;
+  const hasOwnVideo = streams?.ownVideo?.getTracks()?.[0]?.enabled ?? false;
 
   const [isHidingPresentation, startHidingPresentation, stopHidingPresentation] = useFlag();
   const [isHidingVideo, startHidingVideo, stopHidingVideo] = useFlag();
@@ -215,22 +228,27 @@ const PhoneCall: FC<StateProps> = ({
     setTimeout(stopFlipping, 250);
   }, [startFlipping, stopFlipping]);
 
-  const timeElapsed = phoneCall?.startDate && (Number(new Date()) / 1000 - phoneCall.startDate);
+  const timeElapsed = phoneCall?.startDate && (getServerTime() - phoneCall.startDate);
 
   useEffect(() => {
     if (phoneCall?.state === 'discarded') {
-      setTimeout(hangUp, 250);
+      const timeout = setTimeout(hangUp, 250);
+      return () => {
+        clearTimeout(timeout);
+      };
     }
-  }, [hangUp, phoneCall?.reason, phoneCall?.state]);
+    return undefined;
+  }, [phoneCall?.reason, phoneCall?.state]);
 
   return (
     <Modal
-      isOpen={phoneCall && phoneCall?.state !== 'discarded' && !isCallPanelVisible}
+      isOpen={isOpen}
       onClose={handleClose}
       className={buildClassName(
         styles.root,
         isMobile && styles.singleColumn,
       )}
+      dialogClassName={buildClassName(isFullscreen && styles.fullscreenDialog)}
       dialogRef={containerRef}
     >
       <Avatar
@@ -246,23 +264,23 @@ const PhoneCall: FC<StateProps> = ({
         className={buildClassName(
           styles.secondVideo,
           !isHidingPresentation && hasOwnPresentation && styles.visible,
-          isFullscreen && styles.fullscreen,
+          hasOwnPresentation && isFullscreen && styles.fullscreen,
         )}
         muted
         autoPlay
         playsInline
-        srcObject={streams?.ownPresentation}
+        srcObject={hasOwnPresentation ? streams?.ownPresentation : undefined}
       />
       <video
         className={buildClassName(
           styles.secondVideo,
           !isHidingVideo && hasOwnVideo && styles.visible,
-          isFullscreen && styles.fullscreen,
+          hasOwnVideo && isFullscreen && styles.fullscreen,
         )}
         muted
         autoPlay
         playsInline
-        srcObject={streams?.ownVideo}
+        srcObject={hasOwnVideo ? streams?.ownVideo : undefined}
       />
       <div className={styles.header}>
         {IS_REQUEST_FULLSCREEN_SUPPORTED && (
@@ -270,22 +288,20 @@ const PhoneCall: FC<StateProps> = ({
             round
             size="smaller"
             color="translucent"
+            iconName={isFullscreen ? 'smallscreen' : 'fullscreen'}
             onClick={handleToggleFullscreen}
             ariaLabel={lang(isFullscreen ? 'AccExitFullscreen' : 'AccSwitchToFullscreen')}
-          >
-            <i className={buildClassName('icon', isFullscreen ? 'icon-smallscreen' : 'icon-fullscreen')} />
-          </Button>
+          />
         )}
 
         <Button
           round
           size="smaller"
           color="translucent"
+          iconName="close"
           onClick={handleClose}
           className={styles.closeButton}
-        >
-          <i className="icon icon-close" />
-        </Button>
+        />
       </div>
       <div
         className={buildClassName(styles.emojisBackdrop, isEmojiOpen && styles.open)}
@@ -295,7 +311,7 @@ const PhoneCall: FC<StateProps> = ({
           {phoneCall?.isConnected && phoneCall?.emojis && renderText(phoneCall.emojis, ['emoji'])}
         </div>
         <div className={buildClassName(styles.emojiTooltip, isEmojiOpen && styles.open)}>
-          {lang('CallEmojiKeyTooltip', user?.firstName).replace('%%', '%')}
+          {lang('CallEmojiKeyTooltip', { user: user?.firstName })}
         </div>
       </div>
       <div className={styles.userInfo}>
@@ -308,14 +324,14 @@ const PhoneCall: FC<StateProps> = ({
           icon="microphone"
           isDisabled={!isActive}
           isActive={hasOwnAudio}
-          label={lang(hasOwnAudio ? 'lng_call_mute_audio' : 'lng_call_unmute_audio')}
+          label={lang(hasOwnAudio ? 'CallMuteAudio' : 'CallUnmuteAudio')}
         />
         <PhoneCallButton
           onClick={handleToggleVideo}
           icon="video"
           isDisabled={!isActive}
           isActive={hasOwnVideo}
-          label={lang(hasOwnVideo ? 'lng_call_stop_video' : 'lng_call_start_video')}
+          label={lang(hasOwnVideo ? 'CallStopVideo' : 'CallStartVideo')}
         />
         {hasOwnVideo && (IS_ANDROID || IS_IOS) && (
           <PhoneCallButton
@@ -337,7 +353,7 @@ const PhoneCall: FC<StateProps> = ({
             icon="share-screen"
             isDisabled={!isActive}
             isActive={hasOwnPresentation}
-            label={lang('lng_call_screencast')}
+            label={lang('CallScreencast')}
           />
         )}
         {isIncomingRequested && (
@@ -345,7 +361,7 @@ const PhoneCall: FC<StateProps> = ({
             onClick={requestMasterAndAcceptCall}
             icon="phone-discard"
             isDisabled={isDiscarded}
-            label={lang('lng_call_accept')}
+            label={lang('CallAccept')}
             className={styles.accept}
             iconClassName={styles.acceptIcon}
           />
@@ -354,7 +370,7 @@ const PhoneCall: FC<StateProps> = ({
           onClick={handleHangUp}
           icon="phone-discard"
           isDisabled={isDiscarded}
-          label={lang(isIncomingRequested ? 'lng_call_decline' : 'lng_call_end_call')}
+          label={lang(isIncomingRequested ? 'CallDecline' : 'CallEndCall')}
           className={styles.leave}
         />
       </div>
@@ -363,7 +379,7 @@ const PhoneCall: FC<StateProps> = ({
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { phoneCall, currentUserId } = global;
     const { isCallPanelVisible, isMasterTab } = selectTabState(global);
     const user = selectPhoneCallUser(global);

@@ -1,12 +1,12 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useEffect, useRef } from '../../lib/teact/teact';
+import { memo, useEffect, useRef } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type { MessageListType } from '../../global/types';
-import { MAIN_THREAD_ID } from '../../api/types';
+import type { MessageListType, ThreadId, ThreadReadState } from '../../types';
+import type { IconName } from '../../types/icons';
+import type { RegularLangKey } from '../../types/language';
 
 import { selectChat, selectCurrentMessageList, selectCurrentMiddleSearch } from '../../global/selectors';
-import animateScroll from '../../util/animateScroll';
+import { selectThreadReadState } from '../../global/selectors/threads';
 import buildClassName from '../../util/buildClassName';
 
 import useLastCallback from '../../hooks/useLastCallback';
@@ -17,68 +17,98 @@ import styles from './FloatingActionButtons.module.scss';
 
 type OwnProps = {
   withScrollDown: boolean;
-  canPost?: boolean;
-  withExtraShift?: boolean;
+  isHidden?: boolean;
 };
 
 type StateProps = {
   chatId?: string;
   messageListType?: MessageListType;
-  unreadCount?: number;
-  unreadReactions?: number[];
-  unreadMentions?: number[];
-  reactionsCount?: number;
-  mentionsCount?: number;
+  threadId?: ThreadId;
+  threadReadState?: ThreadReadState;
+  shouldShowCount?: boolean;
 };
 
-const FOCUS_MARGIN = 20;
+type UnreadCountButton = {
+  icon: IconName;
+  ariaLabelLang: RegularLangKey;
+  unreadCount?: number;
+  isHidden: boolean;
+  hiddenUnreadCountButtonsBelow: number;
+  onClick: VoidFunction;
+  onReadAll: VoidFunction;
+};
 
-const FloatingActionButtons: FC<OwnProps & StateProps> = ({
+const FloatingActionButtons = ({
   withScrollDown,
-  canPost,
+  isHidden,
   messageListType,
   chatId,
-  unreadCount,
-  unreadReactions,
-  unreadMentions,
-  reactionsCount,
-  mentionsCount,
-  withExtraShift,
-}) => {
+  threadId,
+  threadReadState,
+  shouldShowCount,
+}: OwnProps & StateProps) => {
   const {
-    focusNextReply, focusNextReaction, focusNextMention, fetchUnreadReactions,
-    readAllMentions, readAllReactions, fetchUnreadMentions,
+    focusNextPollVote,
+    focusNextReply,
+    focusNextReaction,
+    focusNextMention,
+    loadUnreadPollVotes,
+    loadUnreadReactions,
+    readAllMentions,
+    readAllPollVotes,
+    readAllReactions,
+    loadUnreadMentions,
+    scrollMessageListToBottom,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const elementRef = useRef<HTMLDivElement>(null);
+  const elementRef = useRef<HTMLDivElement>();
 
-  const hasUnreadReactions = Boolean(reactionsCount);
-  const hasUnreadMentions = Boolean(mentionsCount);
+  const {
+    unreadPollVotesCount,
+    unreadReactionsCount,
+    unreadMentionsCount,
+    unreadCount,
+    unreadPollVotes,
+    unreadReactions,
+    unreadMentions,
+  } = (shouldShowCount && threadReadState) || {};
+
+  const hasUnreadPollVotes = Boolean(unreadPollVotesCount);
+  const hasUnreadReactions = Boolean(unreadReactionsCount);
+  const hasUnreadMentions = Boolean(unreadMentionsCount);
+
+  const handleReadAllPollVotes = useLastCallback(() => {
+    if (!chatId) return;
+    readAllPollVotes({ chatId, threadId });
+  });
+
+  const handleReadAllReactions = useLastCallback(() => {
+    if (!chatId) return;
+    readAllReactions({ chatId, threadId });
+  });
+
+  const handleReadAllMentions = useLastCallback(() => {
+    if (!chatId) return;
+    readAllMentions({ chatId, threadId });
+  });
+
+  useEffect(() => {
+    if (hasUnreadPollVotes && chatId && !unreadPollVotes?.length) {
+      loadUnreadPollVotes({ chatId, threadId });
+    }
+  }, [chatId, threadId, hasUnreadPollVotes, unreadPollVotes?.length]);
 
   useEffect(() => {
     if (hasUnreadReactions && chatId && !unreadReactions?.length) {
-      fetchUnreadReactions({ chatId });
+      loadUnreadReactions({ chatId, threadId });
     }
-  }, [chatId, fetchUnreadReactions, hasUnreadReactions, unreadReactions?.length]);
-
-  useEffect(() => {
-    if (hasUnreadReactions && chatId) {
-      fetchUnreadReactions({ chatId });
-    }
-  }, [chatId, fetchUnreadReactions, hasUnreadReactions]);
+  }, [chatId, threadId, hasUnreadReactions, unreadReactions?.length]);
 
   useEffect(() => {
     if (hasUnreadMentions && chatId && !unreadMentions?.length) {
-      fetchUnreadMentions({ chatId });
+      loadUnreadMentions({ chatId, threadId });
     }
-  }, [chatId, fetchUnreadMentions, hasUnreadMentions, unreadMentions?.length]);
-
-  useEffect(() => {
-    if (hasUnreadMentions && chatId) {
-      fetchUnreadMentions({ chatId });
-    }
-  }, [chatId, fetchUnreadMentions, hasUnreadMentions]);
+  }, [chatId, threadId, hasUnreadMentions, unreadMentions?.length]);
 
   const handleScrollDownClick = useLastCallback(() => {
     if (!withScrollDown) {
@@ -88,50 +118,101 @@ const FloatingActionButtons: FC<OwnProps & StateProps> = ({
     if (messageListType === 'thread') {
       focusNextReply();
     } else {
-      const messagesContainer = elementRef.current!.parentElement!.querySelector<HTMLDivElement>(
-        '.Transition_slide-active > .MessageList',
-      )!;
-      const messageElements = messagesContainer.querySelectorAll<HTMLDivElement>('.message-list-item');
-      const lastMessageElement = messageElements[messageElements.length - 1];
-      if (!lastMessageElement) {
-        return;
-      }
-
-      animateScroll(messagesContainer, lastMessageElement, 'end', FOCUS_MARGIN);
+      scrollMessageListToBottom();
     }
   });
 
+  const handleFocusNextReaction = useLastCallback(() => {
+    if (!chatId) return;
+    focusNextReaction({ chatId, threadId });
+  });
+
+  const handleFocusNextPollVote = useLastCallback(() => {
+    if (!chatId) return;
+    focusNextPollVote({ chatId, threadId });
+  });
+
+  const handleFocusNextMention = useLastCallback(() => {
+    if (!chatId) return;
+    focusNextMention({ chatId, threadId });
+  });
+
+  const unreadCountButtonsConfig = [
+    {
+      icon: 'poll',
+      ariaLabelLang: 'AccDescrPollVoteDown',
+      unreadCount: unreadPollVotesCount,
+      isHidden: !hasUnreadPollVotes,
+      onClick: handleFocusNextPollVote,
+      onReadAll: handleReadAllPollVotes,
+    },
+    {
+      icon: 'heart-outline',
+      ariaLabelLang: 'AccDescrReactionMentionDown',
+      unreadCount: unreadReactionsCount,
+      isHidden: !hasUnreadReactions,
+      onClick: handleFocusNextReaction,
+      onReadAll: handleReadAllReactions,
+    },
+    {
+      icon: 'mention',
+      ariaLabelLang: 'AccDescrMentionDown',
+      unreadCount: unreadMentionsCount,
+      isHidden: !hasUnreadMentions,
+      onClick: handleFocusNextMention,
+      onReadAll: handleReadAllMentions,
+    },
+  ] satisfies Omit<UnreadCountButton, 'hiddenUnreadCountButtonsBelow'>[];
+
+  let hiddenUnreadCountButtonsBelow = 0;
+  const unreadCountButtons = unreadCountButtonsConfig.reduceRight<UnreadCountButton[]>((result, button) => {
+    result.unshift({
+      ...button,
+      hiddenUnreadCountButtonsBelow,
+    });
+
+    if (button.isHidden) {
+      hiddenUnreadCountButtonsBelow++;
+    }
+
+    return result;
+  }, []);
+
+  const hasUnreadCountButtons = unreadCountButtons.some((button) => !button.isHidden);
+
+  const buildUnreadCountButtonClassName = (button: UnreadCountButton) => buildClassName(
+    styles.unreadCountButton,
+    button.isHidden && styles.hidden,
+    button.hiddenUnreadCountButtonsBelow === 1 && styles.transformDown,
+    button.hiddenUnreadCountButtonsBelow === 2 && styles.transformDownDouble,
+  );
+
   const fabClassName = buildClassName(
     styles.root,
-    (withScrollDown || Boolean(reactionsCount) || Boolean(mentionsCount)) && styles.revealed,
-    (Boolean(reactionsCount) || Boolean(mentionsCount)) && !withScrollDown && styles.hideScrollDown,
-    !canPost && styles.noComposer,
-    !withExtraShift && styles.noExtraShift,
+    !isHidden && (withScrollDown || hasUnreadCountButtons) && styles.revealed,
+    !isHidden && hasUnreadCountButtons && !withScrollDown && styles.hideScrollDown,
   );
 
   return (
-    <div ref={elementRef} className={fabClassName}>
-      <ScrollDownButton
-        icon="heart-outline"
-        ariaLabelLang="AccDescrReactionMentionDown"
-        onClick={focusNextReaction}
-        onReadAll={readAllReactions}
-        unreadCount={reactionsCount}
-        className={buildClassName(
-          styles.reactions,
-          !hasUnreadReactions && styles.hidden,
-          !hasUnreadMentions && styles.transformDown,
-        )}
-      />
-
-      <ScrollDownButton
-        icon="mention"
-        ariaLabelLang="AccDescrMentionDown"
-        onClick={focusNextMention}
-        onReadAll={readAllMentions}
-        unreadCount={mentionsCount}
-        className={!hasUnreadMentions && styles.hidden}
-      />
+    <div
+      ref={elementRef}
+      className={fabClassName}
+      inert={isHidden}
+      data-floating-action-buttons
+      data-testid="floating-buttons"
+    >
+      {unreadCountButtons.map((button) => (
+        <ScrollDownButton
+          key={button.icon}
+          icon={button.icon}
+          ariaLabelLang={button.ariaLabelLang}
+          onClick={button.onClick}
+          onReadAll={button.onReadAll}
+          unreadCount={button.unreadCount}
+          className={buildUnreadCountButtonClassName(button)}
+          testId={`scroll-${button.icon}`}
+        />
+      ))}
 
       <ScrollDownButton
         icon="arrow-down"
@@ -139,33 +220,37 @@ const FloatingActionButtons: FC<OwnProps & StateProps> = ({
         onClick={handleScrollDownClick}
         unreadCount={unreadCount}
         className={styles.unread}
+        testId="scroll-down"
       />
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const currentMessageList = selectCurrentMessageList(global);
     if (!currentMessageList) {
-      return {};
+      return {
+        chatId: undefined,
+        messageListType: undefined,
+        shouldShowCount: undefined,
+        threadId: undefined,
+        threadReadState: undefined,
+      };
     }
 
     const { chatId, threadId, type: messageListType } = currentMessageList;
     const chat = selectChat(global, chatId);
     const hasActiveMiddleSearch = Boolean(selectCurrentMiddleSearch(global));
 
-    const shouldShowCount = chat && threadId === MAIN_THREAD_ID && messageListType === 'thread'
-      && !hasActiveMiddleSearch;
+    const shouldShowCount = chat && messageListType === 'thread' && !hasActiveMiddleSearch;
 
     return {
       messageListType,
       chatId,
-      reactionsCount: shouldShowCount ? chat.unreadReactionsCount : undefined,
-      unreadReactions: shouldShowCount ? chat.unreadReactions : undefined,
-      unreadMentions: shouldShowCount ? chat.unreadMentions : undefined,
-      mentionsCount: shouldShowCount ? chat.unreadMentionsCount : undefined,
-      unreadCount: shouldShowCount ? chat.unreadCount : undefined,
+      threadId,
+      threadReadState: selectThreadReadState(global, chatId, threadId),
+      shouldShowCount,
     };
   },
 )(FloatingActionButtons));

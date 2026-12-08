@@ -1,10 +1,10 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiBotCommand } from '../../../api/types';
+import type { ThreadId } from '../../../types';
 
-import { IS_TOUCH_ENV } from '../../../util/windowEnvironment';
+import { IS_TOUCH_ENV } from '../../../util/browser/windowEnvironment';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useLastCallback from '../../../hooks/useLastCallback';
@@ -17,21 +17,26 @@ import './BotCommandMenu.scss';
 
 export type OwnProps = {
   isOpen: boolean;
+  chatId: string;
+  threadId: ThreadId;
   botCommands: ApiBotCommand[];
   onClose: NoneToVoidFunction;
 };
 
-const BotCommandMenu: FC<OwnProps> = ({
-  isOpen, botCommands, onClose,
-}) => {
+const BotCommandMenu = ({
+  isOpen, chatId, threadId, botCommands, onClose,
+}: OwnProps) => {
   const { sendBotCommand } = getActions();
   const { isMobile } = useAppLayout();
 
   const [handleMouseEnter, handleMouseLeave] = useMouseInside(isOpen, onClose, undefined, isMobile);
 
-  const handleClick = useLastCallback((command: string) => {
+  const handleClick = useLastCallback((command: ApiBotCommand) => {
     sendBotCommand({
-      command: `/${command}`,
+      command: `/${command.command}`,
+      chatId,
+      threadId,
+      botId: command.botId,
     });
     onClose();
   });
@@ -54,7 +59,8 @@ const BotCommandMenu: FC<OwnProps> = ({
           key={botCommand.command}
           command={botCommand.command}
           description={botCommand.description}
-          clickArg={botCommand.command}
+          isEphemeral={botCommand.isEphemeral}
+          clickArg={botCommand}
           onClick={handleClick}
         />
       ))}

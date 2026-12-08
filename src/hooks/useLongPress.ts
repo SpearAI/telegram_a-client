@@ -1,4 +1,6 @@
-import { useCallback, useRef, useUnmountCleanup } from '../lib/teact/teact';
+import { useRef, useUnmountCleanup } from '../lib/teact/teact';
+
+import useLastCallback from './useLastCallback';
 
 const DEFAULT_THRESHOLD = 250;
 
@@ -10,47 +12,51 @@ function useLongPress({
   onEnd?: NoneToVoidFunction;
   threshold?: number;
 }) {
-  const isLongPressActive = useRef(false);
-  const isPressed = useRef(false);
-  const timerId = useRef<number | undefined>(undefined);
+  const isLongPressActiveRef = useRef(false);
+  const isPressedRef = useRef(false);
+  const timerIdRef = useRef<number | undefined>(undefined);
 
-  const start = useCallback((e: React.MouseEvent | React.TouchEvent) => {
+  const start = useLastCallback((e: React.MouseEvent | React.TouchEvent) => {
     const canProcessEvent = ('button' in e && e.button === 0) || ('touches' in e && e.touches.length > 0);
-    if (isPressed.current || !canProcessEvent) {
+    if (isPressedRef.current || !canProcessEvent) {
       return;
     }
 
-    isPressed.current = true;
-    timerId.current = window.setTimeout(() => {
+    isPressedRef.current = true;
+    timerIdRef.current = window.setTimeout(() => {
       onStart?.();
-      isLongPressActive.current = true;
+      isLongPressActiveRef.current = true;
     }, threshold);
-  }, [onStart, threshold]);
+  });
 
-  const cancel = useCallback((e: React.MouseEvent | React.TouchEvent) => {
-    if (!isPressed.current) return;
+  const end = useLastCallback((e: React.MouseEvent | React.TouchEvent) => {
+    if (!isPressedRef.current) return;
 
-    if (isLongPressActive.current) {
+    if (isLongPressActiveRef.current) {
       onEnd?.();
     } else {
       onClick?.(e);
     }
 
-    isLongPressActive.current = false;
-    isPressed.current = false;
-    window.clearTimeout(timerId.current);
-  }, [onEnd, onClick]);
+    cancel();
+  });
+
+  const cancel = useLastCallback(() => {
+    isLongPressActiveRef.current = false;
+    isPressedRef.current = false;
+    window.clearTimeout(timerIdRef.current);
+  });
 
   useUnmountCleanup(() => {
-    window.clearTimeout(timerId.current);
+    window.clearTimeout(timerIdRef.current);
   });
 
   return {
     onMouseDown: start,
-    onMouseUp: cancel,
-    onMouseLeave: cancel,
+    onMouseUp: end,
+    onMouseLeave: end,
     onTouchStart: start,
-    onTouchEnd: cancel,
+    onTouchEnd: end,
   };
 }
 

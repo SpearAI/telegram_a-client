@@ -3,12 +3,20 @@ import type {
   ApiReceiptStars,
   ApiStarsSubscription,
   ApiStarsTransaction,
+  ApiTypeCurrencyAmount,
 } from '../../api/types';
-import type { PaymentStep, ShippingOption } from '../../types';
 import type {
-  GlobalState, StarsTransactionType, TabArgs, TabState,
+  PaymentStep,
+  ShippingOption,
+  StarsSubscriptions,
+  StarsTransactionHistory,
+  StarsTransactionType,
+} from '../../types';
+import type {
+  GlobalState, TabArgs, TabState,
 } from '../types';
 
+import { STARS_CURRENCY_CODE, TON_CURRENCY_CODE } from '../../config';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
 import { selectStarsPayment, selectTabState } from '../selectors';
 import { updateTabState } from './tabs';
@@ -80,13 +88,6 @@ export function setSmartGlocalCardInfo<T extends GlobalState>(
   return updatePayment(global, { smartGlocalCredentials: { ...cardInfo } }, tabId);
 }
 
-export function setConfirmPaymentUrl<T extends GlobalState>(
-  global: T, url?: string,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-): T {
-  return updatePayment(global, { confirmPaymentUrl: url }, tabId);
-}
-
 export function setReceipt<T extends GlobalState>(
   global: T,
   receipt?: ApiReceiptRegular,
@@ -124,6 +125,7 @@ export function closeInvoice<T extends GlobalState>(
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   global = updatePayment(global, {
+    confirmPaymentUrl: undefined,
     isPaymentModalOpen: undefined,
     isExtendedMedia: undefined,
   }, tabId);
@@ -131,15 +133,29 @@ export function closeInvoice<T extends GlobalState>(
 }
 
 export function updateStarsBalance<T extends GlobalState>(
-  global: T, balance: number,
+  global: T, balance: ApiTypeCurrencyAmount,
 ): T {
-  return {
-    ...global,
-    stars: {
-      ...global.stars,
-      balance,
-    },
-  };
+  if (balance.currency === STARS_CURRENCY_CODE) {
+    return {
+      ...global,
+      stars: {
+        ...global.stars,
+        balance,
+      },
+    };
+  }
+
+  if (balance.currency === TON_CURRENCY_CODE) {
+    return {
+      ...global,
+      ton: {
+        ...global.ton,
+        balance,
+      },
+    };
+  }
+
+  return global;
 }
 
 export function appendStarsTransactions<T extends GlobalState>(
@@ -147,7 +163,31 @@ export function appendStarsTransactions<T extends GlobalState>(
   type: StarsTransactionType,
   transactions: ApiStarsTransaction[],
   nextOffset?: string,
+  isTon?: boolean,
 ): T {
+  if (isTon) {
+    const history = global.ton?.history;
+    if (!history) {
+      return global;
+    }
+
+    const newTypeObject = {
+      transactions: (history[type]?.transactions || []).concat(transactions),
+      nextOffset,
+    };
+
+    return {
+      ...global,
+      ton: {
+        ...global.ton,
+        history: {
+          ...history,
+          [type]: newTypeObject,
+        },
+      },
+    };
+  }
+
   const history = global.stars?.history;
   if (!history) {
     return global;
@@ -170,6 +210,51 @@ export function appendStarsTransactions<T extends GlobalState>(
   };
 }
 
+export function replaceTonWithdrawal<T extends GlobalState>(
+  global: T, id: string, transaction?: ApiStarsTransaction,
+): T {
+  const history = global.ton?.history;
+  if (history) {
+    global = {
+      ...global,
+      ton: {
+        ...global.ton!,
+        history: {
+          ...history,
+          all: replaceTransaction(history.all, id, transaction),
+          outbound: replaceTransaction(history.outbound, id, transaction),
+        },
+      },
+    };
+  }
+
+  Object.values(global.byTabId).forEach(({ id: tabId, starsTransactionModal }) => {
+    const openedId = starsTransactionModal?.transaction.id;
+    if (!openedId || (openedId !== id && openedId !== transaction?.id)) return;
+
+    global = updateTabState(global, {
+      starsTransactionModal: transaction ? { transaction } : undefined,
+    }, tabId);
+  });
+
+  return global;
+}
+
+function replaceTransaction(
+  list: StarsTransactionHistory[StarsTransactionType], id: string, transaction?: ApiStarsTransaction,
+) {
+  if (!list) return list;
+
+  const getIsReplaced = ({ id: currentId }: ApiStarsTransaction) => (
+    currentId !== undefined && (currentId === id || currentId === transaction?.id)
+  );
+  const index = list.transactions.findIndex(getIsReplaced);
+  const transactions = list.transactions.filter((current) => !getIsReplaced(current));
+  if (transaction) transactions.splice(Math.max(index, 0), 0, transaction);
+
+  return { ...list, transactions };
+}
+
 export function appendStarsSubscriptions<T extends GlobalState>(
   global: T,
   subscriptions: ApiStarsSubscription[],
@@ -182,13 +267,33 @@ export function appendStarsSubscriptions<T extends GlobalState>(
   const newObject = {
     list: (global.stars.subscriptions?.list || []).concat(subscriptions),
     nextOffset,
-  };
+  } satisfies StarsSubscriptions;
 
   return {
     ...global,
     stars: {
       ...global.stars,
       subscriptions: newObject,
+    },
+  };
+}
+
+export function updateStarsSubscriptionLoading<T extends GlobalState>(
+  global: T, isLoading: boolean,
+): T {
+  const subscriptions = global.stars?.subscriptions;
+  if (!subscriptions) {
+    return global;
+  }
+
+  return {
+    ...global,
+    stars: {
+      ...global.stars,
+      subscriptions: {
+        ...subscriptions,
+        isLoading,
+      },
     },
   };
 }
@@ -212,7 +317,11 @@ export function openStarsTransactionFromReceipt<T extends GlobalState>(
       type: 'peer',
       id: receipt.botId,
     },
-    stars: receipt.totalAmount,
+    amount: {
+      currency: STARS_CURRENCY_CODE,
+      amount: receipt.totalAmount,
+      nanos: 0,
+    },
     date: receipt.date,
     title: receipt.title,
     description: receipt.description,

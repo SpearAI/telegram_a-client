@@ -1,10 +1,10 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useRef, useSignal, useState,
-} from '../../lib/teact/teact';
+import type { TeactNode } from '../../lib/teact/teact';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../global';
 
 import type {
+  ApiAiComposeStyle,
+  ApiAiComposeToneType,
   ApiAttachment,
   ApiAttachMenuPeerType,
   ApiAvailableEffect,
@@ -15,10 +15,14 @@ import type {
   ApiBotMenuButton,
   ApiChat,
   ApiChatFullInfo,
+  ApiDisallowedGifts,
+  ApiDraft,
   ApiFormattedText,
+  ApiInputRichMessage,
   ApiMessage,
   ApiMessageEntity,
-  ApiNewPoll,
+  ApiNewMediaTodo,
+  ApiPeer,
   ApiQuickReply,
   ApiReaction,
   ApiStealthMode,
@@ -28,145 +32,223 @@ import type {
   ApiVideo,
   ApiWebPage,
 } from '../../api/types';
+import type { ActionPayloads, GlobalState, TabState } from '../../global/types';
 import type {
-  ApiDraft, GlobalState, MessageList, MessageListType, TabState,
-} from '../../global/types';
-import type {
-  IAnchorPosition, InlineBotSettings, ISettings, ThreadId,
+  EditingDraft,
+  IAnchorPosition,
+  InlineBotSettings,
+  MessageList,
+  MessageListType,
+  ThemeKey,
+  ThreadId,
 } from '../../types';
-import { MAIN_THREAD_ID } from '../../api/types';
+import type { RegularLangKey } from '../../types/language';
+import type { MediaEditorResult } from '../ui/mediaEditor/MediaEditor';
+import type { RichEditorTooltipsConfig } from './tooltips/types';
+import { ApiMediaFormat, ApiMessageEntityTypes, MAIN_THREAD_ID } from '../../api/types';
 
 import {
   BASE_EMOJI_KEYWORD_LANG,
-  EDITABLE_INPUT_MODAL_ID,
   HEART_REACTION,
   MAX_UPLOAD_FILEPART_SIZE,
+  MIN_ROUND_VIDEO_RECORDING_TIME,
   ONE_TIME_MEDIA_TTL_SECONDS,
+  ROUND_VIDEO_RECORDING_SIZE,
   SCHEDULED_WHEN_ONLINE,
   SEND_MESSAGE_ACTION_INTERVAL,
   SERVICE_NOTIFICATIONS_USER_ID,
+  STARS_CURRENCY_CODE,
+  VIDEO_RECORDING_FILENAME,
 } from '../../config';
-import { requestMeasure, requestNextMutation } from '../../lib/fasterdom/fasterdom';
+import { requestMeasure, requestMutation, requestNextMutation } from '../../lib/fasterdom/fasterdom';
 import {
+  canEditMedia,
   getAllowedAttachmentOptions,
+  getMainUsername,
+  getMediaFilename,
+  getMediaHash,
+  getMessageDocumentPhoto,
+  getMessagePhoto,
+  getMessageVideo,
+  getOutgoingMessagesCount,
+  getPhotoFullDimensions,
   getReactionKey,
   getStoryKey,
-  hasReplaceableMedia,
+  hasMessageMedia,
   isChatAdmin,
   isChatChannel,
+  isChatPublic,
   isChatSuperGroup,
   isSameReaction,
   isSystemBot,
-  isUserId,
+  isUserRightBanned,
 } from '../../global/helpers';
+import { canRewriteTextWithAi, getAiChatStyleTitle } from '../../global/helpers/aiMessageEditor';
+import { getChatNotifySettings } from '../../global/helpers/notifications';
+import { getPeerTitle } from '../../global/helpers/peers';
+import { getRichMessageUsage } from '../../global/helpers/richMessage';
+import { containsCustomEmoji, stripCustomEmoji } from '../../global/helpers/symbols';
 import {
+  selectAiChatStyle,
   selectBot,
+  selectCanManageAutoDelete,
   selectCanPlayAnimatedEmojis,
   selectCanScheduleUntilOnline,
+  selectCanSendMoneyToUser,
   selectChat,
   selectChatFullInfo,
+  selectChatHistoryTtl,
   selectChatMessage,
+  selectChatMessageOrEphemeral,
   selectChatType,
   selectCurrentMessageList,
-  selectDraft,
-  selectEditingDraft,
+  selectCurrentMiddleSearch,
+  selectCustomEmoji,
   selectEditingMessage,
-  selectEditingScheduledDraft,
+  selectEphemeralMessage,
   selectIsChatWithSelf,
+  selectIsCurrentUserFrozen,
   selectIsCurrentUserPremium,
   selectIsInSelectMode,
+  selectIsPeerPaidMessagesStarsUnknown,
   selectIsPremiumPurchaseBlocked,
   selectIsReactionPickerOpen,
   selectIsRightColumnShown,
+  selectLanguageCode,
+  selectMessageReplyInfo,
   selectNewestMessageWithBotKeyboardButtons,
-  selectNoWebPage,
+  selectNotifyDefaults,
+  selectNotifyException,
+  selectPeer,
+  selectPeerPaidMessagesStars,
   selectPeerStory,
   selectPerformanceSettingsValue,
   selectRequestedDraft,
   selectRequestedDraftFiles,
-  selectScheduledIds,
+  selectStoppableTypingDraftId,
   selectTabState,
   selectTheme,
   selectTopicFromMessage,
   selectUser,
   selectUserFullInfo,
+  selectWebPagePreview,
 } from '../../global/selectors';
 import { selectCurrentLimit } from '../../global/selectors/limits';
+import { selectSharedSettings } from '../../global/selectors/sharedState';
+import {
+  selectDraft,
+  selectEditingDraft,
+  selectEditingScheduledDraft,
+  selectNoWebPage,
+  selectTabThreadParam,
+} from '../../global/selectors/threads';
+import { areAiChatStylesEqual } from '../../util/aiComposeTones';
+import { areDeepEqual } from '../../util/areDeepEqual';
+import { revokeAttachmentUrls } from '../../util/attachments';
+import {
+  IS_ANDROID, IS_IOS, IS_TOUCH_ENV, IS_VIDEO_RECORDING_SUPPORTED, IS_VOICE_RECORDING_SUPPORTED,
+} from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
-import { formatMediaDuration, formatVoiceRecordDuration } from '../../util/dates/dateFormat';
+import captureEscKeyListener from '../../util/captureEscKeyListener';
+import { formatCountdown, formatMediaDuration } from '../../util/dates/duration';
 import { processDeepLink } from '../../util/deeplink';
 import { tryParseDeepLink } from '../../util/deepLinkParser';
-import deleteLastCharacterOutsideSelection from '../../util/deleteLastCharacterOutsideSelection';
-import { processMessageInputForCustomEmoji } from '../../util/emoji/customEmojiManager';
+import calcTextLineHeightAndCount from '../../util/element/calcTextLineHeightAndCount';
+import { isUserId } from '../../util/entities/ids';
+import { fetchBlob } from '../../util/files';
 import focusEditableElement from '../../util/focusEditableElement';
+import { formatStarsAsIcon } from '../../util/localization/format';
+import { fetch } from '../../util/mediaLoader';
 import { MEMO_EMPTY_ARRAY } from '../../util/memo';
-import parseHtmlAsFormattedText from '../../util/parseHtmlAsFormattedText';
-import { insertHtmlInSelection } from '../../util/selection';
 import { getServerTime } from '../../util/serverTime';
-import { IS_IOS, IS_VOICE_RECORDING_SUPPORTED } from '../../util/windowEnvironment';
+import stopEvent from '../../util/stopEvent';
+import { getUtf8Length } from '../../util/text/textFormat';
+import { EMPTY_RICH_MEDIA_CAPTION } from '../../util/tiptap/richMedia';
 import windowSize from '../../util/windowSize';
 import applyIosAutoCapitalizationFix from '../middle/composer/helpers/applyIosAutoCapitalizationFix';
-import buildAttachment, { prepareAttachmentsToSend } from '../middle/composer/helpers/buildAttachment';
-import { buildCustomEmojiHtml } from '../middle/composer/helpers/customEmoji';
-import { isSelectionInsideInput } from '../middle/composer/helpers/selection';
-import { getPeerColorClass } from './helpers/peerColor';
+import buildAttachment, {
+  buildAttachmentWithVideoCover,
+  buildGifAttachment,
+  prepareAttachment,
+  prepareAttachmentsToSend,
+} from '../middle/composer/helpers/buildAttachment';
+import { parseCheckList } from '../middle/composer/helpers/parseCheckList';
+import { armSendCollapseReserve } from '../middle/helpers/messageListReserves';
+import {
+  buildRichMessageFromFormatted,
+  getRichInputAsFormatted,
+  hasUnsupportedRichBlocks,
+  isValidInputRichMessage,
+  removeUnsupportedRichBlocks,
+} from '../ui/textInput/richText';
+import { type AiRewriteReveal, createAiRewriteReveal } from './helpers/aiRewriteReveal';
 import renderText from './helpers/renderText';
-import { getTextWithEntitiesAsHtml } from './helpers/renderTextWithEntities';
+import { hasActiveRichEditorTooltip } from './tooltips/helpers';
 
 import useInterval from '../../hooks/schedulers/useInterval';
 import useTimeout from '../../hooks/schedulers/useTimeout';
 import useContextMenuHandlers from '../../hooks/useContextMenuHandlers';
+import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
+import useDerivedSignal from '../../hooks/useDerivedSignal';
 import useDerivedState from '../../hooks/useDerivedState';
 import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
 import useFlag from '../../hooks/useFlag';
-import useGetSelectionRange from '../../hooks/useGetSelectionRange';
+import useForceUpdate from '../../hooks/useForceUpdate';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
+import usePeerColor from '../../hooks/usePeerColor';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
+import useResizeObserver from '../../hooks/useResizeObserver';
 import useSchedule from '../../hooks/useSchedule';
 import useSendMessageAction from '../../hooks/useSendMessageAction';
+import useShowTransition from '../../hooks/useShowTransition';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 import { useStateRef } from '../../hooks/useStateRef';
 import useSyncEffect from '../../hooks/useSyncEffect';
 import useAttachmentModal from '../middle/composer/hooks/useAttachmentModal';
-import useChatCommandTooltip from '../middle/composer/hooks/useChatCommandTooltip';
 import useClipboardPaste from '../middle/composer/hooks/useClipboardPaste';
-import useCustomEmojiTooltip from '../middle/composer/hooks/useCustomEmojiTooltip';
 import useDraft from '../middle/composer/hooks/useDraft';
 import useEditing from '../middle/composer/hooks/useEditing';
-import useEmojiTooltip from '../middle/composer/hooks/useEmojiTooltip';
-import useInlineBotTooltip from '../middle/composer/hooks/useInlineBotTooltip';
-import useMentionTooltip from '../middle/composer/hooks/useMentionTooltip';
-import useStickerTooltip from '../middle/composer/hooks/useStickerTooltip';
+import useLoadLinkPreview, { getLinkPreviewUrl } from '../middle/composer/hooks/useLoadLinkPreview';
+import usePaidMessageConfirmation from '../middle/composer/hooks/usePaidMessageConfirmation';
+import useRichEditor from '../middle/composer/hooks/useRichEditor';
+import useRichMedia from '../middle/composer/hooks/useRichMedia';
+import useVideoRecording from '../middle/composer/hooks/useVideoRecording';
 import useVoiceRecording from '../middle/composer/hooks/useVoiceRecording';
 
 import AttachmentModal from '../middle/composer/AttachmentModal.async';
 import AttachMenu from '../middle/composer/AttachMenu';
 import BotCommandMenu from '../middle/composer/BotCommandMenu.async';
-import BotKeyboardMenu from '../middle/composer/BotKeyboardMenu';
+import BotKeyboard from '../middle/composer/BotKeyboard';
 import BotMenuButton from '../middle/composer/BotMenuButton';
-import ChatCommandTooltip from '../middle/composer/ChatCommandTooltip.async';
 import ComposerEmbeddedMessage from '../middle/composer/ComposerEmbeddedMessage';
-import CustomEmojiTooltip from '../middle/composer/CustomEmojiTooltip.async';
 import CustomSendMenu from '../middle/composer/CustomSendMenu.async';
 import DropArea, { DropAreaState } from '../middle/composer/DropArea.async';
-import EmojiTooltip from '../middle/composer/EmojiTooltip.async';
-import InlineBotTooltip from '../middle/composer/InlineBotTooltip.async';
-import MentionTooltip from '../middle/composer/MentionTooltip.async';
-import MessageInput from '../middle/composer/MessageInput';
-import PollModal from '../middle/composer/PollModal.async';
+import MessageInput from '../middle/composer/MessageInput.async';
+import RecordModeMenu, { type RecordMode } from '../middle/composer/RecordModeMenu';
+import RoundVideoRecorder from '../middle/composer/RoundVideoRecorder';
 import SendAsMenu from '../middle/composer/SendAsMenu.async';
-import StickerTooltip from '../middle/composer/StickerTooltip.async';
 import SymbolMenuButton from '../middle/composer/SymbolMenuButton';
+import ToDoListModal from '../middle/composer/ToDoListModal.async';
+import VoiceRecordBar from '../middle/composer/VoiceRecordBar';
 import WebPagePreview from '../middle/composer/WebPagePreview';
 import MessageEffect from '../middle/message/MessageEffect';
 import ReactionSelector from '../middle/message/reactions/ReactionSelector';
 import Button from '../ui/Button';
+import ConfirmDialog from '../ui/ConfirmDialog';
+import MediaEditor from '../ui/mediaEditor/MediaEditor.async';
 import ResponsiveHoverButton from '../ui/ResponsiveHoverButton';
 import Spinner from '../ui/Spinner';
+import TextTimer from '../ui/TextTimer';
+import Transition from '../ui/Transition';
+import AnimatedCounter from './AnimatedCounter';
 import Avatar from './Avatar';
+import AutoDeleteOutlinedIcon from './icons/AutoDeleteOutlinedIcon';
 import Icon from './icons/Icon';
+import PaymentMessageConfirmDialog from './PaymentMessageConfirmDialog';
 import ReactionAnimatedEmoji from './reactions/ReactionAnimatedEmoji';
+import RemoveFormattingModal from './RemoveFormattingModal';
 
 import './Composer.scss';
 
@@ -185,89 +267,122 @@ type OwnProps = {
   editableInputCssSelector: string;
   editableInputId: string;
   className?: string;
-  inputPlaceholder?: string;
+  inputPlaceholder?: TeactNode | string;
   onDropHide?: NoneToVoidFunction;
   onForward?: NoneToVoidFunction;
   onFocus?: NoneToVoidFunction;
   onBlur?: NoneToVoidFunction;
 };
 
-type StateProps =
-  {
-    isOnActiveTab: boolean;
-    editingMessage?: ApiMessage;
-    chat?: ApiChat;
-    chatFullInfo?: ApiChatFullInfo;
-    draft?: ApiDraft;
-    replyToTopic?: ApiTopic;
-    currentMessageList?: MessageList;
-    isChatWithBot?: boolean;
-    isChatWithSelf?: boolean;
-    isChannel?: boolean;
-    isForCurrentMessageList: boolean;
-    isRightColumnShown?: boolean;
-    isSelectModeActive?: boolean;
-    isReactionPickerOpen?: boolean;
-    isForwarding?: boolean;
-    pollModal: TabState['pollModal'];
-    botKeyboardMessageId?: number;
-    botKeyboardPlaceholder?: string;
-    withScheduledButton?: boolean;
-    isInScheduledList?: boolean;
-    canScheduleUntilOnline?: boolean;
-    stickersForEmoji?: ApiSticker[];
-    customEmojiForEmoji?: ApiSticker[];
-    currentUserId?: string;
-    currentUser?: ApiUser;
-    recentEmojis: string[];
-    contentToBeScheduled?: TabState['contentToBeScheduled'];
-    shouldSuggestStickers?: boolean;
-    shouldSuggestCustomEmoji?: boolean;
-    baseEmojiKeywords?: Record<string, string[]>;
-    emojiKeywords?: Record<string, string[]>;
-    topInlineBotIds?: string[];
-    isInlineBotLoading: boolean;
-    inlineBots?: Record<string, false | InlineBotSettings>;
-    botCommands?: ApiBotCommand[] | false;
-    botMenuButton?: ApiBotMenuButton;
-    sendAsUser?: ApiUser;
-    sendAsChat?: ApiChat;
-    sendAsId?: string;
-    editingDraft?: ApiFormattedText;
-    requestedDraft?: ApiFormattedText;
-    requestedDraftFiles?: File[];
-    attachBots: GlobalState['attachMenu']['bots'];
-    attachMenuPeerType?: ApiAttachMenuPeerType;
-    theme: ISettings['theme'];
-    fileSizeLimit: number;
-    captionLimit: number;
-    isCurrentUserPremium?: boolean;
-    canSendVoiceByPrivacy?: boolean;
-    attachmentSettings: GlobalState['attachmentSettings'];
-    slowMode?: ApiChatFullInfo['slowMode'];
-    shouldUpdateStickerSetOrder?: boolean;
-    availableReactions?: ApiAvailableReaction[];
-    topReactions?: ApiReaction[];
-    canPlayAnimatedEmojis?: boolean;
-    canBuyPremium?: boolean;
-    shouldCollectDebugLogs?: boolean;
-    sentStoryReaction?: ApiReaction;
-    stealthMode?: ApiStealthMode;
-    canSendOneTimeMedia?: boolean;
-    quickReplyMessages?: Record<number, ApiMessage>;
-    quickReplies?: Record<number, ApiQuickReply>;
-    canSendQuickReplies?: boolean;
-    webPagePreview?: ApiWebPage;
-    noWebPage?: boolean;
-    isContactRequirePremium?: boolean;
-    effect?: ApiAvailableEffect;
-    effectReactions?: ApiReaction[];
-    areEffectsSupported?: boolean;
-    canPlayEffect?: boolean;
-    shouldPlayEffect?: boolean;
-  };
+type StateProps = {
+  stoppableTypingDraftId?: string;
+  isOnActiveTab: boolean;
+  recordMode: RecordMode;
+  editingMessage?: ApiMessage;
+  chat?: ApiChat;
+  user?: ApiUser;
+  chatFullInfo?: ApiChatFullInfo;
+  draft?: ApiDraft;
+  replyToTopic?: ApiTopic;
+  currentMessageList?: MessageList;
+  isChatWithBot?: boolean;
+  isChatWithSelf?: boolean;
+  canSendMoney?: boolean;
+  isChannel?: boolean;
+  isForCurrentMessageList: boolean;
+  isRightColumnShown?: boolean;
+  isSelectModeActive?: boolean;
+  isReactionPickerOpen?: boolean;
+  shouldDisplayGiftsButton?: boolean;
+  isForwarding?: boolean;
+  isReplying?: boolean;
+  hasSuggestedPost?: boolean;
+  forwardedMessagesCount?: number;
+  todoListModal: TabState['todoListModal'];
+  aiMessageEditorPendingResult: TabState['aiMessageEditorPendingResult'];
+  aiRewriteOnSend: TabState['aiRewriteOnSend'];
+  aiChatStyle?: ApiAiComposeStyle;
+  aiTones?: ApiAiComposeToneType[];
+  botKeyboardMessageId?: number;
+  botKeyboardPlaceholder?: string;
+  hiddenBotKeyboardId?: number;
+  hasActiveMiddleSearch?: boolean;
+  withScheduledButton?: boolean;
+  autoDeletePeriod?: number;
+  isInScheduledList?: boolean;
+  canScheduleUntilOnline?: boolean;
+  currentUserId?: string;
+  currentUser?: ApiUser;
+  recentEmojis: string[];
+  contentToBeScheduled?: TabState['contentToBeScheduled'];
+  shouldSuggestStickers?: boolean;
+  shouldSuggestCustomEmoji?: boolean;
+  baseEmojiKeywords?: Record<string, string[]>;
+  emojiKeywords?: Record<string, string[]>;
+  topInlineBotIds?: string[];
+  topGuestBotIds?: string[];
+  isInlineBotLoading: boolean;
+  inlineBots?: Record<string, false | InlineBotSettings>;
+  botCommands?: ApiBotCommand[] | false;
+  botMenuButton?: ApiBotMenuButton;
+  sendAsPeer?: ApiPeer;
+  sendAsId?: string;
+  editingDraft?: EditingDraft;
+  requestedDraft?: ApiFormattedText;
+  requestedDraftFiles?: File[];
+  requestedRichInputMedia?: TabState['requestedRichInputMedia'];
+  attachBots: GlobalState['attachMenu']['bots'];
+  attachMenuPeerType?: ApiAttachMenuPeerType;
+  theme: ThemeKey;
+  fileSizeLimit: number;
+  captionLimit: number;
+  isCurrentUserPremium?: boolean;
+  canSendVoiceByPrivacy?: boolean;
+  attachmentSettings: GlobalState['attachmentSettings'];
+  slowMode?: ApiChatFullInfo['slowMode'];
+  shouldUpdateStickerSetOrder?: boolean;
+  availableReactions?: ApiAvailableReaction[];
+  topReactions?: ApiReaction[];
+  canPlayAnimatedEmojis?: boolean;
+  canBuyPremium?: boolean;
+  shouldCollectDebugLogs?: boolean;
+  sentStoryReaction?: ApiReaction;
+  stealthMode?: ApiStealthMode;
+  canSendOneTimeMedia?: boolean;
+  quickReplyMessages?: Record<number, ApiMessage>;
+  quickReplies?: Record<number, ApiQuickReply>;
+  canSendQuickReplies?: boolean;
+  webPagePreview?: ApiWebPage;
+  noWebPage?: boolean;
+  isContactRequirePremium?: boolean;
+  paidMessagesStars?: number;
+  isPaidMessagesStarsUnknown?: boolean;
+  effect?: ApiAvailableEffect;
+  effectReactions?: ApiReaction[];
+  areEffectsSupported?: boolean;
+  canPlayEffect?: boolean;
+  shouldPlayEffect?: boolean;
+  maxMessageLength: number;
+  richMessageLengthLimit: number;
+  richMessageMaxBlocks: number;
+  richMessageMaxDepth: number;
+  richMessageMaxMedia: number;
+  richMessageMaxTableColumns: number;
+  shouldPaidMessageAutoApprove?: boolean;
+  isSilentPosting?: boolean;
+  paymentMessageConfirmDialogKey?: string;
+  starsBalance: number;
+  isStarsBalanceModalOpen: boolean;
+  disallowedGifts?: ApiDisallowedGifts;
+  isAccountFrozen?: boolean;
+  isAppConfigLoaded?: boolean;
+  insertingPeerIdMention?: string;
+  isRichInputExpanded?: boolean;
+  mediaEditorMessage?: ApiMessage;
+};
 
 enum MainButtonState {
+  Stop = 'stop',
   Send = 'send',
   Record = 'record',
   Edit = 'edit',
@@ -276,31 +391,48 @@ enum MainButtonState {
   SendOneTime = 'sendOneTime',
 }
 
+type ConvertedCheckListSource = {
+  chatId: string;
+  threadId: ThreadId;
+};
+
 type ScheduledMessageArgs = TabState['contentToBeScheduled'] | {
   id: string; queryId: string; isSilent?: boolean;
 };
 
 const VOICE_RECORDING_FILENAME = 'wonderful-voice-message.ogg';
+const CAN_SWITCH_RECORD_MODE = IS_VOICE_RECORDING_SUPPORTED && IS_VIDEO_RECORDING_SUPPORTED;
 // When voice recording is active, composer placeholder will hide to prevent overlapping
 const SCREEN_WIDTH_TO_HIDE_PLACEHOLDER = 600; // px
 
 const MOBILE_KEYBOARD_HIDE_DELAY_MS = 100;
 const SELECT_MODE_TRANSITION_MS = 200;
-const MESSAGE_MAX_LENGTH = 4096;
 const SENDING_ANIMATION_DURATION = 350;
 const MOUNT_ANIMATION_DURATION = 430;
+const PAID_STARS_CLOSE_DURATION = 300;
+const APPROXIMATE_RICH_INPUT_FORMAT_OPTIONS = { isApproximate: true };
+const MIN_COMPOSER_LINES = 3;
 
-const Composer: FC<OwnProps & StateProps> = ({
+function selectIsForCurrentMessageList(
+  global: GlobalState, chatId: string, threadId: ThreadId, messageListType: MessageListType,
+) {
+  const currentMessageList = selectCurrentMessageList(global);
+  return chatId === currentMessageList?.chatId
+    && threadId === currentMessageList.threadId
+    && messageListType === currentMessageList.type
+    && !selectTabState(global).storyViewer.storyId;
+}
+
+const Composer = ({
   type,
   isOnActiveTab,
+  recordMode,
   dropAreaState,
   isInScheduledList,
   canScheduleUntilOnline,
   isReady,
+  stoppableTypingDraftId,
   isMobile,
-  onDropHide,
-  onFocus,
-  onBlur,
   editingMessage,
   chatId,
   threadId,
@@ -310,26 +442,38 @@ const Composer: FC<OwnProps & StateProps> = ({
   draft,
   chat,
   chatFullInfo,
+  user,
   replyToTopic,
   isForCurrentMessageList,
   isCurrentUserPremium,
   canSendVoiceByPrivacy,
   isChatWithBot,
   isChatWithSelf,
+  canSendMoney,
   isChannel,
   fileSizeLimit,
   isRightColumnShown,
   isSelectModeActive,
   isReactionPickerOpen,
+  shouldDisplayGiftsButton,
   isForwarding,
-  pollModal,
+  isReplying,
+  hasSuggestedPost,
+  forwardedMessagesCount,
+  todoListModal,
+  aiMessageEditorPendingResult,
+  aiRewriteOnSend,
+  aiChatStyle,
+  aiTones,
   botKeyboardMessageId,
   botKeyboardPlaceholder,
+  hiddenBotKeyboardId,
+  hasActiveMiddleSearch,
   inputPlaceholder,
   withScheduledButton,
-  stickersForEmoji,
-  customEmojiForEmoji,
+  autoDeletePeriod,
   topInlineBotIds,
+  topGuestBotIds,
   currentUserId,
   currentUser,
   captionLimit,
@@ -342,12 +486,12 @@ const Composer: FC<OwnProps & StateProps> = ({
   inlineBots,
   isInlineBotLoading,
   botCommands,
-  sendAsUser,
-  sendAsChat,
+  sendAsPeer,
   sendAsId,
   editingDraft,
   requestedDraft,
   requestedDraftFiles,
+  requestedRichInputMedia,
   botMenuButton,
   attachBots,
   attachMenuPeerType,
@@ -370,34 +514,62 @@ const Composer: FC<OwnProps & StateProps> = ({
   quickReplyMessages,
   quickReplies,
   canSendQuickReplies,
-  onForward,
   webPagePreview,
   noWebPage,
   isContactRequirePremium,
+  paidMessagesStars,
+  isPaidMessagesStarsUnknown,
   effect,
   effectReactions,
   areEffectsSupported,
   canPlayEffect,
   shouldPlayEffect,
-}) => {
+  maxMessageLength,
+  richMessageLengthLimit,
+  richMessageMaxBlocks,
+  richMessageMaxDepth,
+  richMessageMaxMedia,
+  richMessageMaxTableColumns,
+  isSilentPosting,
+  paymentMessageConfirmDialogKey,
+  starsBalance,
+  isStarsBalanceModalOpen,
+  disallowedGifts,
+  isAccountFrozen,
+  isAppConfigLoaded,
+  insertingPeerIdMention,
+  isRichInputExpanded,
+  mediaEditorMessage,
+  onDropHide,
+  onFocus,
+  onBlur,
+  onForward,
+}: OwnProps & StateProps) => {
   const {
     sendMessage,
+    stopTypingDraft,
     clearDraft,
     showDialog,
-    forwardMessages,
-    openPollModal,
-    closePollModal,
+    openTodoListModal,
+    closeTodoListModal,
+    clearAiMessageEditorPendingResult,
+    rewriteMessageOnSend,
+    cancelAiRewriteOnSend,
+    setAiChatStyle,
     loadScheduledHistory,
     openThread,
     addRecentEmoji,
     sendInlineBotResult,
     loadSendAs,
     resetOpenChatWithDraft,
+    resetRichInputMediaRequest,
     callAttachBot,
     addRecentCustomEmoji,
     showNotification,
     showAllowedMessageTypesNotification,
     openStoryReactionPicker,
+    openGiftModal,
+    openAutoDeleteTimerModal,
     closeReactionPicker,
     sendStoryReaction,
     editMessage,
@@ -405,49 +577,109 @@ const Composer: FC<OwnProps & StateProps> = ({
     saveEffectInDraft,
     setReactionEffect,
     hideEffectInComposer,
+    updateChatSilentPosting,
+    updateInsertingPeerIdMention,
+    updateDraftSuggestedPostInfo,
+    updateShouldSaveAttachmentsCompression,
+    applyDefaultAttachmentsCompression,
+    setIsRichInputExpanded,
+    setSettingOption,
+    openPremiumModal,
+    openAiMessageEditorModal,
+    setHiddenBotKeyboardId,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const isEditingMedia = Boolean(editingMessage && hasMessageMedia(editingMessage));
 
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLDivElement>();
+  const aiRewriteRevealRef = useRef<AiRewriteReveal>();
+  const aiRewriteAppliedValueRef = useRef<ApiInputRichMessage>();
+  const composerRef = useRef<HTMLDivElement>();
+  const symbolMenuSlotRef = useRef<HTMLDivElement>();
+  const counterRef = useRef<HTMLSpanElement>();
 
-  // eslint-disable-next-line no-null/no-null
-  const storyReactionRef = useRef<HTMLButtonElement>(null);
+  const storyReactionRef = useRef<HTMLButtonElement>();
 
-  const [getHtml, setHtml] = useSignal('');
   const [isMounted, setIsMounted] = useState(false);
-  const getSelectionRange = useGetSelectionRange(editableInputCssSelector);
-  const lastMessageSendTimeSeconds = useRef<number>();
+  const lastMessageSendTimeSecondsRef = useRef<number>();
   const prevDropAreaState = usePreviousDeprecated(dropAreaState);
   const { width: windowWidth } = windowSize.get();
+  const forceUpdate = useForceUpdate();
 
   const isInMessageList = type === 'messageList';
+  const ownAiRewrite = aiRewriteOnSend?.chatId === chatId && aiRewriteOnSend.threadId === threadId
+    && aiRewriteOnSend.messageListType === messageListType ? aiRewriteOnSend : undefined;
+  const aiRewrite = isForCurrentMessageList ? ownAiRewrite : undefined;
+  const isAiRewriteActive = aiRewrite?.status === 'loading' || aiRewrite?.status === 'applying';
+  const isRichInputExpansionActive = Boolean(isInMessageList && isRichInputExpanded);
   const isInStoryViewer = type === 'story';
   const sendAsPeerIds = isInMessageList ? chat?.sendAsPeerIds : undefined;
-  const canShowSendAs = sendAsPeerIds
-    && (sendAsPeerIds.length > 1 || !sendAsPeerIds.some((peer) => peer.id === currentUserId!));
+  const canShowSendAs = Boolean(sendAsPeerIds?.length);
   // Prevent Symbol Menu from closing when calendar is open
   const [isSymbolMenuForced, forceShowSymbolMenu, cancelForceShowSymbolMenu] = useFlag();
   const sendMessageAction = useSendMessageAction(chatId, threadId);
   const [isInputHasFocus, markInputHasFocus, unmarkInputHasFocus] = useFlag();
   const [isAttachMenuOpen, onAttachMenuOpen, onAttachMenuClose] = useFlag();
+  const [
+    isRemoveFormattingModalOpen,
+    openRemoveFormattingModal,
+    closeRemoveFormattingModal,
+  ] = useFlag();
+  const shouldFocusAfterFormattingRemovalRef = useRef(false);
+  const [
+    isRemoveUnsupportedDialogOpen,
+    openRemoveUnsupportedDialog,
+    closeRemoveUnsupportedDialog,
+  ] = useFlag();
 
-  const canMediaBeReplaced = editingMessage && hasReplaceableMedia(editingMessage);
+  const canMediaBeReplaced = isEditingMedia && canEditMedia(editingMessage!);
 
+  const isMonoforum = chat?.isMonoforum;
   const { emojiSet, members: groupChatMembers, botCommands: chatBotCommands } = chatFullInfo || {};
   const chatEmojiSetId = emojiSet?.id;
 
+  const isEphemeralReply = draft?.replyInfo?.type === 'ephemeral';
+  const canSchedule = !paidMessagesStars && !isPaidMessagesStarsUnknown && !isMonoforum && !isEphemeralReply;
+
+  const {
+    canSendStickers, canSendGifs, canAttachMedia, canAttachPolls, canAttachEmbedLinks, canAttachToDoLists,
+    canSendVoices, canSendRoundVideos, canSendPlainText, canSendAudios, canSendVideos, canSendPhotos, canSendDocuments,
+  } = useMemo(
+    () => getAllowedAttachmentOptions(
+      chat,
+      chatFullInfo,
+      isChatWithBot,
+      isChatWithSelf,
+      isInStoryViewer,
+      Boolean(paidMessagesStars) || isPaidMessagesStarsUnknown,
+      isInScheduledList,
+      isEphemeralReply,
+    ),
+    [
+      chat, chatFullInfo, isChatWithBot, isChatWithSelf, isInStoryViewer, paidMessagesStars, isPaidMessagesStarsUnknown,
+      isInScheduledList, isEphemeralReply,
+    ],
+  );
+
+  const richEditor = useRichEditor(
+    canSendPhotos && !isEditingMedia, canSendVideos && !isEditingMedia, canSendDocuments && !isEditingMedia,
+    canSendAudios && !isEditingMedia,
+  );
+
   const isSentStoryReactionHeart = sentStoryReaction && isSameReaction(sentStoryReaction, HEART_REACTION);
 
-  useEffect(processMessageInputForCustomEmoji, [getHtml]);
-
-  const customEmojiNotificationNumber = useRef(0);
+  const customEmojiNotificationNumberRef = useRef(0);
 
   const [requestCalendar, calendar] = useSchedule(
-    isInMessageList && canScheduleUntilOnline,
+    isInMessageList && canSchedule && canScheduleUntilOnline,
     cancelForceShowSymbolMenu,
   );
+  const requestMessageSchedule = useLastCallback((callback: Parameters<typeof requestCalendar>[0]) => {
+    if (isEphemeralReply) return;
+
+    requestCalendar(callback);
+  });
 
   useTimeout(() => {
     setIsMounted(true);
@@ -460,18 +692,20 @@ const Composer: FC<OwnProps & StateProps> = ({
   }, [isInMessageList, storyId]);
 
   useEffect(() => {
-    lastMessageSendTimeSeconds.current = undefined;
+    lastMessageSendTimeSecondsRef.current = undefined;
   }, [chatId]);
 
   useEffect(() => {
-    if (chatId && isReady && !isInStoryViewer) {
+    if (isAppConfigLoaded && chatId && isReady && !isInStoryViewer && !isMonoforum) {
       loadScheduledHistory({ chatId });
     }
-  }, [isReady, chatId, threadId, isInStoryViewer]);
+  }, [isReady, chatId, threadId, isInStoryViewer, isAppConfigLoaded, isMonoforum]);
 
   useEffect(() => {
     const isChannelWithProfiles = isChannel && chat?.areProfilesShown;
-    if (chatId && chat && !sendAsPeerIds && isReady && (isChatSuperGroup(chat) || isChannelWithProfiles)) {
+    const isChatWithSendAs = chat && isChatSuperGroup(chat)
+      && Boolean(isChatPublic(chat) || chat.isLinkedInDiscussion || chat.hasGeo);
+    if (!sendAsPeerIds && isReady && (isChatWithSendAs || isChannelWithProfiles)) {
       loadSendAs({ chatId });
     }
   }, [chat, chatId, isChannel, isReady, loadSendAs, sendAsPeerIds]);
@@ -483,21 +717,262 @@ const Composer: FC<OwnProps & StateProps> = ({
   }, [chatId, sendAsPeerIds]);
 
   const [attachments, setAttachments] = useState<ApiAttachment[]>([]);
-  const hasAttachments = Boolean(attachments.length);
-  const [nextText, setNextText] = useState<ApiFormattedText | undefined>(undefined);
-
   const {
-    canSendStickers, canSendGifs, canAttachMedia, canAttachPolls, canAttachEmbedLinks,
-    canSendVoices, canSendPlainText, canSendAudios, canSendVideos, canSendPhotos, canSendDocuments,
-  } = useMemo(
-    () => getAllowedAttachmentOptions(chat, chatFullInfo, isChatWithBot, isInStoryViewer),
-    [chat, chatFullInfo, isChatWithBot, isInStoryViewer],
+    handleFiles: handleRichMediaFiles,
+    handleEditMedia: handleRichMediaEdit,
+    handleCloseMediaEditor: handleCloseRichMediaEditor,
+    handleSaveMediaEdit: handleSaveRichMediaEdit,
+    editingAttachment: editingRichMediaAttachment,
+    hasBlockingMedia: hasRichMediaBlocking,
+  } = useRichMedia({
+    richEditor,
+    chat,
+    chatId,
+    threadId,
+    fileSizeLimit,
+    canSendPhotos: canSendPhotos && !isEditingMedia,
+    canSendVideos: canSendVideos && !isEditingMedia,
+    canSendDocuments: canSendDocuments && !isEditingMedia,
+    canSendAudios: canSendAudios && !isEditingMedia,
+    shouldSendInHighQuality: attachmentSettings.shouldSendInHighQuality,
+  });
+  const richMediaEditorSource = useMemo(() => (editingRichMediaAttachment ? {
+    blobUrl: editingRichMediaAttachment.sourceBlobUrl ?? editingRichMediaAttachment.blobUrl,
+    mimeType: editingRichMediaAttachment.mimeType,
+    filename: editingRichMediaAttachment.filename,
+  } : undefined), [editingRichMediaAttachment]);
+  const handleApplyRichMediaEdit = useLastCallback((result: MediaEditorResult) => {
+    if (result.kind === 'photo') void handleSaveRichMediaEdit(result.file, result.editState);
+  });
+  const hasAttachments = Boolean(attachments.length);
+  const handleRichMediaSelect = useLastCallback((files: File[], shouldSendAsFile?: boolean) => {
+    handleRichMediaFiles(files, undefined, undefined, shouldSendAsFile);
+  });
+  const getRichMessage = richEditor.getCurrentValue;
+  const getHasInputContent = useDerivedSignal(
+    () => richEditor.isReady && !richEditor.isEmpty(),
+    // The value signal in deps is required to subscribe to its updates
+    // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
+    [getRichMessage, richEditor],
   );
+  const getHasRichOnlyContent = useDerivedSignal(() => {
+    if (!getHasInputContent()) return false;
+
+    const richMessageAsFormatted = getRichInputAsFormatted(getRichMessage());
+    return !richMessageAsFormatted
+      || Boolean(isCurrentUserPremium && getUtf8Length(richMessageAsFormatted.text) > maxMessageLength);
+  }, [getHasInputContent, getRichMessage, isCurrentUserPremium, maxMessageLength]);
+  const hasInputContent = useDerivedState(getHasInputContent);
+  const hasRichOnlyContent = useDerivedState(getHasRichOnlyContent);
+  const canUndo = useDerivedState(richEditor.getCanUndo);
+  const canRedo = useDerivedState(richEditor.getCanRedo);
+
+  const expandRichInput = useLastCallback(() => {
+    setIsRichInputExpanded({ isRichInputExpanded: true });
+  });
+
+  const collapseRichInput = useLastCallback(() => {
+    if (hasRichMediaBlocking) return;
+
+    setIsRichInputExpanded({ isRichInputExpanded: undefined });
+  });
+
+  useEffect(() => {
+    if (isEditingMedia && isRichInputExpansionActive) {
+      collapseRichInput();
+    }
+  }, [isEditingMedia, collapseRichInput, isRichInputExpansionActive]);
+
+  const handleRichInputEscape = useLastCallback(() => {
+    const editor = richEditor.editor;
+    if (editor && hasActiveRichEditorTooltip(editor)) {
+      return false;
+    }
+
+    collapseRichInput();
+    return undefined;
+  });
+
+  const updateRichMessage = useLastCallback((value?: ApiInputRichMessage, shouldKeepHistory?: boolean) => {
+    if (value && !isCurrentUserPremium && !isChatWithSelf) {
+      const formattedValue = getRichInputAsFormatted(value);
+      if (formattedValue && containsCustomEmoji(formattedValue)) {
+        showCustomEmojiPremiumNotification();
+        value = buildRichMessageFromFormatted(stripCustomEmoji(formattedValue));
+      }
+    }
+
+    if (value && shouldKeepHistory) {
+      richEditor.replaceValue(value);
+    } else {
+      richEditor.setValue(value);
+    }
+    return value;
+  });
+
+  const checkCanSendRichContent = useLastCallback(() => {
+    if (hasRichMediaBlocking) {
+      return false;
+    }
+
+    if (hasUnsupportedRichBlocks(richEditor.getValue())) {
+      openRemoveUnsupportedDialog();
+      return false;
+    }
+
+    if (!isInMessageList || isCurrentUserPremium) {
+      return true;
+    }
+
+    const currentValue = richEditor.getValue();
+    if (!currentValue.blocks.length || getRichInputAsFormatted(currentValue)) {
+      return true;
+    }
+
+    const approximateValue = getRichInputAsFormatted(currentValue, APPROXIMATE_RICH_INPUT_FORMAT_OPTIONS);
+    if (!isValidInputRichMessage(currentValue) || !approximateValue) {
+      return true;
+    }
+
+    openRemoveFormattingModal();
+    return false;
+  });
+
+  const handleCloseRemoveFormattingModal = useLastCallback(() => {
+    shouldFocusAfterFormattingRemovalRef.current = false;
+    closeRemoveFormattingModal();
+  });
+
+  const handleRemoveFormatting = useLastCallback(() => {
+    const currentValue = richEditor.getValue();
+    const formattedValue = getRichInputAsFormatted(
+      currentValue,
+      APPROXIMATE_RICH_INPUT_FORMAT_OPTIONS,
+    )!;
+    richEditor.replaceValue(buildRichMessageFromFormatted(formattedValue));
+    shouldFocusAfterFormattingRemovalRef.current = true;
+    closeRemoveFormattingModal();
+  });
+
+  // The message is not sent right away, so the user can review what remains
+  const handleRemoveUnsupported = useLastCallback(() => {
+    richEditor.replaceValue(removeUnsupportedRichBlocks(richEditor.getValue()));
+    closeRemoveUnsupportedDialog();
+  });
+
+  const handleSubscribeToPremium = useLastCallback(() => {
+    shouldFocusAfterFormattingRemovalRef.current = false;
+    closeRemoveFormattingModal();
+    openPremiumModal();
+  });
+
+  const handleRemoveFormattingModalCloseAnimationEnd = useLastCallback(() => {
+    if (!shouldFocusAfterFormattingRemovalRef.current) {
+      return;
+    }
+
+    shouldFocusAfterFormattingRemovalRef.current = false;
+    richEditor.focus();
+  });
+
+  useEffect(() => {
+    handleCloseRemoveFormattingModal();
+  }, [chatId, threadId, isCurrentUserPremium, handleCloseRemoveFormattingModal]);
+
+  useEffect(() => {
+    if (!attachments.length || !attachments) {
+      updateShouldSaveAttachmentsCompression({ shouldSave: false });
+    }
+  }, [attachments]);
+
+  const canUseInlineBots = !chat || isChatAdmin(chat) || !isUserRightBanned(chat, 'sendInline', chatFullInfo);
 
   const isNeedPremium = isContactRequirePremium && isInStoryViewer;
-  const isSendTextBlocked = isNeedPremium || !canSendPlainText;
+  const isSendTextBlocked = isNeedPremium || (Boolean(chat) && !canSendPlainText);
 
-  const hasWebPagePreview = !hasAttachments && canAttachEmbedLinks && !noWebPage && Boolean(webPagePreview);
+  const [shouldSendGrouped, setShouldSendGrouped] = useState(attachmentSettings.shouldSendGrouped);
+  const messagesCount = useDerivedState(() => getOutgoingMessagesCount({
+    attachmentsCount: attachments.length,
+    hasText: hasInputContent,
+    isGrouped: shouldSendGrouped,
+    forwardedCount: isForwarding ? forwardedMessagesCount : undefined,
+  }), [hasInputContent, attachments, shouldSendGrouped, isForwarding, forwardedMessagesCount]);
+  const paymentDialogKey = `composer-${type}-${messageListType}-${chatId}-${threadId}-${storyId}`;
+  const starsForAllMessages = paidMessagesStars ? messagesCount * paidMessagesStars : 0;
+
+  const {
+    closeConfirmDialog: closeConfirmModalPayForMessage,
+    dialogHandler: paymentMessageConfirmDialogHandler,
+    shouldAutoApprove: shouldPaidMessageAutoApprove,
+    setAutoApprove: setShouldPaidMessageAutoApprove,
+    handleWithConfirmation: handleWithMainPaymentConfirmation,
+    cancelWaitingForStars: cancelWaitingForPaidMessagesStars,
+  } = usePaidMessageConfirmation(paymentDialogKey, chatId, starsForAllMessages, isStarsBalanceModalOpen, starsBalance);
+
+  const singleMessagePaymentDialogKey = `${paymentDialogKey}-single`;
+  const {
+    closeConfirmDialog: closeSingleMessagePaymentDialog,
+    dialogHandler: singleMessagePaymentDialogHandler,
+    shouldAutoApprove: shouldSingleMessageAutoApprove,
+    setAutoApprove: setShouldSingleMessageAutoApprove,
+    handleWithConfirmation: handleWithSingleMessagePaymentConfirmation,
+    cancelWaitingForStars: cancelWaitingForSingleMessageStars,
+  } = usePaidMessageConfirmation(
+    singleMessagePaymentDialogKey, chatId, paidMessagesStars || 0, isStarsBalanceModalOpen, starsBalance,
+  );
+
+  const prevPaidSendRichMessageRef = useRef<ApiInputRichMessage>();
+  useEffect(() => {
+    const richMessage = getRichMessage();
+    if (areDeepEqual(richMessage, prevPaidSendRichMessageRef.current)) return;
+
+    prevPaidSendRichMessageRef.current = richMessage;
+    cancelWaitingForPaidMessagesStars();
+    cancelWaitingForSingleMessageStars();
+  }, [getRichMessage, cancelWaitingForPaidMessagesStars, cancelWaitingForSingleMessageStars]);
+
+  const handleActionWithPaymentConfirmation = useLastCallback(<T extends (...args: any[]) => void>(
+    handler: T,
+    ...args: Parameters<T>
+  ) => {
+    cancelWaitingForSingleMessageStars();
+    handleWithMainPaymentConfirmation(handler, ...args);
+  });
+
+  const handleSingleMessageWithPaymentConfirmation = useLastCallback(<T extends (...args: any[]) => void>(
+    handler: T,
+    ...args: Parameters<T>
+  ) => {
+    cancelWaitingForPaidMessagesStars();
+    handleWithSingleMessagePaymentConfirmation(handler, ...args);
+  });
+
+  const sendMessageWithPrice = useLastCallback((
+    params: ActionPayloads['sendMessage'], confirmedStars = paidMessagesStars || 0,
+  ) => {
+    sendMessage({ ...params, confirmedStars });
+  });
+
+  const sendMessageAndResetComposer = useLastCallback((
+    params: ActionPayloads['sendMessage'], shouldPreserveInput?: boolean,
+  ) => {
+    sendMessageWithPrice(params);
+    clearDraft({ chatId, threadId, isLocalOnly: true });
+    requestMeasure(() => {
+      resetComposer(shouldPreserveInput);
+    });
+  });
+
+  const sendInlineBotResultAndResetComposer = useLastCallback((params: ActionPayloads['sendInlineBotResult']) => {
+    sendInlineBotResult({ ...params, confirmedStars: paidMessagesStars || 0 });
+    clearDraft({ chatId, threadId, isLocalOnly: true });
+    requestMeasure(() => {
+      resetComposer();
+    });
+  });
+
+  const hasWebPagePreview = !hasAttachments && canAttachEmbedLinks && !noWebPage
+    && webPagePreview?.webpageType === 'full';
   const isComposerBlocked = isSendTextBlocked && !editingMessage;
 
   useEffect(() => {
@@ -506,241 +981,316 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
   }, [hasWebPagePreview]);
 
-  const insertHtmlAndUpdateCursor = useLastCallback((newHtml: string, inInputId: string = editableInputId) => {
-    if (inInputId === editableInputId && isComposerBlocked) return;
-    const selection = window.getSelection()!;
-    let messageInput: HTMLDivElement;
-    if (inInputId === editableInputId) {
-      messageInput = document.querySelector<HTMLDivElement>(editableInputCssSelector)!;
-    } else {
-      messageInput = document.getElementById(inInputId) as HTMLDivElement;
-    }
+  const insertTextAndUpdateCursor = useLastCallback((text: string) => {
+    if (isComposerBlocked || isAiRewriteActive) return;
 
-    if (selection.rangeCount) {
-      const selectionRange = selection.getRangeAt(0);
-      if (isSelectionInsideInput(selectionRange, inInputId)) {
-        insertHtmlInSelection(newHtml);
-        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
-        return;
-      }
-    }
-
-    setHtml(`${getHtml()}${newHtml}`);
-
-    // If selection is outside of input, set cursor at the end of input
-    requestNextMutation(() => {
-      focusEditableElement(messageInput);
-    });
-  });
-
-  const insertTextAndUpdateCursor = useLastCallback((
-    text: string, inInputId: string = editableInputId,
-  ) => {
-    const newHtml = renderText(text, ['escape_html', 'emoji_html', 'br_html'])
-      .join('')
-      .replace(/\u200b+/g, '\u200b');
-    insertHtmlAndUpdateCursor(newHtml, inInputId);
+    richEditor.insertContent({ type: 'text', text });
   });
 
   const insertFormattedTextAndUpdateCursor = useLastCallback((
-    text: ApiFormattedText, inInputId: string = editableInputId,
+    text: ApiFormattedText, shouldPrepend = false,
   ) => {
-    const newHtml = getTextWithEntitiesAsHtml(text);
-    insertHtmlAndUpdateCursor(newHtml, inInputId);
+    if (isComposerBlocked) return;
+
+    if (!richEditor.isReady && shouldPrepend) {
+      updateRichMessage(buildRichMessageFromFormatted(text));
+      return;
+    }
+
+    if (!richEditor.isReady) {
+      return;
+    }
+
+    richEditor.insertContent({ type: 'formattedText', text }, shouldPrepend);
   });
 
-  const insertCustomEmojiAndUpdateCursor = useLastCallback((emoji: ApiSticker, inInputId: string = editableInputId) => {
-    insertHtmlAndUpdateCursor(buildCustomEmojiHtml(emoji), inInputId);
-  });
+  const insertCustomEmojiAndUpdateCursor = useLastCallback((emoji: ApiSticker) => {
+    if (isComposerBlocked || isAiRewriteActive) return;
 
-  const insertNextText = useLastCallback(() => {
-    if (!nextText) return;
-    insertFormattedTextAndUpdateCursor(nextText, editableInputId);
-    setNextText(undefined);
+    richEditor.insertContent({ type: 'customEmoji', emoji });
   });
 
   const {
-    shouldSuggestCompression,
     shouldForceCompression,
     shouldForceAsFile,
     handleAppendFiles,
     handleFileSelect,
-    onCaptionUpdate,
     handleClearAttachments,
     handleSetAttachments,
   } = useAttachmentModal({
     attachments,
-    setHtml,
     setAttachments,
     fileSizeLimit,
     chatId,
+    canAttachFiles: !hasRichOnlyContent,
     canSendAudios,
     canSendVideos,
     canSendPhotos,
     canSendDocuments,
-    insertNextText,
     editedMessage: editingMessage,
+    shouldSendInHighQuality: attachmentSettings.shouldSendInHighQuality,
   });
 
-  const [isBotKeyboardOpen, openBotKeyboard, closeBotKeyboard] = useFlag();
+  useEffect(() => {
+    if (!mediaEditorMessage) return undefined;
+    const media = getMessagePhoto(mediaEditorMessage) || getMessageDocumentPhoto(mediaEditorMessage)
+      || getMessageVideo(mediaEditorMessage);
+    if (!media) return undefined;
+    const mediaHash = getMediaHash(media, 'full');
+    if (!mediaHash) return undefined;
+    let isCancelled = false;
+    fetch(mediaHash, ApiMediaFormat.BlobUrl).then(async (blobUrl) => {
+      if (isCancelled || !blobUrl) return;
+      const blob = await fetchBlob(blobUrl);
+      const attachment = await buildAttachment(getMediaFilename(media), blob, {
+        isFromMessageMedia: true,
+        shouldSendAsSpoiler: (media.mediaType !== 'document' && media.isSpoiler) || undefined,
+      });
+      const cover = media.mediaType === 'video' ? media.cover : undefined;
+      const coverHash = cover && getMediaHash(cover, 'full');
+      const coverBlobUrl = coverHash ? await fetch(coverHash, ApiMediaFormat.BlobUrl) : undefined;
+      const coverBlob = coverBlobUrl ? await fetchBlob(coverBlobUrl) : undefined;
+      if (isCancelled || (cover && !coverBlob)) {
+        revokeAttachmentUrls(attachment);
+        return;
+      }
+
+      handleSetAttachments([coverBlob
+        ? buildAttachmentWithVideoCover(attachment, coverBlob, getPhotoFullDimensions(cover!))
+        : attachment]);
+    });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [mediaEditorMessage, handleSetAttachments]);
+
   const [isBotCommandMenuOpen, openBotCommandMenu, closeBotCommandMenu] = useFlag();
   const [isSymbolMenuOpen, openSymbolMenu, closeSymbolMenu] = useFlag();
+  const [isSymbolMenuLoaded, markSymbolMenuLoaded] = useFlag();
   const [isSendAsMenuOpen, openSendAsMenu, closeSendAsMenu] = useFlag();
   const [isHoverDisabled, disableHover, enableHover] = useFlag();
 
   const {
     startRecordingVoice,
     stopRecordingVoice,
+    cancelRecordingVoice,
     pauseRecordingVoice,
+    resumeRecordingVoice,
+    toggleViewOnceEnabled,
+    subscribeToRecordingPeaks,
     activeVoiceRecording,
-    currentRecordTime,
+    isRecordingPaused,
     recordButtonRef: mainButtonRef,
-    startRecordTimeRef,
     isViewOnceEnabled,
     setIsViewOnceEnabled,
-    toogleViewOnceEnabled,
   } = useVoiceRecording();
+
+  const {
+    startRecordingVideo,
+    stopRecordingVideo,
+    finishRecordingVideo,
+    discardRecordingVideo,
+    pauseRecordingVideo,
+    resumeRecordingVideo,
+    activeVideoRecording,
+    previewStream,
+    isVideoRecordingStarting,
+    isVideoRecordingReady,
+    isVideoRecordingPaused,
+    isRecordingFinished,
+    getProgress,
+    subscribeToVideoRecordingPeaks,
+  } = useVideoRecording();
+
+  const activeRecording = activeVoiceRecording || activeVideoRecording;
+  const [isEmbeddedMessageOpen, setIsEmbeddedMessageOpen] = useState(false);
+
+  const hasBotKeyboard = Boolean(botKeyboardMessageId) && isInMessageList && messageListType === 'thread';
+  const canShowBotKeyboard = hasBotKeyboard && !editingMessage && !isSelectModeActive && !activeRecording;
+  const canShowSymbolMenu = (!isComposerBlocked || canSendGifs || canSendStickers)
+    && !isNeedPremium && !isAccountFrozen;
+  const isSymbolMenuShown = canShowSymbolMenu && (isSymbolMenuOpen || isSymbolMenuForced) && isSymbolMenuLoaded;
+  const isSymbolMenuInKeyboardSlot = Boolean(isMobile && hasBotKeyboard);
+  const isBotKeyboardSuppressed = (IS_TOUCH_ENV && isInputHasFocus) || hasInputContent
+    || Boolean(isMobile && (isSymbolMenuShown || hasActiveMiddleSearch));
+  const isBotKeyboardShown = canShowBotKeyboard && botKeyboardMessageId !== hiddenBotKeyboardId
+    && !isBotKeyboardSuppressed;
+  const isBotKeyboardOpen = isBotKeyboardShown && !isRichInputExpansionActive;
+  const isKeyboardSlotOpen = isBotKeyboardShown || (isSymbolMenuInKeyboardSlot && isSymbolMenuShown);
+
+  const hideBotKeyboard = useLastCallback(() => {
+    setHiddenBotKeyboardId({ chatId, threadId, messageId: botKeyboardMessageId });
+  });
+
+  const showBotKeyboard = useLastCallback(() => {
+    setHiddenBotKeyboardId({ chatId, threadId, messageId: undefined });
+  });
+
+  useEffectWithPrevDeps(([prevHasInputContent, wasBotKeyboardOpen, prevChatId, prevThreadId]) => {
+    if (!hasInputContent || prevHasInputContent || !wasBotKeyboardOpen) return;
+    if (chatId !== prevChatId || threadId !== prevThreadId) return;
+
+    hideBotKeyboard();
+  }, [hasInputContent, isBotKeyboardOpen, chatId, threadId]);
+
+  useEffect(() => {
+    if (!activeRecording) return;
+    const input = document.getElementById(editableInputId);
+    if (input && document.activeElement === input) {
+      input.blur();
+    }
+  }, [activeRecording, editableInputId]);
 
   const shouldSendRecordingStatus = isForCurrentMessageList && !isInStoryViewer;
   useInterval(() => {
     sendMessageAction({ type: 'recordAudio' });
   }, shouldSendRecordingStatus ? activeVoiceRecording && SEND_MESSAGE_ACTION_INTERVAL : undefined);
+  useInterval(() => {
+    sendMessageAction({ type: 'recordRound' });
+  }, shouldSendRecordingStatus ? activeVideoRecording && SEND_MESSAGE_ACTION_INTERVAL : undefined);
 
   useEffect(() => {
     if (!isForCurrentMessageList || isInStoryViewer) return;
-    if (!activeVoiceRecording) {
+    if (!activeVoiceRecording && !activeVideoRecording) {
       sendMessageAction({ type: 'cancel' });
     }
-  }, [activeVoiceRecording, isForCurrentMessageList, isInStoryViewer, sendMessageAction]);
+  }, [activeVoiceRecording, activeVideoRecording, isForCurrentMessageList, isInStoryViewer, sendMessageAction]);
 
-  const isEditingRef = useStateRef(Boolean(editingMessage));
   useEffect(() => {
-    if (!isForCurrentMessageList || isInStoryViewer) return;
-    if (getHtml() && !isEditingRef.current) {
+    return () => {
+      discardRecordingVideo();
+    };
+  }, [chatId, threadId, discardRecordingVideo]);
+
+  const canSendTyping = isForCurrentMessageList && !isInStoryViewer && !isRichInputExpansionActive && !editingMessage;
+  const prevTypingRichMessageRef = useRef<ApiInputRichMessage>();
+  useEffect(() => {
+    const richMessage = getRichMessage();
+    const isChanged = richMessage !== prevTypingRichMessageRef.current;
+    prevTypingRichMessageRef.current = richMessage;
+    // Content flags come from signals, as a value change runs this before the render that updates them
+    if (canSendTyping && isChanged && richEditor.getIsValueEdited()
+      && getHasInputContent() && !getHasRichOnlyContent()) {
       sendMessageAction({ type: 'typing' });
     }
-  }, [getHtml, isEditingRef, isForCurrentMessageList, isInStoryViewer, sendMessageAction]);
+  }, [canSendTyping, getHasInputContent, getHasRichOnlyContent, getRichMessage, richEditor, sendMessageAction]);
 
   const isAdmin = chat && isChatAdmin(chat);
 
-  const {
-    isEmojiTooltipOpen,
-    closeEmojiTooltip,
-    filteredEmojis,
-    filteredCustomEmojis,
-    insertEmoji,
-  } = useEmojiTooltip(
-    Boolean(isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList)
-      && shouldSuggestStickers && !hasAttachments),
-    getHtml,
-    setHtml,
-    undefined,
-    recentEmojis,
-    baseEmojiKeywords,
-    emojiKeywords,
-  );
+  const insertMention = useLastCallback((peer: ApiPeer, forceFocus = false) => {
+    if (isAiRewriteActive) return;
 
-  const {
-    isCustomEmojiTooltipOpen,
-    closeCustomEmojiTooltip,
-    insertCustomEmoji,
-  } = useCustomEmojiTooltip(
-    Boolean(isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList)
-      && shouldSuggestCustomEmoji && !hasAttachments),
-    getHtml,
-    setHtml,
-    getSelectionRange,
-    inputRef,
-    customEmojiForEmoji,
-  );
+    const username = getMainUsername(peer);
+    const text = username ? `@${username}` : getPeerTitle(lang, peer);
+    if (!text) {
+      return;
+    }
 
-  const {
-    isStickerTooltipOpen,
-    closeStickerTooltip,
-  } = useStickerTooltip(
-    Boolean(isReady
-      && isOnActiveTab
-      && (isInStoryViewer || isForCurrentMessageList)
-      && shouldSuggestStickers
-      && canSendStickers
-      && !hasAttachments),
-    getHtml,
-    stickersForEmoji,
-  );
+    if (forceFocus) {
+      richEditor.focus();
+    }
+    richEditor.insertContent([{
+      type: 'mention',
+      userId: peer.id,
+      username,
+      text,
+    }, { type: 'text', text: ' ' }]);
+  });
 
-  const {
-    isMentionTooltipOpen,
-    closeMentionTooltip,
-    insertMention,
-    mentionFilteredUsers,
-  } = useMentionTooltip(
-    Boolean(isInMessageList && isReady && isForCurrentMessageList && !hasAttachments),
-    getHtml,
-    setHtml,
-    getSelectionRange,
-    inputRef,
-    groupChatMembers,
-    topInlineBotIds,
-    currentUserId,
-  );
+  useEffect(() => {
+    if (!insertingPeerIdMention) return;
+    const peer = selectPeer(getGlobal(), insertingPeerIdMention);
+    if (peer) {
+      insertMention(peer, true);
+    }
+    updateInsertingPeerIdMention({ peerId: undefined });
+  }, [insertingPeerIdMention, insertMention]);
 
-  const {
-    isOpen: isInlineBotTooltipOpen,
-    botId: inlineBotId,
-    isGallery: isInlineBotTooltipGallery,
-    switchPm: inlineBotSwitchPm,
-    switchWebview: inlineBotSwitchWebview,
-    results: inlineBotResults,
-    closeTooltip: closeInlineBotTooltip,
-    help: inlineBotHelp,
-    loadMore: loadMoreForInlineBot,
-  } = useInlineBotTooltip(
-    Boolean(isInMessageList && isReady && isForCurrentMessageList && !hasAttachments),
-    chatId,
-    getHtml,
-    inlineBots,
-  );
+  const [aiMessageToSend, setAiMessageToSend] = useState<ApiInputRichMessage>();
+  useEffect(() => {
+    if (!isInMessageList || !aiMessageEditorPendingResult) return;
+
+    const {
+      content, shouldSendWithAttachments, shouldSend,
+      chatId: resultChatId, threadId: resultThreadId,
+    } = aiMessageEditorPendingResult;
+
+    if (shouldSendWithAttachments) return;
+    if (resultChatId !== chatId || resultThreadId !== threadId) return;
+
+    setAiMessageToSend(updateRichMessage(
+      content.type === 'rich' ? content.richMessage : buildRichMessageFromFormatted(content.text), true,
+    ));
+
+    if (!shouldSend) clearAiMessageEditorPendingResult();
+  }, [isInMessageList, aiMessageEditorPendingResult, chatId,
+    clearAiMessageEditorPendingResult, threadId, updateRichMessage]);
 
   const hasQuickReplies = Boolean(quickReplies && Object.keys(quickReplies).length);
 
-  const {
-    isOpen: isChatCommandTooltipOpen,
-    close: closeChatCommandTooltip,
-    filteredBotCommands: botTooltipCommands,
-    filteredQuickReplies: quickReplyCommands,
-  } = useChatCommandTooltip(
-    Boolean(isInMessageList
-      && isReady
-      && isForCurrentMessageList
-      && ((botCommands && botCommands?.length) || chatBotCommands?.length || (hasQuickReplies && canSendQuickReplies))),
-    getHtml,
-    botCommands,
-    chatBotCommands,
-    canSendQuickReplies ? quickReplies : undefined,
-  );
+  const cancelAiRewrite = useLastCallback((rewrite: NonNullable<TabState['aiRewriteOnSend']>) => {
+    if (rewrite.status === 'applying' && richEditor.getCurrentValue() === aiRewriteAppliedValueRef.current) {
+      updateRichMessage(buildRichMessageFromFormatted(rewrite.source), true);
+      setAiMessageToSend(undefined);
+    }
+
+    cancelAiRewriteOnSend({ chatId: rewrite.chatId, threadId: rewrite.threadId });
+  });
+
+  const leaveAiRewrite = useLastCallback((rewrite: NonNullable<TabState['aiRewriteOnSend']>) => {
+    if (rewrite.status !== 'failed') {
+      showNotification({ message: { key: 'AiAlwaysUseLeftChatNotSent' } });
+    }
+    cancelAiRewrite(rewrite);
+  });
+
+  const cancelOwnAiRewrite = useLastCallback(() => {
+    if (ownAiRewrite) cancelAiRewrite(ownAiRewrite);
+  });
+
+  // Should be placed before `useDraft` to save the restored source text into the draft
+  useLayoutEffect(() => () => {
+    if (!isInMessageList) return;
+
+    const rewrite = selectTabState(getGlobal()).aiRewriteOnSend;
+    if (rewrite?.chatId === chatId && rewrite.threadId === threadId && rewrite.messageListType === messageListType) {
+      leaveAiRewrite(rewrite);
+    }
+  }, [isInMessageList, chatId, threadId, messageListType, leaveAiRewrite]);
 
   useDraft({
     draft,
     chatId,
     threadId,
-    getHtml,
-    setHtml,
+    getRichMessage,
+    replaceRichMessage: updateRichMessage,
     editedMessage: editingMessage,
-    isDisabled: isInStoryViewer || Boolean(requestedDraft),
+    isDisabled: isInStoryViewer || Boolean(requestedDraft) || (!hasSuggestedPost && isMonoforum),
+    hasUnresolvedMedia: hasRichMediaBlocking,
   });
 
-  const resetComposer = useLastCallback((shouldPreserveInput = false) => {
+  useLoadLinkPreview({
+    chatId,
+    threadId,
+    getRichMessage,
+  });
+
+  const resetComposer = useLastCallback((shouldPreserveInput = false, shouldSkipCollapseLatch = false) => {
     if (!shouldPreserveInput) {
-      setHtml('');
+      if (!shouldSkipCollapseLatch && !isKeyboardSlotOpen) {
+        const footer = inputRef.current?.closest<HTMLElement>('.middle-column-footer');
+        const scroller = footer?.parentElement?.querySelector<HTMLElement>(':scope > .MessageList');
+        if (scroller) {
+          armSendCollapseReserve(scroller);
+        }
+      }
+
+      updateRichMessage(undefined);
     }
 
     setAttachments(MEMO_EMPTY_ARRAY);
-    setNextText(undefined);
-
-    closeEmojiTooltip();
-    closeCustomEmojiTooltip();
-    closeStickerTooltip();
-    closeMentionTooltip();
+    collapseRichInput();
 
     if (isMobile) {
       // @optimization
@@ -750,11 +1300,96 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
   });
 
+  const validateTextLength = useLastCallback((text: string, isAttachmentModal?: boolean) => {
+    const maxLength = isAttachmentModal ? captionLimit : maxMessageLength;
+    const textLength = getUtf8Length(text);
+    if (textLength > maxLength) {
+      const extraLength = textLength - maxLength;
+      showNotification({
+        message: {
+          key: 'ErrorMessageTooLong',
+          variables: {
+            count: extraLength,
+          },
+          options: {
+            pluralValue: extraLength,
+          },
+        },
+      });
+
+      return false;
+    }
+    return true;
+  });
+
+  const validateRichMessageLimits = useLastCallback((value: ApiInputRichMessage) => {
+    const usage = getRichMessageUsage(value);
+
+    if (usage.textLength > richMessageLengthLimit) {
+      const extraLength = usage.textLength - richMessageLengthLimit;
+      showNotification({
+        message: {
+          key: 'ErrorMessageTooLong',
+          variables: { count: extraLength },
+          options: { pluralValue: extraLength },
+        },
+      });
+      return false;
+    }
+
+    if (usage.blockCount > richMessageMaxBlocks) {
+      const extraCount = usage.blockCount - richMessageMaxBlocks;
+      showNotification({
+        message: {
+          key: 'ErrorRichMessageTooManyBlocks',
+          variables: { count: extraCount },
+          options: { pluralValue: extraCount },
+        },
+      });
+      return false;
+    }
+
+    if (usage.maxDepth > richMessageMaxDepth) {
+      showNotification({
+        message: {
+          key: 'ErrorRichMessageTooDeep',
+          variables: { count: richMessageMaxDepth },
+        },
+      });
+      return false;
+    }
+
+    if (usage.mediaCount > richMessageMaxMedia) {
+      const extraCount = usage.mediaCount - richMessageMaxMedia;
+      showNotification({
+        message: {
+          key: 'ErrorRichMessageTooManyMedia',
+          variables: { count: extraCount },
+          options: { pluralValue: extraCount },
+        },
+      });
+      return false;
+    }
+
+    if (usage.maxTableColumnCount > richMessageMaxTableColumns) {
+      showNotification({
+        message: {
+          key: 'ErrorRichMessageTableTooWide',
+          variables: { count: richMessageMaxTableColumns },
+        },
+      });
+      return false;
+    }
+
+    return true;
+  });
+
   const [handleEditComplete, handleEditCancel, shouldForceShowEditing] = useEditing(
-    getHtml,
-    setHtml,
+    getRichMessage,
+    updateRichMessage,
     editingMessage,
     resetComposer,
+    validateTextLength,
     chatId,
     threadId,
     messageListType,
@@ -764,18 +1399,29 @@ const Composer: FC<OwnProps & StateProps> = ({
 
   // Handle chat change (should be placed after `useDraft` and `useEditing`)
   const resetComposerRef = useStateRef(resetComposer);
-  const stopRecordingVoiceRef = useStateRef(stopRecordingVoice);
-  useEffect(() => {
+  const cancelRecordingVoiceRef = useStateRef(cancelRecordingVoice);
+  useLayoutEffect(() => {
     return () => {
       // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
-      stopRecordingVoiceRef.current();
+      cancelRecordingVoiceRef.current();
       // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
-      resetComposerRef.current();
+      resetComposerRef.current(false, true);
     };
-  }, [chatId, threadId, resetComposerRef, stopRecordingVoiceRef]);
+  }, [chatId, threadId, resetComposerRef, cancelRecordingVoiceRef]);
+
+  const areAllGiftsDisallowed = useMemo(() => {
+    if (!disallowedGifts) {
+      return undefined;
+    }
+    return Object.values(disallowedGifts).every(Boolean);
+  }, [disallowedGifts]);
+
+  const shouldShowGiftButton = Boolean(!isChatWithSelf && shouldDisplayGiftsButton && !areAllGiftsDisallowed);
+  const shouldShowSuggestedPostButton = isMonoforum && !editingMessage
+    && !isForwarding && !isReplying && !draft?.suggestedPostInfo;
 
   const showCustomEmojiPremiumNotification = useLastCallback(() => {
-    const notificationNumber = customEmojiNotificationNumber.current;
+    const notificationNumber = customEmojiNotificationNumberRef.current;
     if (!notificationNumber) {
       showNotification({
         message: lang('UnlockPremiumEmojiHint'),
@@ -795,11 +1441,16 @@ const Composer: FC<OwnProps & StateProps> = ({
         actionText: lang('Open'),
       });
     }
-    customEmojiNotificationNumber.current = Number(!notificationNumber);
+    customEmojiNotificationNumberRef.current = Number(!notificationNumber);
   });
 
+  const isStoryReactionPickerOpen = isInStoryViewer && Boolean(isReactionPickerOpen);
+  const isComposerEngaged = isInputHasFocus || isSymbolMenuOpen || isSymbolMenuForced || isBotKeyboardOpen
+    || isSendAsMenuOpen || isStoryReactionPickerOpen || Boolean(activeRecording) || attachments.length > 0;
+  const isComposerActive = isComposerEngaged || isAttachMenuOpen;
+
   const mainButtonState = useDerivedState(() => {
-    if (!isInputHasFocus && onForward && !(getHtml() && !hasAttachments)) {
+    if (!isComposerEngaged && onForward && !(hasInputContent && !hasAttachments)) {
       return MainButtonState.Forward;
     }
 
@@ -807,7 +1458,14 @@ const Composer: FC<OwnProps & StateProps> = ({
       return MainButtonState.Edit;
     }
 
-    if (IS_VOICE_RECORDING_SUPPORTED && !activeVoiceRecording && !isForwarding && !(getHtml() && !hasAttachments)) {
+    if (isInMessageList && stoppableTypingDraftId && !editingMessage && !isInScheduledList && !isForwarding
+      && !activeVoiceRecording && !activeVideoRecording) {
+      return MainButtonState.Stop;
+    }
+
+    if ((IS_VOICE_RECORDING_SUPPORTED || IS_VIDEO_RECORDING_SUPPORTED)
+      && !activeVoiceRecording && !activeVideoRecording && !isForwarding && !isRichInputExpansionActive
+      && !(hasInputContent && !hasAttachments)) {
       return MainButtonState.Record;
     }
 
@@ -817,8 +1475,9 @@ const Composer: FC<OwnProps & StateProps> = ({
 
     return MainButtonState.Send;
   }, [
-    activeVoiceRecording, editingMessage, getHtml, hasAttachments, isForwarding, isInputHasFocus, onForward,
-    shouldForceShowEditing, isInScheduledList,
+    activeVoiceRecording, activeVideoRecording, editingMessage, hasAttachments, isForwarding, isComposerEngaged,
+    onForward, shouldForceShowEditing, isInScheduledList, hasInputContent, isRichInputExpansionActive,
+    isInMessageList, stoppableTypingDraftId,
   ]);
   const canShowCustomSendMenu = !isInScheduledList;
 
@@ -827,7 +1486,26 @@ const Composer: FC<OwnProps & StateProps> = ({
     handleContextMenu,
     handleContextMenuClose,
     handleContextMenuHide,
-  } = useContextMenuHandlers(mainButtonRef, !(mainButtonState === MainButtonState.Send && canShowCustomSendMenu));
+  } = useContextMenuHandlers(
+    mainButtonRef, !(mainButtonState === MainButtonState.Send && canShowCustomSendMenu) || isAiRewriteActive,
+  );
+
+  const canSwitchRecordMode = CAN_SWITCH_RECORD_MODE
+    && canSendVoiceByPrivacy && canSendVoices && canSendRoundVideos;
+
+  const {
+    isContextMenuOpen: isRecordModeMenuOpen,
+    handleContextMenu: handleRecordModeContextMenu,
+    handleContextMenuClose: handleRecordModeMenuClose,
+    handleContextMenuHide: handleRecordModeMenuHide,
+  } = useContextMenuHandlers(
+    mainButtonRef, !(mainButtonState === MainButtonState.Record && canSwitchRecordMode),
+  );
+
+  const handleSelectRecordMode = useLastCallback((mode: RecordMode) => {
+    setSettingOption({ lastRecordMessageMode: mode });
+    handleRecordModeMenuClose();
+  });
 
   const {
     contextMenuAnchor: storyReactionPickerAnchor,
@@ -849,40 +1527,45 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
   }, [chatId, handleStoryPickerContextMenuHide, isReactionPickerOpen, storyId, storyReactionPickerAnchor]);
 
+  const { className: peerColorClass, style: peerColorStyle } = usePeerColor({
+    peer: sendAsPeer || currentUser,
+    theme,
+  });
+
+  const hasGifFromPicker = attachments.some((a) => a.gif);
+
+  const resolveFilePasteTarget = useLastCallback(() => {
+    if (isRichInputExpansionActive) {
+      return 'richMedia';
+    }
+
+    const currentRichMessage = richEditor.getValue();
+    const hasUnrepresentableRichContent = Boolean(
+      currentRichMessage.blocks.length && !getRichInputAsFormatted(currentRichMessage),
+    );
+
+    return hasUnrepresentableRichContent ? 'none' : 'attachmentModal';
+  });
+  const getRichMediaPastePosition = useLastCallback(() => richEditor.editor?.state.selection.from);
+
   useClipboardPaste(
-    isForCurrentMessageList || isInStoryViewer,
+    (isForCurrentMessageList || isInStoryViewer) && !isAiRewriteActive,
     insertFormattedTextAndUpdateCursor,
     handleSetAttachments,
-    setNextText,
     editingMessage,
-    !isCurrentUserPremium && !isChatWithSelf,
-    showCustomEmojiPremiumNotification,
+    resolveFilePasteTarget,
+    !attachments.length,
+    hasGifFromPicker,
+    handleRichMediaFiles,
+    getRichMediaPastePosition,
   );
 
   const handleEmbeddedClear = useLastCallback(() => {
+    if (hasRichMediaBlocking) return;
+
     if (editingMessage) {
       handleEditCancel();
     }
-  });
-
-  const validateTextLength = useLastCallback((text: string, isAttachmentModal?: boolean) => {
-    const maxLength = isAttachmentModal ? captionLimit : MESSAGE_MAX_LENGTH;
-    if (text?.length > maxLength) {
-      const extraLength = text.length - maxLength;
-      showDialog({
-        data: {
-          message: 'MESSAGE_TOO_LONG_PLEASE_REMOVE_CHARACTERS',
-          textParams: {
-            '{EXTRA_CHARS_COUNT}': extraLength.toString(),
-            '{PLURAL_S}': extraLength > 1 ? 's' : '',
-          },
-          hasErrorKey: true,
-        },
-      });
-
-      return false;
-    }
-    return true;
   });
 
   const checkSlowMode = useLastCallback(() => {
@@ -890,22 +1573,27 @@ const Composer: FC<OwnProps & StateProps> = ({
       const messageInput = document.querySelector<HTMLDivElement>(editableInputCssSelector);
 
       const nowSeconds = getServerTime();
-      const secondsSinceLastMessage = lastMessageSendTimeSeconds.current
-        && Math.floor(nowSeconds - lastMessageSendTimeSeconds.current);
+      const secondsSinceLastMessage = lastMessageSendTimeSecondsRef.current
+        && Math.floor(nowSeconds - lastMessageSendTimeSecondsRef.current);
       const nextSendDateNotReached = slowMode.nextSendDate && slowMode.nextSendDate > nowSeconds;
 
       if (
-        (secondsSinceLastMessage && secondsSinceLastMessage < slowMode.seconds)
+        (secondsSinceLastMessage !== undefined && secondsSinceLastMessage < slowMode.seconds)
         || nextSendDateNotReached
       ) {
         const secondsRemaining = nextSendDateNotReached
           ? slowMode.nextSendDate! - nowSeconds
           : slowMode.seconds - secondsSinceLastMessage!;
+
         showDialog({
           data: {
-            message: lang('SlowModeHint', formatMediaDuration(secondsRemaining)),
-            isSlowMode: true,
-            hasErrorKey: false,
+            type: 'localized',
+            text: {
+              key: 'SlowModeHint',
+              variables: {
+                time: formatMediaDuration(secondsRemaining),
+              },
+            },
           },
         });
 
@@ -917,31 +1605,78 @@ const Composer: FC<OwnProps & StateProps> = ({
     return true;
   });
 
+  const validateEphemeralReply = useLastCallback(() => {
+    if (
+      draft?.replyInfo?.type === 'ephemeral'
+      && !selectEphemeralMessage(getGlobal(), chatId, draft.replyInfo.replyToMsgId)
+    ) {
+      showNotification({ message: { key: 'EphemeralReplyUnavailable' } });
+      return false;
+    }
+
+    return true;
+  });
+
+  const canSendAttachments = (attachmentsToSend: ApiAttachment[]): boolean => {
+    if (!currentMessageList && !storyId) {
+      return false;
+    }
+    if (attachmentsToSend.some(({ isPreparing }) => isPreparing)) {
+      return false;
+    }
+
+    const currentRichMessage = richEditor.getValue();
+    if (hasUnsupportedRichBlocks(currentRichMessage)) {
+      openRemoveUnsupportedDialog();
+      return false;
+    }
+
+    const formattedRichMessage = currentRichMessage.blocks.length
+      ? getRichInputAsFormatted(currentRichMessage) : undefined;
+    if (currentRichMessage.blocks.length && !formattedRichMessage) {
+      return false;
+    }
+
+    const { text } = formattedRichMessage || { text: '' };
+    if (!text && !attachmentsToSend.length) {
+      return false;
+    }
+    if (!validateTextLength(text, true)) return false;
+    if (!checkSlowMode()) return false;
+
+    return true;
+  };
+
   const sendAttachments = useLastCallback(({
     attachments: attachmentsToSend,
     sendCompressed = attachmentSettings.shouldCompress,
     sendGrouped = attachmentSettings.shouldSendGrouped,
     isSilent,
     scheduledAt,
+    scheduleRepeatPeriod,
     isInvertedMedia,
+    confirmedStars,
   }: {
     attachments: ApiAttachment[];
     sendCompressed?: boolean;
     sendGrouped?: boolean;
     isSilent?: boolean;
     scheduledAt?: number;
+    scheduleRepeatPeriod?: number;
     isInvertedMedia?: true;
+    confirmedStars?: number;
   }) => {
+    if (!validateEphemeralReply()) return;
+
     if (!currentMessageList && !storyId) {
       return;
     }
+    isSilent = isSilent || isSilentPosting;
 
-    const { text, entities } = parseHtmlAsFormattedText(getHtml());
-    if (!text && !attachmentsToSend.length) {
-      return;
-    }
-    if (!validateTextLength(text, true)) return;
-    if (!checkSlowMode()) return;
+    const currentRichMessage = richEditor.getValue();
+    const formattedRichMessage = currentRichMessage.blocks.length
+      ? getRichInputAsFormatted(currentRichMessage) : undefined;
+    const { text, entities } = formattedRichMessage || { text: '' };
 
     isInvertedMedia = text && sendCompressed && sendGrouped ? isInvertedMedia : undefined;
 
@@ -953,26 +1688,30 @@ const Composer: FC<OwnProps & StateProps> = ({
         attachments: prepareAttachmentsToSend(attachmentsToSend, sendCompressed),
       });
     } else {
-      sendMessage({
+      sendMessageWithPrice({
         messageList: currentMessageList,
         text,
         entities,
         scheduledAt,
+        scheduleRepeatPeriod,
         isSilent,
         shouldUpdateStickerSetOrder,
         attachments: prepareAttachmentsToSend(attachmentsToSend, sendCompressed),
         shouldGroupMessages: sendGrouped,
         isInvertedMedia,
-      });
+        shouldSendForwards: true,
+      }, confirmedStars);
     }
 
-    lastMessageSendTimeSeconds.current = getServerTime();
+    lastMessageSendTimeSecondsRef.current = getServerTime();
 
-    clearDraft({ chatId, isLocalOnly: true });
+    clearDraft({ chatId, threadId, isLocalOnly: true });
+
+    const shouldSkipCollapseLatch = Boolean(editingMessage) || Boolean(scheduledAt && !isInScheduledList);
 
     // Wait until message animation starts
     requestMeasure(() => {
-      resetComposer();
+      resetComposer(false, shouldSkipCollapseLatch);
     });
   });
 
@@ -980,13 +1719,45 @@ const Composer: FC<OwnProps & StateProps> = ({
     sendCompressed: boolean,
     sendGrouped: boolean,
     isInvertedMedia?: true,
+    isSilent?: boolean,
   ) => {
+    if (canSendAttachments(attachments)) {
+      if (editingMessage) {
+        sendAttachments({
+          attachments,
+          sendCompressed,
+          sendGrouped,
+          isInvertedMedia,
+        });
+        return;
+      }
+
+      handleActionWithPaymentConfirmation(sendModalAttachments, sendCompressed, isInvertedMedia, isSilent);
+    }
+  });
+
+  const sendModalAttachments = useLastCallback((
+    sendCompressed: boolean, isInvertedMedia?: true, isSilent?: boolean,
+  ) => {
+    if (!attachments.length) return;
+
     sendAttachments({
       attachments,
       sendCompressed,
-      sendGrouped,
+      sendGrouped: shouldSendGrouped,
       isInvertedMedia,
+      isSilent,
     });
+  });
+
+  const handleAttachmentModalClear = useLastCallback(() => {
+    cancelWaitingForPaidMessagesStars();
+    handleClearAttachments();
+  });
+
+  const handleTodoListModalClear = useLastCallback(() => {
+    cancelWaitingForSingleMessageStars();
+    closeTodoListModal();
   });
 
   const handleSendAttachments = useLastCallback((
@@ -995,21 +1766,213 @@ const Composer: FC<OwnProps & StateProps> = ({
     isSilent?: boolean,
     scheduledAt?: number,
     isInvertedMedia?: true,
+    scheduleRepeatPeriod?: number,
   ) => {
-    sendAttachments({
-      attachments,
-      sendCompressed,
-      sendGrouped,
-      isSilent,
-      scheduledAt,
-      isInvertedMedia,
-    });
+    if (canSendAttachments(attachments)) {
+      sendAttachments({
+        attachments,
+        sendCompressed,
+        sendGrouped,
+        isSilent,
+        scheduledAt,
+        scheduleRepeatPeriod,
+        isInvertedMedia,
+      });
+    }
   });
 
-  const handleSend = useLastCallback(async (isSilent = false, scheduledAt?: number) => {
+  const canRewriteOnSend = Boolean(isInMessageList && aiChatStyle && !editingMessage && !hasAttachments
+    && !hasRichOnlyContent && !activeRecording && !hasSuggestedPost);
+  const aiRewriteFailedSource = aiRewrite?.status === 'failed' ? aiRewrite.source : undefined;
+  const getIsRewritableContent = useDerivedSignal(() => {
+    if (!aiChatStyle || !getHasInputContent() || getRichMessage() === aiMessageToSend) return false;
+
+    const formatted = getRichInputAsFormatted(getRichMessage());
+    return Boolean(formatted && canRewriteTextWithAi(formatted.text)
+      && !areDeepEqual(aiRewriteFailedSource, { text: formatted.text, entities: formatted.entities }));
+  }, [aiChatStyle, aiMessageToSend, aiRewriteFailedSource, getHasInputContent, getRichMessage]);
+  const isRewritableContent = useDerivedState(getIsRewritableContent);
+  const willRewriteOnSend = canRewriteOnSend && isRewritableContent;
+  const aiStyleTitle = useMemo(() => (
+    willRewriteOnSend ? getAiChatStyleTitle(lang, aiChatStyle!, aiTones) : undefined
+  ), [willRewriteOnSend, aiChatStyle, aiTones, lang]);
+
+  const handleSendCore = useLastCallback(
+    (
+      currentAttachments: ApiAttachment[],
+      confirmedStars: number,
+      isSilent = false,
+      scheduledAt?: number,
+      scheduleRepeatPeriod?: number,
+      shouldSkipWebPagePreview?: boolean,
+      shouldSkipAiRewrite?: boolean,
+    ) => {
+      const richEditorValue = richEditor.getValue();
+      const currentRichMessage = richEditorValue.blocks.length ? richEditorValue : undefined;
+      const formattedRichMessage = currentRichMessage ? getRichInputAsFormatted(currentRichMessage) : undefined;
+      const richMessageToSend = hasRichOnlyContent ? currentRichMessage : undefined;
+      const { text, entities } = richMessageToSend
+        ? { text: '' }
+        : formattedRichMessage || { text: '' };
+
+      if (currentAttachments.length) {
+        if (canSendAttachments(currentAttachments)) {
+          sendAttachments({
+            attachments: currentAttachments,
+            scheduledAt,
+            scheduleRepeatPeriod,
+            isSilent,
+            confirmedStars,
+          });
+        }
+        return;
+      }
+
+      if (richMessageToSend) {
+        if (
+          !currentMessageList
+          || !isValidInputRichMessage(richMessageToSend)
+          || !validateRichMessageLimits(richMessageToSend)
+        ) {
+          return;
+        }
+        if (!checkSlowMode()) return;
+
+        const effectId = effect?.id;
+        if (areEffectsSupported) saveEffectInDraft({ chatId, threadId, effectId: undefined });
+
+        if (editingMessage) {
+          editMessage({
+            messageList: currentMessageList,
+            text: '',
+            richMessage: richMessageToSend,
+          });
+        } else {
+          sendMessageWithPrice({
+            messageList: currentMessageList,
+            richMessage: richMessageToSend,
+            scheduledAt,
+            scheduleRepeatPeriod,
+            isSilent,
+            shouldUpdateStickerSetOrder,
+            effectId,
+            shouldSendForwards: true,
+          }, confirmedStars);
+        }
+
+        lastMessageSendTimeSecondsRef.current = getServerTime();
+        clearDraft({
+          chatId, threadId, isLocalOnly: true, shouldKeepReply: isForwarding,
+        });
+
+        const shouldSkipCollapseLatch = Boolean(editingMessage) || Boolean(scheduledAt && !isInScheduledList);
+
+        requestMeasure(() => {
+          resetComposer(false, shouldSkipCollapseLatch);
+        });
+        return;
+      }
+
+      if (!text && !isForwarding) {
+        return;
+      }
+
+      if (!validateTextLength(text)) return;
+
+      const messageInput = document.querySelector<HTMLDivElement>(editableInputCssSelector);
+
+      const effectId = effect?.id;
+
+      if (text || isForwarding) {
+        if (!checkSlowMode()) return;
+
+        const isAiRewriteFailed = aiRewrite?.status === 'failed';
+        const shouldSendAsWritten = isAiRewriteFailed && areDeepEqual(aiRewrite.source, { text, entities });
+        if (isAiRewriteFailed) cancelAiRewriteOnSend({ chatId, threadId });
+
+        if (shouldSendAsWritten && ((aiRewrite.isSilent && !isSilent) || (aiRewrite.scheduledAt && !scheduledAt))
+          && areDeepEqual(aiRewrite.route, getSendRoute())) {
+          handleSendCore(
+            currentAttachments,
+            confirmedStars,
+            isSilent || aiRewrite.isSilent,
+            scheduledAt || aiRewrite.scheduledAt,
+            scheduledAt ? scheduleRepeatPeriod : aiRewrite.scheduleRepeatPeriod,
+            shouldSkipWebPagePreview,
+            true,
+          );
+          return;
+        }
+
+        if (canRewriteOnSend && !shouldSkipAiRewrite && !shouldSendAsWritten && canRewriteTextWithAi(text)
+          && richEditor.getCurrentValue() !== aiMessageToSend) {
+          closeSymbolMenu();
+          rewriteMessageOnSend({
+            chatId,
+            threadId,
+            messageListType,
+            route: getSendRoute(),
+            text: { text, entities },
+            isSilent,
+            scheduledAt,
+            scheduleRepeatPeriod,
+            confirmedStars: starsForAllMessages,
+          });
+          return;
+        }
+
+        const shouldUseWebPagePreview = hasWebPagePreview && !shouldSkipWebPagePreview;
+        const isInvertedMedia = shouldUseWebPagePreview ? attachmentSettings.isInvertedMedia : undefined;
+
+        if (areEffectsSupported) saveEffectInDraft({ chatId, threadId, effectId: undefined });
+
+        sendMessageWithPrice({
+          messageList: currentMessageList,
+          text,
+          entities,
+          scheduledAt,
+          scheduleRepeatPeriod,
+          isSilent,
+          shouldUpdateStickerSetOrder,
+          isInvertedMedia,
+          effectId,
+          webPageMediaSize: shouldSkipWebPagePreview ? undefined : attachmentSettings.webPageMediaSize,
+          webPageUrl: shouldUseWebPagePreview ? webPagePreview.url : undefined,
+          shouldSendForwards: true,
+        }, confirmedStars);
+      }
+
+      lastMessageSendTimeSecondsRef.current = getServerTime();
+      clearDraft({
+        chatId, threadId, isLocalOnly: true, shouldKeepReply: isForwarding,
+      });
+
+      if (IS_IOS && messageInput && messageInput === document.activeElement) {
+        applyIosAutoCapitalizationFix(messageInput);
+      }
+
+      // Wait until message animation starts
+      requestMeasure(() => {
+        resetComposer(false, Boolean(scheduledAt && !isInScheduledList));
+      });
+    },
+  );
+
+  const handleSend = useLastCallback(async (
+    isSilent = false,
+    scheduledAt?: number,
+    scheduleRepeatPeriod?: number,
+    shouldSkipWebPagePreview?: boolean,
+    shouldSkipAiRewrite?: boolean,
+  ) => {
+    if (!validateEphemeralReply()) return;
+
     if (!currentMessageList && !storyId) {
       return;
     }
+
+    isSilent = isSilent || isSilentPosting;
+    const confirmedStars = paidMessagesStars || 0;
 
     let currentAttachments = attachments;
 
@@ -1026,68 +1989,254 @@ const Composer: FC<OwnProps & StateProps> = ({
       }
     }
 
-    const { text, entities } = parseHtmlAsFormattedText(getHtml());
+    if (activeVideoRecording) {
+      const record = await stopRecordingVideo();
+      const ttlSeconds = isViewOnceEnabled ? ONE_TIME_MEDIA_TTL_SECONDS : undefined;
+      if (record && record.durationMs >= MIN_ROUND_VIDEO_RECORDING_TIME) {
+        const { blob, duration } = record;
+        currentAttachments = [await prepareAttachment(await buildAttachment(
+          VIDEO_RECORDING_FILENAME,
+          blob,
+          {
+            isRoundVideo: true,
+            ttlSeconds,
+            quick: { width: ROUND_VIDEO_RECORDING_SIZE, height: ROUND_VIDEO_RECORDING_SIZE, duration },
+          },
+        ))];
+      }
+    }
 
-    if (currentAttachments.length) {
-      sendAttachments({
-        attachments: currentAttachments,
-        scheduledAt,
-        isSilent,
-      });
+    handleSendCore(
+      currentAttachments,
+      confirmedStars,
+      isSilent,
+      scheduledAt,
+      scheduleRepeatPeriod,
+      shouldSkipWebPagePreview,
+      shouldSkipAiRewrite,
+    );
+  });
+
+  const handleSendWithConfirmation = useLastCallback((
+    isSilent = false,
+    scheduledAt?: number,
+    scheduleRepeatPeriod?: number,
+    shouldSkipWebPagePreview?: boolean,
+    shouldSkipAiRewrite?: boolean,
+  ) => {
+    if (!checkCanSendRichContent()) {
       return;
     }
 
-    if (!text && !isForwarding) {
-      return;
+    handleActionWithPaymentConfirmation(
+      handleSend, isSilent, scheduledAt, scheduleRepeatPeriod, shouldSkipWebPagePreview, shouldSkipAiRewrite,
+    );
+  });
+
+  // Runs after the render that applies `aiMessageToSend`, so content flags and the paid message count match it.
+  // The value signal stays out of deps, as it notifies before that render.
+  useEffect(() => {
+    if (!isInMessageList || !aiMessageEditorPendingResult?.shouldSend
+      || richEditor.getCurrentValue() !== aiMessageToSend
+      || aiMessageEditorPendingResult.chatId !== chatId
+      || aiMessageEditorPendingResult.threadId !== threadId) return;
+
+    const { isSilent, scheduledAt, scheduleRepeatPeriod } = aiMessageEditorPendingResult;
+    clearAiMessageEditorPendingResult();
+    if (!editingMessage && !isComposerBlocked) {
+      handleSendWithConfirmation(isSilent, scheduledAt, scheduleRepeatPeriod, true);
+    }
+  }, [isInMessageList, aiMessageEditorPendingResult, aiMessageToSend, richEditor, chatId, threadId, editingMessage,
+    isComposerBlocked, clearAiMessageEditorPendingResult, handleSendWithConfirmation]);
+
+  useEffect(() => {
+    if (!aiRewrite?.result || aiRewrite.status !== 'applying' || richEditor.getCurrentValue() === aiMessageToSend) {
+      return undefined;
     }
 
-    if (!validateTextLength(text)) return;
-
-    const messageInput = document.querySelector<HTMLDivElement>(editableInputCssSelector);
-
-    const effectId = effect?.id;
-
-    if (text) {
-      if (!checkSlowMode()) return;
-
-      const isInvertedMedia = hasWebPagePreview ? attachmentSettings.isInvertedMedia : undefined;
-
-      if (areEffectsSupported) saveEffectInDraft({ chatId, threadId, effectId: undefined });
-
-      sendMessage({
-        messageList: currentMessageList,
-        text,
-        entities,
-        scheduledAt,
-        isSilent,
-        shouldUpdateStickerSetOrder,
-        isInvertedMedia,
-        effectId,
-        webPageMediaSize: attachmentSettings.webPageMediaSize,
-        webPageUrl: hasWebPagePreview ? webPagePreview!.url : undefined,
-      });
+    const { result } = aiRewrite;
+    const source = getRichInputAsFormatted(richEditor.getValue());
+    if (!source || !areDeepEqual(aiRewrite.source, { text: source.text, entities: source.entities })) {
+      cancelAiRewriteOnSend({ chatId, threadId });
+      return undefined;
     }
 
-    if (isForwarding) {
-      forwardMessages({
-        scheduledAt,
-        isSilent,
-      });
+    const applyResult = () => {
+      aiRewriteAppliedValueRef.current = updateRichMessage(buildRichMessageFromFormatted(result), true);
+      setAiMessageToSend(aiRewriteAppliedValueRef.current);
+    };
+
+    const input = inputRef.current;
+    if (!input || !selectPerformanceSettingsValue(getGlobal(), 'messageComposerAnimations')) {
+      applyResult();
+      return undefined;
     }
 
-    lastMessageSendTimeSeconds.current = getServerTime();
-    clearDraft({
-      chatId, threadId, isLocalOnly: true, shouldKeepReply: isForwarding,
-    });
+    let isCancelled = false;
 
-    if (IS_IOS && messageInput && messageInput === document.activeElement) {
-      applyIosAutoCapitalizationFix(messageInput);
-    }
-
-    // Wait until message animation starts
     requestMeasure(() => {
-      resetComposer();
+      if (isCancelled) return;
+
+      const reveal = createAiRewriteReveal(input);
+
+      requestMutation(() => {
+        if (isCancelled) return;
+
+        reveal?.hold();
+        aiRewriteRevealRef.current = reveal;
+        applyResult();
+      });
     });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [aiRewrite, aiMessageToSend, richEditor, chatId, threadId, cancelAiRewriteOnSend, updateRichMessage]);
+
+  const getSendRoute = useLastCallback(() => {
+    const global = getGlobal();
+    const { forwardMessages } = selectTabState(global);
+    const forwardMessageIds = forwardMessages.toChatId === chatId ? forwardMessages.messageIds : undefined;
+    const draftReplyInfo = forwardMessageIds?.length ? undefined : selectDraft(global, chatId, threadId)?.replyInfo;
+
+    return {
+      replyInfo: selectMessageReplyInfo(global, chatId, threadId, draftReplyInfo),
+      forwardFromChatId: forwardMessageIds && forwardMessages.fromChatId,
+      forwardMessageIds,
+    };
+  });
+
+  const stopAiRewriteReveal = useLastCallback(() => {
+    const reveal = aiRewriteRevealRef.current;
+    if (!reveal) return;
+
+    aiRewriteRevealRef.current = undefined;
+    requestMutation(reveal.destroy);
+  });
+
+  const sendAiRewriteResult = useLastCallback(() => {
+    stopAiRewriteReveal();
+
+    const global = getGlobal();
+    if (aiRewrite?.status !== 'applying' || selectTabState(global).aiRewriteOnSend?.requestId !== aiRewrite.requestId) {
+      return;
+    }
+
+    if (!selectIsForCurrentMessageList(global, chatId, threadId, messageListType)) {
+      leaveAiRewrite(aiRewrite);
+      return;
+    }
+
+    const {
+      isSilent, scheduledAt, scheduleRepeatPeriod, source, result, route, confirmedStars,
+    } = aiRewrite;
+    cancelAiRewriteOnSend({ chatId, threadId });
+
+    const currentStars = (selectPeerPaidMessagesStars(global, chatId) || 0) * messagesCount;
+    if (!result || richEditor.getCurrentValue() !== aiMessageToSend || hasAttachments
+      || !canRewriteTextWithAi(result.text) || (confirmedStars || 0) !== currentStars
+      || !areDeepEqual(route, getSendRoute())) return;
+
+    const shouldSkipWebPagePreview = getLinkPreviewUrl(source) !== getLinkPreviewUrl(result);
+    void handleSend(isSilent, scheduledAt, scheduleRepeatPeriod, shouldSkipWebPagePreview);
+  });
+
+  useEffect(() => {
+    if (aiRewrite?.status !== 'applying' || richEditor.getCurrentValue() !== aiMessageToSend) return undefined;
+
+    const reveal = aiRewriteRevealRef.current;
+    if (!reveal) {
+      sendAiRewriteResult();
+      return undefined;
+    }
+
+    let isCancelled = false;
+
+    requestMeasure(() => {
+      if (isCancelled) return;
+
+      reveal.measure();
+
+      requestMutation(() => {
+        if (isCancelled) return;
+
+        void reveal.play().then(() => {
+          if (aiRewriteRevealRef.current === reveal) sendAiRewriteResult();
+        });
+      });
+    });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [aiRewrite, aiMessageToSend, richEditor, sendAiRewriteResult]);
+
+  useEffect(() => {
+    if (!isAiRewriteActive) stopAiRewriteReveal();
+    if (!aiRewrite) return;
+
+    if (!areAiChatStylesEqual(aiChatStyle, aiRewrite.style) || editingMessage || hasAttachments
+      || (aiRewrite.status === 'failed' && !hasInputContent)) {
+      cancelAiRewriteOnSend({ chatId, threadId });
+    }
+  }, [isAiRewriteActive, editingMessage, hasAttachments, hasInputContent, aiChatStyle, aiRewrite, chatId, threadId,
+    cancelAiRewriteOnSend, stopAiRewriteReveal]);
+
+  useEffect(() => stopAiRewriteReveal, [stopAiRewriteReveal]);
+
+  useEffectWithPrevDeps(([wasForCurrentMessageList]) => {
+    if (wasForCurrentMessageList && !isForCurrentMessageList && ownAiRewrite) leaveAiRewrite(ownAiRewrite);
+  }, [isForCurrentMessageList, ownAiRewrite, leaveAiRewrite]);
+
+  useEffect(() => (
+    isAiRewriteActive ? captureEscKeyListener(cancelOwnAiRewrite) : undefined
+  ), [isAiRewriteActive, cancelOwnAiRewrite]);
+
+  const handleOpenAiEditor = useLastCallback(() => {
+    if (!isInMessageList || hasRichMediaBlocking || isAiRewriteActive) return;
+
+    const value = richEditor.isEmpty() ? { blocks: [] } : richEditor.getValue();
+    const formattedText = getRichInputAsFormatted(value);
+    const shouldUseRichApi = isRichInputExpansionActive || hasRichOnlyContent;
+    openAiMessageEditorModal({
+      chatId,
+      threadId,
+      isEditing: Boolean(editingMessage),
+      content: shouldUseRichApi ? { type: 'rich', richMessage: value }
+        : { type: 'text', text: formattedText! },
+    });
+  });
+
+  const handleTodoListCreate = useLastCallback(() => {
+    if (!isCurrentUserPremium) {
+      showNotification({
+        message: lang('SubscribeToTelegramPremiumForCreateToDo'),
+        action: {
+          action: 'openPremiumModal',
+          payload: { initialSection: 'todo' },
+        },
+        actionText: lang('PremiumMore'),
+      });
+      return;
+    }
+
+    const { todoItemsMax, todoTitleLengthMax, todoItemLengthMax } = getGlobal().appConfig;
+    const initialCheckList = parseCheckList(richEditor.getValue(), {
+      maxItemsCount: todoItemsMax,
+      maxTitleLength: todoTitleLengthMax,
+      maxItemLength: todoItemLengthMax,
+    });
+
+    openTodoListModal({ chatId, initialCheckList });
+  });
+
+  const handleOpenRichInput = useLastCallback(() => {
+    if (!isInMessageList || isEditingMedia) {
+      return;
+    }
+
+    closeSymbolMenu();
+    expandRichInput();
   });
 
   const handleClickBotMenu = useLastCallback(() => {
@@ -1112,16 +2261,24 @@ const Composer: FC<OwnProps & StateProps> = ({
   });
 
   const handleMessageSchedule = useLastCallback((
-    args: ScheduledMessageArgs, scheduledAt: number, messageList: MessageList, effectId?: string,
+    args: ScheduledMessageArgs,
+    scheduledAt: number,
+    scheduleRepeatPeriod: number | undefined,
+    messageList: MessageList,
+    effectId?: string,
   ) => {
+    if (!validateEphemeralReply() || isEphemeralReply) return;
+
     if (args && 'queryId' in args) {
       const { id, queryId, isSilent } = args;
       sendInlineBotResult({
         id,
+        chatId,
+        threadId,
         queryId,
         scheduledAt,
-        isSilent,
-        messageList,
+        isSilent: isSilent || isSilentPosting,
+        confirmedStars: paidMessagesStars || 0,
       });
       return;
     }
@@ -1129,15 +2286,17 @@ const Composer: FC<OwnProps & StateProps> = ({
     const { isSilent, ...restArgs } = args || {};
 
     if (!args || Object.keys(restArgs).length === 0) {
-      void handleSend(Boolean(isSilent), scheduledAt);
+      void handleSend(Boolean(isSilent), scheduledAt, scheduleRepeatPeriod);
     } else if (args.sendCompressed !== undefined || args.sendGrouped !== undefined) {
       const { sendCompressed = false, sendGrouped = false, isInvertedMedia } = args;
-      void handleSendAttachments(sendCompressed, sendGrouped, isSilent, scheduledAt, isInvertedMedia);
+      void handleSendAttachments(sendCompressed, sendGrouped, isSilent, scheduledAt, isInvertedMedia,
+        scheduleRepeatPeriod);
     } else {
-      sendMessage({
+      sendMessageWithPrice({
         ...args,
         messageList,
         scheduledAt,
+        scheduleRepeatPeriod,
         effectId,
       });
     }
@@ -1145,15 +2304,15 @@ const Composer: FC<OwnProps & StateProps> = ({
 
   useEffectWithPrevDeps(([prevContentToBeScheduled]) => {
     if (currentMessageList && contentToBeScheduled && contentToBeScheduled !== prevContentToBeScheduled) {
-      requestCalendar((scheduledAt) => {
-        handleMessageSchedule(contentToBeScheduled, scheduledAt, currentMessageList);
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+        handleMessageSchedule(contentToBeScheduled, scheduledAt, scheduleRepeatPeriod, currentMessageList, undefined);
       });
     }
-  }, [contentToBeScheduled, currentMessageList, handleMessageSchedule, requestCalendar]);
+  }, [contentToBeScheduled, currentMessageList, handleMessageSchedule, requestMessageSchedule]);
 
   useEffect(() => {
     if (requestedDraft) {
-      insertFormattedTextAndUpdateCursor(requestedDraft);
+      updateRichMessage(isComposerBlocked ? undefined : buildRichMessageFromFormatted(requestedDraft), true);
       resetOpenChatWithDraft();
 
       requestNextMutation(() => {
@@ -1161,7 +2320,7 @@ const Composer: FC<OwnProps & StateProps> = ({
         focusEditableElement(messageInput, true);
       });
     }
-  }, [editableInputId, requestedDraft, resetOpenChatWithDraft, setHtml]);
+  }, [editableInputId, isComposerBlocked, requestedDraft, resetOpenChatWithDraft, updateRichMessage]);
 
   useEffect(() => {
     if (requestedDraftFiles?.length) {
@@ -1170,40 +2329,90 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
   }, [handleFileSelect, requestedDraftFiles, resetOpenChatWithDraft]);
 
-  const handleCustomEmojiSelect = useLastCallback((emoji: ApiSticker, inInputId?: string) => {
+  const applyRichInputMediaRequest = useLastCallback((request: NonNullable<TabState['requestedRichInputMedia']>) => {
+    if (
+      request.chatId !== chatId
+      || request.threadId !== threadId
+      || request.messageListType !== messageListType
+    ) return;
+    if (!isRichInputExpansionActive || !richEditor.editor) return;
+
+    if (request.files) {
+      handleRichMediaSelect(request.files);
+      return;
+    }
+    if (!request.audio) return;
+
+    const isInserted = richEditor.insertMedia(
+      [{ type: 'audio', media: request.audio, caption: EMPTY_RICH_MEDIA_CAPTION }],
+      richEditor.editor.state.selection.from,
+    );
+    if (!isInserted) {
+      showNotification({ message: lang('RichMediaSkippedFiles', { count: 1 }, { pluralValue: 1 }) });
+    }
+  });
+
+  useEffect(() => {
+    if (!requestedRichInputMedia) return;
+
+    resetRichInputMediaRequest();
+    applyRichInputMediaRequest(requestedRichInputMedia);
+  }, [applyRichInputMediaRequest, requestedRichInputMedia, resetRichInputMediaRequest]);
+
+  useEffect(() => {
+    if (requestedDraftFiles?.length) {
+      updateShouldSaveAttachmentsCompression({ shouldSave: true });
+      applyDefaultAttachmentsCompression();
+    } else {
+      updateShouldSaveAttachmentsCompression({ shouldSave: false });
+    }
+  }, [requestedDraftFiles, updateShouldSaveAttachmentsCompression, applyDefaultAttachmentsCompression]);
+
+  const handleCustomEmojiSelect = useLastCallback((emoji: ApiSticker) => {
     const emojiSetId = 'id' in emoji.stickerSetInfo && emoji.stickerSetInfo.id;
     if (!emoji.isFree && !isCurrentUserPremium && !isChatWithSelf && emojiSetId !== chatEmojiSetId) {
       showCustomEmojiPremiumNotification();
       return;
     }
 
-    insertCustomEmojiAndUpdateCursor(emoji, inInputId);
-  });
-
-  const handleCustomEmojiSelectAttachmentModal = useLastCallback((emoji: ApiSticker) => {
-    handleCustomEmojiSelect(emoji, EDITABLE_INPUT_MODAL_ID);
+    insertCustomEmojiAndUpdateCursor(emoji);
   });
 
   const handleGifSelect = useLastCallback((gif: ApiVideo, isSilent?: boolean, isScheduleRequested?: boolean) => {
+    if (!validateEphemeralReply() || (isEphemeralReply && isScheduleRequested)) return;
+
     if (!currentMessageList && !storyId) {
       return;
     }
 
+    isSilent = isSilent || isSilentPosting;
+
     if (isInScheduledList || isScheduleRequested) {
       forceShowSymbolMenu();
-      requestCalendar((scheduledAt) => {
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
         cancelForceShowSymbolMenu();
-        handleMessageSchedule({ gif, isSilent }, scheduledAt, currentMessageList!);
+        handleActionWithPaymentConfirmation(
+          handleMessageSchedule,
+          { gif, isSilent },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList!,
+        );
         requestMeasure(() => {
           resetComposer(true);
         });
       });
+      clearDraft({ chatId, threadId, isLocalOnly: true });
     } else {
-      sendMessage({ messageList: currentMessageList, gif, isSilent });
-      requestMeasure(() => {
-        resetComposer(true);
-      });
+      handleSingleMessageWithPaymentConfirmation(
+        sendMessageAndResetComposer, { messageList: currentMessageList, gif, isSilent }, true,
+      );
     }
+  });
+
+  const handleGifAddCaption = useLastCallback((gif: ApiVideo) => {
+    handleSetAttachments([buildGifAttachment(gif)]);
+    closeSymbolMenu();
   });
 
   const handleStickerSelect = useLastCallback((
@@ -1213,105 +2422,261 @@ const Composer: FC<OwnProps & StateProps> = ({
     shouldPreserveInput = false,
     canUpdateStickerSetsOrder?: boolean,
   ) => {
+    if (!validateEphemeralReply() || (isEphemeralReply && isScheduleRequested)) return;
+
     if (!currentMessageList && !storyId) {
       return;
     }
 
-    sticker = {
-      ...sticker,
-      isPreloadedGlobally: true,
-    };
+    isSilent = isSilent || isSilentPosting;
 
     if (isInScheduledList || isScheduleRequested) {
       forceShowSymbolMenu();
-      requestCalendar((scheduledAt) => {
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
         cancelForceShowSymbolMenu();
-        handleMessageSchedule({ sticker, isSilent }, scheduledAt, currentMessageList!);
+        handleActionWithPaymentConfirmation(
+          handleMessageSchedule,
+          { sticker, isSilent },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList!,
+        );
         requestMeasure(() => {
-          resetComposer(shouldPreserveInput);
+          resetComposer(shouldPreserveInput, !isInScheduledList);
         });
       });
     } else {
-      sendMessage({
-        messageList: currentMessageList,
-        sticker,
-        isSilent,
-        shouldUpdateStickerSetOrder: shouldUpdateStickerSetOrder && canUpdateStickerSetsOrder,
-      });
-      clearDraft({ chatId, threadId, isLocalOnly: true });
-
-      requestMeasure(() => {
-        resetComposer(shouldPreserveInput);
-      });
+      handleSingleMessageWithPaymentConfirmation(
+        sendMessageAndResetComposer,
+        {
+          messageList: currentMessageList,
+          sticker,
+          isSilent,
+          shouldUpdateStickerSetOrder: shouldUpdateStickerSetOrder && canUpdateStickerSetsOrder,
+        },
+        shouldPreserveInput,
+      );
     }
   });
 
   const handleInlineBotSelect = useLastCallback((
+    inlineBotId: string,
     inlineResult: ApiBotInlineResult | ApiBotInlineMediaResult, isSilent?: boolean, isScheduleRequested?: boolean,
   ) => {
+    if (!validateEphemeralReply() || isEphemeralReply) return;
+
     if (!currentMessageList && !storyId) {
       return;
     }
 
+    isSilent = isSilent || isSilentPosting;
+
     if (isInScheduledList || isScheduleRequested) {
-      requestCalendar((scheduledAt) => {
-        handleMessageSchedule({
-          id: inlineResult.id,
-          queryId: inlineResult.queryId,
-          isSilent,
-        }, scheduledAt, currentMessageList!);
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+        handleActionWithPaymentConfirmation(
+          handleMessageSchedule,
+          {
+            id: inlineResult.id,
+            queryId: inlineResult.queryId,
+            isSilent,
+          },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList!,
+        );
+      });
+      clearDraft({ chatId, threadId, isLocalOnly: true });
+      requestMeasure(() => {
+        resetComposer(false, Boolean(isScheduleRequested && !isInScheduledList));
       });
     } else {
-      sendInlineBotResult({
-        id: inlineResult.id,
-        queryId: inlineResult.queryId,
-        isSilent,
-        messageList: currentMessageList!,
-      });
+      handleSingleMessageWithPaymentConfirmation(
+        sendInlineBotResultAndResetComposer,
+        {
+          id: inlineResult.id,
+          queryId: inlineResult.queryId,
+          threadId,
+          chatId,
+          isSilent,
+        },
+      );
     }
 
     const messageInput = document.querySelector<HTMLDivElement>(editableInputCssSelector);
     if (IS_IOS && messageInput && messageInput === document.activeElement) {
       applyIosAutoCapitalizationFix(messageInput);
     }
-
-    clearDraft({ chatId, isLocalOnly: true });
-    requestMeasure(() => {
-      resetComposer();
-    });
   });
 
   const handleBotCommandSelect = useLastCallback(() => {
-    clearDraft({ chatId, isLocalOnly: true });
+    clearDraft({ chatId, threadId, isLocalOnly: true });
     requestMeasure(() => {
       resetComposer();
     });
   });
 
-  const handlePollSend = useLastCallback((poll: ApiNewPoll) => {
+  const getTooltipBoundary = useLastCallback(() => composerRef.current);
+  const getRichEditorTooltipContext = useLastCallback(() => ({
+    chatId,
+    threadId,
+    currentUserId,
+    currentUser,
+    groupChatMembers,
+    topInlineBotIds: canUseInlineBots ? topInlineBotIds : undefined,
+    topGuestBotIds,
+    recentEmojiIds: recentEmojis,
+    baseEmojiKeywords,
+    emojiKeywords,
+    inlineBots,
+    botCommands,
+    chatBotCommands,
+    quickReplies: canSendQuickReplies && isCurrentUserPremium ? quickReplies : undefined,
+    quickReplyMessages,
+    isSavedMessages: isChatWithSelf,
+    isInScheduledList,
+    isCurrentUserPremium,
+    canSendGifs,
+  }));
+  const getIsEmojiTooltipEnabled = useLastCallback(() => Boolean(
+    isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList)
+    && shouldSuggestStickers && !hasAttachments,
+  ));
+  const getIsCustomEmojiTooltipEnabled = useLastCallback(() => Boolean(
+    isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList)
+    && shouldSuggestCustomEmoji && !hasAttachments,
+  ));
+  const getIsStickerTooltipEnabled = useLastCallback(() => Boolean(
+    isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList)
+    && shouldSuggestStickers && canSendStickers && !hasAttachments,
+  ));
+  const getIsMentionTooltipEnabled = useLastCallback(() => Boolean(
+    isInMessageList && isReady && isForCurrentMessageList && !hasAttachments,
+  ));
+  const getIsInlineBotTooltipEnabled = useLastCallback(() => Boolean(
+    canUseInlineBots && isInMessageList && isReady && isForCurrentMessageList && !hasAttachments,
+  ));
+  const getIsCommandTooltipEnabled = useLastCallback(() => Boolean(
+    isInMessageList
+    && isReady
+    && isForCurrentMessageList
+    && (
+      (botCommands && botCommands.length)
+      || chatBotCommands?.length
+      || (hasQuickReplies && canSendQuickReplies && isCurrentUserPremium)
+    ),
+  ));
+  const getIsFormatterEnabled = useLastCallback(() => Boolean(
+    isReady && isOnActiveTab && (isInStoryViewer || isForCurrentMessageList) && !hasAttachments,
+  ));
+  const richEditorTooltips = useMemo<RichEditorTooltipsConfig>(() => ({
+    emoji: {
+      isEnabled: getIsEmojiTooltipEnabled,
+      addRecentEmoji,
+      addRecentCustomEmoji,
+    },
+    customEmoji: {
+      isEnabled: getIsCustomEmojiTooltipEnabled,
+      addRecentCustomEmoji,
+    },
+    sticker: {
+      isEnabled: getIsStickerTooltipEnabled,
+      onSelect: handleStickerSelect,
+    },
+    mention: isInMessageList ? { isEnabled: getIsMentionTooltipEnabled } : undefined,
+    command: isInMessageList ? {
+      isEnabled: getIsCommandTooltipEnabled,
+      onSelect: handleBotCommandSelect,
+    } : undefined,
+    inlineBot: isInMessageList ? {
+      isEnabled: getIsInlineBotTooltipEnabled,
+      onSelect: handleInlineBotSelect,
+    } : undefined,
+    formatter: {
+      isEnabled: getIsFormatterEnabled,
+      capabilities: 'full',
+    },
+    getTooltipBoundary,
+    getContext: getRichEditorTooltipContext,
+  }), [
+    addRecentCustomEmoji, addRecentEmoji, getIsCommandTooltipEnabled, getIsCustomEmojiTooltipEnabled,
+    getIsEmojiTooltipEnabled, getIsFormatterEnabled, getIsInlineBotTooltipEnabled,
+    getIsMentionTooltipEnabled, getIsStickerTooltipEnabled, getRichEditorTooltipContext,
+    getTooltipBoundary, handleBotCommandSelect, handleInlineBotSelect, handleStickerSelect,
+    isInMessageList,
+  ]);
+
+  const handleToDoListSend = useLastCallback((todo: ApiNewMediaTodo) => {
+    if (!validateEphemeralReply()) return;
+
     if (!currentMessageList) {
       return;
     }
 
+    const convertedSource = todoListModal?.initialCheckList ? { chatId, threadId } : undefined;
+
     if (isInScheduledList) {
-      requestCalendar((scheduledAt) => {
-        handleMessageSchedule({ poll }, scheduledAt, currentMessageList);
+      closeTodoListModal();
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+        handleActionWithPaymentConfirmation(
+          scheduleTodoList,
+          { todo },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList,
+          convertedSource,
+        );
       });
-      closePollModal();
     } else {
-      sendMessage({ messageList: currentMessageList, poll });
-      closePollModal();
+      handleSingleMessageWithPaymentConfirmation(
+        sendTodoList,
+        { messageList: currentMessageList, todo, isSilent: isSilentPosting },
+        convertedSource,
+      );
     }
+  });
+
+  const sendTodoList = useLastCallback((
+    params: { messageList: MessageList; todo: ApiNewMediaTodo; isSilent?: boolean },
+    convertedSource?: ConvertedCheckListSource,
+  ) => {
+    sendMessageWithPrice(params);
+    closeTodoListModal();
+    if (convertedSource) clearConvertedDraft(convertedSource);
+  });
+
+  const scheduleTodoList = useLastCallback((
+    args: ScheduledMessageArgs,
+    scheduledAt: number,
+    scheduleRepeatPeriod: number | undefined,
+    messageList: MessageList,
+    convertedSource?: ConvertedCheckListSource,
+  ) => {
+    handleMessageSchedule(args, scheduledAt, scheduleRepeatPeriod, messageList);
+    if (convertedSource) clearConvertedDraft(convertedSource);
+  });
+
+  const clearConvertedDraft = useLastCallback((source: ConvertedCheckListSource) => {
+    clearDraft({ chatId: source.chatId, threadId: source.threadId, isLocalOnly: true });
+
+    if (source.chatId !== chatId || source.threadId !== threadId) {
+      return;
+    }
+
+    requestMeasure(() => {
+      resetComposer();
+    });
   });
 
   const sendSilent = useLastCallback((additionalArgs?: ScheduledMessageArgs) => {
     if (isInScheduledList) {
-      requestCalendar((scheduledAt) => {
-        handleMessageSchedule({ ...additionalArgs, isSilent: true }, scheduledAt, currentMessageList!);
+      requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+        handleMessageSchedule(
+          { ...additionalArgs, isSilent: true },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList!,
+        );
       });
-    } else if (additionalArgs && ('sendCompressed' in additionalArgs || 'sendGrouped' in additionalArgs)) {
-      const { sendCompressed = false, sendGrouped = false, isInvertedMedia } = additionalArgs;
-      void handleSendAttachments(sendCompressed, sendGrouped, true, undefined, isInvertedMedia);
     } else {
       void handleSend(true);
     }
@@ -1335,37 +2700,62 @@ const Composer: FC<OwnProps & StateProps> = ({
     }, MOBILE_KEYBOARD_HIDE_DELAY_MS);
   });
 
+  const handleToggleBotKeyboard = useLastCallback(() => {
+    if (isBotKeyboardOpen) {
+      hideBotKeyboard();
+      return;
+    }
+
+    if (IS_TOUCH_ENV) {
+      document.querySelector<HTMLDivElement>(editableInputCssSelector)?.blur();
+    }
+    closeSymbolMenu();
+    showBotKeyboard();
+  });
+
   useEffect(() => {
     if (!isComposerBlocked) return;
 
-    setHtml('');
-  }, [isComposerBlocked, setHtml, attachments]);
+    updateRichMessage(undefined);
+  }, [attachments, isComposerBlocked, updateRichMessage]);
 
-  const insertTextAndUpdateCursorAttachmentModal = useLastCallback((text: string) => {
-    insertTextAndUpdateCursor(text, EDITABLE_INPUT_MODAL_ID);
+  const handleFormattedDateInsert = useLastCallback((text: ApiFormattedText) => {
+    insertFormattedTextAndUpdateCursor(text);
   });
 
-  const removeSymbol = useLastCallback((inInputId = editableInputId) => {
-    const selection = window.getSelection()!;
+  const removeSymbol = useLastCallback(() => {
+    if (isAiRewriteActive) return;
 
-    if (selection.rangeCount) {
-      const selectionRange = selection.getRangeAt(0);
-      if (isSelectionInsideInput(selectionRange, inInputId)) {
-        document.execCommand('delete', false);
-        return;
-      }
-    }
-
-    setHtml(deleteLastCharacterOutsideSelection(getHtml()));
-  });
-
-  const removeSymbolAttachmentModal = useLastCallback(() => {
-    removeSymbol(EDITABLE_INPUT_MODAL_ID);
+    richEditor.deleteCharacterBeforeSelection();
   });
 
   const handleAllScheduledClick = useLastCallback(() => {
     openThread({
       chatId, threadId, type: 'scheduled', noForumTopicPanel: true,
+    });
+  });
+
+  const handleGiftClick = useLastCallback(() => {
+    openGiftModal({ forUserId: chatId });
+  });
+
+  const handleAutoDeleteClick = useLastCallback(() => {
+    openAutoDeleteTimerModal({ chatId });
+  });
+  const handleSuggestPostClick = useLastCallback(() => {
+    updateDraftSuggestedPostInfo({
+      price: { currency: STARS_CURRENCY_CODE, amount: 0, nanos: 0 },
+    });
+  });
+
+  const handleToggleSilentPosting = useLastCallback(() => {
+    const newValue = !isSilentPosting;
+    updateChatSilentPosting({ chatId, isEnabled: newValue });
+
+    showNotification({
+      localId: 'silentPosting',
+      icon: newValue ? 'mute' : 'unmute',
+      message: lang(`ComposerSilentPosting${newValue ? 'Enabled' : 'Disabled'}Tootlip`),
     });
   });
 
@@ -1376,45 +2766,155 @@ const Composer: FC<OwnProps & StateProps> = ({
   }, [isRightColumnShown, closeSymbolMenu, isMobile]);
 
   useEffect(() => {
-    if (!isReady) return;
+    if (!isReady) return undefined;
 
+    let timeout: number | undefined;
     if (isSelectModeActive) {
       disableHover();
     } else {
-      setTimeout(() => {
+      timeout = window.setTimeout(() => {
         enableHover();
       }, SELECT_MODE_TRANSITION_MS);
     }
+    return () => {
+      if (timeout) {
+        clearTimeout(timeout);
+      }
+    };
   }, [isSelectModeActive, enableHover, disableHover, isReady]);
 
-  const withBotMenuButton = isChatWithBot && botMenuButton?.type === 'webApp' && !editingMessage;
-  const isBotMenuButtonOpen = useDerivedState(() => {
-    return withBotMenuButton && !getHtml() && !activeVoiceRecording;
-  }, [withBotMenuButton, getHtml, activeVoiceRecording]);
+  const [shouldShowRichInputButton, setShouldShowRichInputButton] = useState(false);
 
-  const [timedPlaceholderLangKey, timedPlaceholderDate] = useMemo(() => {
-    if (slowMode?.nextSendDate) {
-      return ['SlowModeWait', slowMode.nextSendDate];
+  const updateShouldShowRichInputButton = useLastCallback(() => {
+    if (hasAttachments) {
+      setShouldShowRichInputButton(false);
+      return;
     }
 
-    if (stealthMode?.activeUntil && isInStoryViewer) {
-      return ['StealthModeActiveHint', stealthMode.activeUntil];
-    }
+    requestMeasure(() => {
+      const input = inputRef.current;
+      if (!input || (!hasInputContent && !input.textContent)) {
+        setShouldShowRichInputButton(false);
+        return;
+      }
+      const { totalLines } = calcTextLineHeightAndCount(input, true);
+      setShouldShowRichInputButton(totalLines >= MIN_COMPOSER_LINES);
+    });
+  });
 
-    return [];
-  }, [isInStoryViewer, slowMode?.nextSendDate, stealthMode?.activeUntil]);
+  useEffect(() => {
+    updateShouldShowRichInputButton();
+  }, [hasAttachments, hasInputContent]);
+  // `inputRef` switches from the `MessageInputAsync` placeholder to the editable element before the editor is ready
+  useResizeObserver(inputRef, updateShouldShowRichInputButton, hasAttachments || !richEditor.isReady);
 
-  const isComposerHasFocus = isBotKeyboardOpen || isSymbolMenuOpen || isEmojiTooltipOpen || isSendAsMenuOpen
-    || isMentionTooltipOpen || isInlineBotTooltipOpen || isBotCommandMenuOpen || isAttachMenuOpen
-    || isStickerTooltipOpen || isChatCommandTooltipOpen || isCustomEmojiTooltipOpen || isBotMenuButtonOpen
-  || isCustomSendMenuOpen || Boolean(activeVoiceRecording) || attachments.length > 0 || isInputHasFocus;
+  const withBotMenuButton = isChatWithBot && botMenuButton?.type === 'webApp' && !editingMessage
+    && messageListType === 'thread';
+  const isBotMenuButtonOpen = withBotMenuButton && !hasInputContent && !activeRecording;
+
+  const isComposerHasFocus = isComposerActive
+    || isBotCommandMenuOpen || isBotMenuButtonOpen || isCustomSendMenuOpen;
   const isReactionSelectorOpen = isComposerHasFocus && !isReactionPickerOpen && isInStoryViewer && !isAttachMenuOpen
-    && !isSymbolMenuOpen;
-  const placeholderForForumAsMessages = chat?.isForum && chat?.isForumAsMessages && threadId === MAIN_THREAD_ID
-    ? (replyToTopic
-      ? lang('Chat.InputPlaceholderReplyInTopic', replyToTopic.title)
-      : lang('Message.Placeholder.MessageInGeneral'))
-    : undefined;
+    && !isSymbolMenuOpen && !activeRecording && !hasInputContent;
+
+  useEffect(() => {
+    if (!isRichInputExpansionActive || editingRichMediaAttachment) {
+      return undefined;
+    }
+
+    function handleDocumentMouseDown(e: MouseEvent) {
+      const target = e.target as HTMLElement | undefined;
+      if (!target) {
+        return;
+      }
+
+      if (
+        target.closest('.message-input-wrapper')
+        || target.closest('.main-button')
+        || target.closest('[data-text-formatter]')
+        || target.closest('.Menu')
+        || target.closest('.Modal')
+        || target.closest('[aria-modal="true"]')
+        || target.closest('.symbol-menu')
+        || target.closest('.composer-tooltip')
+      ) {
+        return;
+      }
+
+      collapseRichInput();
+    }
+
+    const releaseEscKeyListener = captureEscKeyListener(handleRichInputEscape);
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+
+    return () => {
+      releaseEscKeyListener();
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+    };
+  }, [editingRichMediaAttachment, handleRichInputEscape, isRichInputExpansionActive]);
+
+  const slowModePlaceholder = (() => {
+    if (!slowMode?.nextSendDate || slowMode.nextSendDate < getServerTime()) return undefined;
+
+    return lang('SlowModePlaceholder', {
+      timer: <TextTimer endsAt={slowMode.nextSendDate} onEnd={forceUpdate} />,
+    }, { withNodes: true });
+  })();
+
+  const placeholder = useMemo(() => {
+    if (activeRecording && windowWidth <= SCREEN_WIDTH_TO_HIDE_PLACEHOLDER) {
+      return '';
+    }
+
+    if (!isComposerBlocked) {
+      if (slowModePlaceholder) return slowModePlaceholder;
+      if (isBotKeyboardOpen && botKeyboardPlaceholder) return botKeyboardPlaceholder;
+      if (inputPlaceholder) return inputPlaceholder;
+      if (paidMessagesStars) {
+        return lang('ComposerPlaceholderPaidMessage', {
+          amount: formatStarsAsIcon(lang, paidMessagesStars, { asFont: true, className: 'placeholder-star-icon' }),
+        }, {
+          withNodes: true,
+        });
+      }
+
+      if (isReplying && hasSuggestedPost) {
+        return lang('ComposerPlaceholderCaption');
+      }
+
+      if (stealthMode?.activeUntil && isInStoryViewer && stealthMode.activeUntil > getServerTime()) {
+        return lang('StealthModeComposerPlaceholder', {
+          timer: <TextTimer endsAt={stealthMode.activeUntil} onEnd={forceUpdate} />,
+        }, { withNodes: true });
+      }
+
+      if (chat?.adminRights?.anonymous) {
+        return lang('ComposerPlaceholderAnonymous');
+      }
+
+      if (chat?.isBotForum && !user?.canManageBotForumTopics && threadId === MAIN_THREAD_ID) {
+        return lang('ComposerPlaceholderBotTopicGeneral');
+      }
+
+      if (chat?.isForum && !chat.isBotForum && chat.isForumAsMessages && threadId === MAIN_THREAD_ID) {
+        return replyToTopic
+          ? lang('ComposerPlaceholderTopic', { topic: replyToTopic.title })
+          : lang('ComposerPlaceholderTopicGeneral');
+      }
+      if (isChannel) {
+        return lang(isSilentPosting ? 'ComposerPlaceholderBroadcastSilent' : 'ComposerPlaceholderBroadcast');
+      }
+      return lang('ComposerPlaceholder');
+    }
+
+    if (isInStoryViewer) return lang('ComposerStoryPlaceholderLocked');
+
+    return lang('ComposerPlaceholderNoText');
+  }, [
+    activeRecording, botKeyboardPlaceholder, chat, inputPlaceholder, isBotKeyboardOpen, isChannel, isComposerBlocked,
+    isInStoryViewer, isSilentPosting, lang, replyToTopic, isReplying, threadId, windowWidth, paidMessagesStars,
+    hasSuggestedPost, slowModePlaceholder, stealthMode?.activeUntil, user?.canManageBotForumTopics,
+  ]);
 
   useEffect(() => {
     if (isComposerHasFocus) {
@@ -1428,44 +2928,78 @@ const Composer: FC<OwnProps & StateProps> = ({
     shouldRender: shouldRenderReactionSelector,
     transitionClassNames: reactionSelectorTransitonClassNames,
   } = useShowTransitionDeprecated(isReactionSelectorOpen);
-  const areVoiceMessagesNotAllowed = mainButtonState === MainButtonState.Record
-    && (!canAttachMedia || !canSendVoiceByPrivacy || !canSendVoices);
+  const shouldForceVoiceMode = IS_VOICE_RECORDING_SUPPORTED && !canSendRoundVideos && canSendVoices;
+  const shouldForceVideoMode = IS_VIDEO_RECORDING_SUPPORTED && !canSendVoices && canSendRoundVideos;
+  const isRecordingVideoMode = IS_VIDEO_RECORDING_SUPPORTED
+    && (recordMode === 'video' || !IS_VOICE_RECORDING_SUPPORTED || shouldForceVideoMode)
+    && !shouldForceVoiceMode;
+  const areRecordingsNotAllowed = mainButtonState === MainButtonState.Record
+    && (!canAttachMedia || !canSendVoiceByPrivacy
+      || (isRecordingVideoMode ? !canSendRoundVideos : !canSendVoices));
 
   const mainButtonHandler = useLastCallback(() => {
+    if (isAiRewriteActive) {
+      cancelOwnAiRewrite();
+      return;
+    }
+
     switch (mainButtonState) {
+      case MainButtonState.Stop:
+        stopTypingDraft({ chatId, threadId, randomId: stoppableTypingDraftId! });
+        break;
       case MainButtonState.Forward:
         onForward?.();
         break;
       case MainButtonState.Send:
-        void handleSend();
+        handleSendWithConfirmation();
         break;
       case MainButtonState.Record: {
-        if (areVoiceMessagesNotAllowed) {
+        if (areRecordingsNotAllowed) {
           if (!canSendVoiceByPrivacy) {
             showNotification({
-              message: lang('VoiceMessagesRestrictedByPrivacy', chat?.title),
+              message: isRecordingVideoMode
+                ? {
+                  key: 'VideoMessagesRestrictedByPrivacy',
+                  variables: { user: chat?.title ?? '' },
+                  options: { withNodes: true, withMarkdown: true },
+                }
+                : lang('NoVoiceMessagesAllowed', { user: chat?.title }),
             });
-          } else if (!canSendVoices) {
-            showAllowedMessageTypesNotification({ chatId });
+          } else if (isRecordingVideoMode ? !canSendRoundVideos : !canSendVoices) {
+            showAllowedMessageTypesNotification({ chatId, messageListType });
           }
         } else {
           setIsViewOnceEnabled(false);
-          void startRecordingVoice();
+          if (isRecordingVideoMode) {
+            void startRecordingVideo();
+          } else {
+            void startRecordingVoice();
+          }
         }
         break;
       }
       case MainButtonState.Edit:
-        handleEditComplete();
+        if (hasRichOnlyContent) {
+          handleSendWithConfirmation();
+        } else {
+          handleEditComplete();
+        }
         break;
       case MainButtonState.Schedule:
+        if (!checkCanSendRichContent()) {
+          break;
+        }
         if (activeVoiceRecording) {
           pauseRecordingVoice();
+        }
+        if (activeVideoRecording) {
+          finishRecordingVideo();
         }
         if (!currentMessageList) {
           return;
         }
-        requestCalendar((scheduledAt) => {
-          handleMessageSchedule({}, scheduledAt, currentMessageList, effect?.id);
+        requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+          handleMessageSchedule({}, scheduledAt, scheduleRepeatPeriod, currentMessageList, effect?.id);
         });
         break;
       default:
@@ -1473,35 +3007,59 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
   });
 
-  const scheduledDefaultDate = new Date();
-  scheduledDefaultDate.setSeconds(0);
-  scheduledDefaultDate.setMilliseconds(0);
+  let mainButtonContextMenuHandler: typeof handleContextMenu | undefined;
+  if (isAiRewriteActive) {
+    mainButtonContextMenuHandler = stopEvent;
+  } else if (mainButtonState === MainButtonState.Send && canShowCustomSendMenu) {
+    mainButtonContextMenuHandler = handleContextMenu;
+  } else if (mainButtonState === MainButtonState.Record) {
+    mainButtonContextMenuHandler = canSwitchRecordMode ? handleRecordModeContextMenu : stopEvent;
+  }
 
-  const scheduledMaxDate = new Date();
-  scheduledMaxDate.setFullYear(scheduledMaxDate.getFullYear() + 1);
-
-  let sendButtonAriaLabel = 'SendMessage';
+  let sendButtonAriaLabel: RegularLangKey = 'SendMessage';
   switch (mainButtonState) {
     case MainButtonState.Forward:
       sendButtonAriaLabel = 'Forward';
       break;
     case MainButtonState.Edit:
-      sendButtonAriaLabel = 'Save edited message';
+      sendButtonAriaLabel = 'EditMessageAriaLabel';
       break;
     case MainButtonState.Record:
-      sendButtonAriaLabel = !canAttachMedia
-        ? 'Conversation.DefaultRestrictedMedia'
-        : 'AccDescrVoiceMessage';
+      if (!canAttachMedia) {
+        sendButtonAriaLabel = 'ConversationDefaultRestrictedMedia';
+      } else {
+        sendButtonAriaLabel = isRecordingVideoMode ? 'AccDescrVideoMessage' : 'AccDescrVoiceMessage';
+      }
   }
+
+  const isMobileDevice = isMobile && (IS_IOS || IS_ANDROID);
+  const isSendShortcutButton = !isMobileDevice
+    && (mainButtonState === MainButtonState.Send || mainButtonState === MainButtonState.Edit);
+  const sendButtonLabel = useKeyboardShortcutHint(
+    aiStyleTitle
+      ? lang('AiAlwaysUseSendLabel', { label: lang(sendButtonAriaLabel), style: aiStyleTitle })
+      : lang(sendButtonAriaLabel),
+    isSendShortcutButton ? 'sendMessage' : undefined,
+    isRichInputExpansionActive ? 'ctrl-enter' : undefined,
+  );
+  const undoLabel = useKeyboardShortcutHint(lang('Undo'), 'undo');
+  const redoLabel = useKeyboardShortcutHint(lang('Redo'), 'redo');
+
+  const mainButtonAriaLabel = isAiRewriteActive ? lang('AiAlwaysUseStopRewriting')
+    : mainButtonState === MainButtonState.Stop ? lang('BotDraftStop') : sendButtonLabel;
 
   const fullClassName = buildClassName(
     'Composer',
+    isInMessageList && 'is-chat-composer',
+    isInStoryViewer && 'is-story-composer',
+    isInStoryViewer && isComposerEngaged && 'is-story-composer-focused',
     !isSelectModeActive && 'shown',
     isHoverDisabled && 'hover-disabled',
     isMounted && 'mounted',
+    isEmbeddedMessageOpen && 'with-embedded',
+    isAiRewriteActive && 'is-ai-rewriting',
     className,
   );
-
   const handleToggleReaction = useLastCallback((reaction: ApiReaction) => {
     let text: string | undefined;
     let entities: ApiMessageEntity[] | undefined;
@@ -1511,7 +3069,7 @@ const Composer: FC<OwnProps & StateProps> = ({
     }
 
     if (reaction.type === 'custom') {
-      const sticker = getGlobal().customEmojis.byId[reaction.documentId];
+      const sticker = selectCustomEmoji(getGlobal(), reaction.documentId);
       if (!sticker) {
         return;
       }
@@ -1520,12 +3078,16 @@ const Composer: FC<OwnProps & StateProps> = ({
         showCustomEmojiPremiumNotification();
         return;
       }
-      const customEmojiMessage = parseHtmlAsFormattedText(buildCustomEmojiHtml(sticker));
-      text = customEmojiMessage.text;
-      entities = customEmojiMessage.entities;
+      text = sticker.emoji || '';
+      entities = text ? [{
+        type: ApiMessageEntityTypes.CustomEmoji,
+        offset: 0,
+        length: text.length,
+        documentId: sticker.id,
+      }] : undefined;
     }
 
-    sendMessage({ text, entities, isReaction: true });
+    handleActionWithPaymentConfirmation(sendMessageWithPrice, { text, entities, isReaction: true });
     closeReactionPicker();
   });
 
@@ -1536,6 +3098,10 @@ const Composer: FC<OwnProps & StateProps> = ({
   });
 
   const handleReactionPickerOpen = useLastCallback((position: IAnchorPosition) => {
+    if (isMobile) {
+      document.querySelector<HTMLDivElement>(editableInputCssSelector)?.blur();
+    }
+
     openStoryReactionPicker({
       peerId: chatId,
       storyId: storyId!,
@@ -1555,62 +3121,181 @@ const Composer: FC<OwnProps & StateProps> = ({
   });
 
   const handleSendScheduled = useLastCallback(() => {
-    requestCalendar((scheduledAt) => {
-      handleMessageSchedule({}, scheduledAt, currentMessageList!);
+    if (!checkCanSendRichContent()) {
+      return;
+    }
+
+    requestMessageSchedule((scheduledAt, scheduleRepeatPeriod) => {
+      handleMessageSchedule({}, scheduledAt, scheduleRepeatPeriod, currentMessageList!, undefined);
     });
   });
 
   const handleSendSilent = useLastCallback(() => {
-    sendSilent();
+    if (!checkCanSendRichContent()) {
+      return;
+    }
+
+    handleActionWithPaymentConfirmation(sendSilent);
+  });
+
+  const handleSendAsWritten = useLastCallback(() => {
+    handleSendWithConfirmation(undefined, undefined, undefined, undefined, true);
+  });
+
+  const handleTurnOffAiStyle = useLastCallback(() => {
+    setAiChatStyle({ chatId, style: undefined });
+  });
+
+  const sendWhenOnline = useLastCallback(() => {
+    handleActionWithPaymentConfirmation(
+      handleMessageSchedule, {}, SCHEDULED_WHEN_ONLINE, undefined, currentMessageList!, effect?.id,
+    );
   });
 
   const handleSendWhenOnline = useLastCallback(() => {
-    handleMessageSchedule({}, SCHEDULED_WHEN_ONLINE, currentMessageList!, effect?.id);
+    if (!checkCanSendRichContent()) {
+      return;
+    }
+
+    sendWhenOnline();
   });
 
   const handleSendScheduledAttachments = useLastCallback(
-    (sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true) => {
-      requestCalendar((scheduledAt) => {
-        handleMessageSchedule({ sendCompressed, sendGrouped, isInvertedMedia }, scheduledAt, currentMessageList!);
-      });
+    (
+      sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true,
+      scheduledAt?: number, scheduleRepeatPeriod?: number,
+    ) => {
+      if (scheduledAt) {
+        handleActionWithPaymentConfirmation(
+          handleMessageSchedule,
+          { sendCompressed, sendGrouped, isInvertedMedia },
+          scheduledAt,
+          scheduleRepeatPeriod,
+          currentMessageList!,
+          undefined,
+        );
+      } else {
+        requestMessageSchedule((calendarScheduledAt, calendarRepeatPeriod) => {
+          handleActionWithPaymentConfirmation(
+            handleMessageSchedule,
+            { sendCompressed, sendGrouped, isInvertedMedia },
+            calendarScheduledAt,
+            calendarRepeatPeriod,
+            currentMessageList!,
+            undefined,
+          );
+        });
+      }
     },
   );
 
   const handleSendSilentAttachments = useLastCallback(
     (sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true) => {
-      sendSilent({ sendCompressed, sendGrouped, isInvertedMedia });
+      if (isInScheduledList) {
+        handleActionWithPaymentConfirmation(sendSilent, { sendCompressed, sendGrouped, isInvertedMedia });
+        return;
+      }
+
+      handleSendAttachmentsFromModal(sendCompressed, sendGrouped, isInvertedMedia, true);
     },
   );
 
-  const handleRemoveEffect = useLastCallback(() => { saveEffectInDraft({ chatId, threadId, effectId: undefined }); });
+  const handleRemoveEffect = useLastCallback(() => {
+    saveEffectInDraft({ chatId, threadId, effectId: undefined });
+  });
 
-  const handleStopEffect = useLastCallback(() => { hideEffectInComposer({ }); });
+  const handleStopEffect = useLastCallback(() => {
+    hideEffectInComposer({});
+  });
 
   const onSend = useMemo(() => {
     switch (mainButtonState) {
       case MainButtonState.Edit:
-        return handleEditComplete;
+        return hasRichOnlyContent ? handleSendWithConfirmation : handleEditComplete;
       case MainButtonState.Schedule:
         return handleSendScheduled;
       default:
-        return handleSend;
+        return handleSendWithConfirmation;
     }
-  }, [mainButtonState, handleEditComplete]);
+  }, [mainButtonState, hasRichOnlyContent, handleEditComplete, handleSendWithConfirmation]);
 
   const withBotCommands = isChatWithBot && botMenuButton?.type === 'commands' && !editingMessage
-    && botCommands !== false && !activeVoiceRecording;
+    && botCommands !== false && !activeRecording;
 
   const effectEmoji = areEffectsSupported && effect?.emoticon;
 
-  return (
-    <div className={fullClassName}>
-      {isInMessageList && canAttachMedia && isReady && (
+  const canExpandRichInput = isInMessageList && !isRichInputExpansionActive && !isEditingMedia;
+  const canOpenRichInput = shouldShowRichInputButton && isInMessageList && !hasAttachments && !isRichInputExpanded
+    && !isComposerBlocked && !isEditingMedia;
+  const canCloseRichInput = Boolean(isRichInputExpansionActive && !isComposerBlocked);
+  const canToggleRichInput = canOpenRichInput || canCloseRichInput;
+  const shouldShowAiButton = (isRichInputExpansionActive || (shouldShowRichInputButton && hasInputContent))
+    && !isInStoryViewer && !hasAttachments && !isComposerBlocked && !activeRecording && !hasRichMediaBlocking;
+  const {
+    ref: voiceRecordBarRef, shouldRender: shouldRenderVoiceRecordBar,
+  } = useShowTransition<HTMLDivElement>({
+    isOpen: Boolean(activeRecording),
+    withShouldRender: true,
+  });
+  const renderedRecording = useCurrentOrPrev(activeRecording);
+
+  const {
+    ref: roundVideoRecorderRef, shouldRender: shouldRenderRoundVideoRecorder,
+  } = useShowTransition<HTMLDivElement>({
+    isOpen: isVideoRecordingStarting || Boolean(activeVideoRecording && previewStream),
+    withShouldRender: true,
+    className: false,
+  });
+  const renderedVideoRecording = useCurrentOrPrev(activeVideoRecording);
+  const renderedPreviewStream = useCurrentOrPrev(previewStream);
+
+  const { ref: aiRewriteLightRef, shouldRender: shouldRenderAiRewriteLight } = useShowTransition({
+    isOpen: isAiRewriteActive,
+    withShouldRender: true,
+    className: 'slow',
+  });
+  const { ref: aiRewriteCometRef, shouldRender: shouldRenderAiRewriteComet } = useShowTransition({
+    isOpen: isAiRewriteActive,
+    withShouldRender: true,
+    className: 'slow',
+  });
+
+  const isPaidSend = Boolean(paidMessagesStars && mainButtonState === MainButtonState.Send);
+  const { ref: paidStarsRef, shouldRender: shouldRenderPaidStars } = useShowTransition({
+    isOpen: isPaidSend,
+    withShouldRender: true,
+    className: 'slow',
+    closeDuration: PAID_STARS_CLOSE_DURATION,
+  });
+
+  useEffect(() => {
+    const starsEl = paidStarsRef.current;
+    const buttonEl = mainButtonRef.current;
+    if (!starsEl || !buttonEl) return;
+
+    requestMeasure(() => {
+      const width = starsEl.scrollWidth + 1;
+      requestMutation(() => {
+        buttonEl.style.setProperty('--paid-stars-width', `${width}px`);
+      });
+    });
+  }, [shouldRenderPaidStars, starsForAllMessages, paidStarsRef, mainButtonRef]);
+
+  const composer = (
+    <div ref={composerRef} className={fullClassName}>
+      {shouldRenderAiRewriteLight && (
+        <div ref={aiRewriteLightRef} className="ai-rewrite-light" aria-hidden>
+          <div className="ai-rewrite-sheen" />
+          <div className="ai-rewrite-sheen" />
+        </div>
+      )}
+      {isInMessageList && canAttachMedia && !hasRichOnlyContent && isReady && !isRichInputExpansionActive && (
         <DropArea
           isOpen={dropAreaState !== DropAreaState.None}
           withQuick={dropAreaState === DropAreaState.QuickFile || prevDropAreaState === DropAreaState.QuickFile}
+          editingMessage={editingMessage}
           onHide={onDropHide!}
           onFileSelect={handleFileSelect}
-          editingMessage={editingMessage}
         />
       )}
       {shouldRenderReactionSelector && !isNeedPremium && (
@@ -1632,36 +3317,46 @@ const Composer: FC<OwnProps & StateProps> = ({
       <AttachmentModal
         chatId={chatId}
         threadId={threadId}
+        richEditor={richEditor}
         canShowCustomSendMenu={canShowCustomSendMenu}
         attachments={attachments}
-        getHtml={getHtml}
         isReady={isReady}
-        shouldSuggestCompression={shouldSuggestCompression}
         shouldForceCompression={shouldForceCompression}
         shouldForceAsFile={shouldForceAsFile}
         isForCurrentMessageList={isForCurrentMessageList}
         isForMessage={isInMessageList}
-        shouldSchedule={isInScheduledList}
+        shouldSchedule={canSchedule && isInScheduledList}
+        canSchedule={canSchedule}
+        canSendGifs={canSendGifs}
         forceDarkTheme={isInStoryViewer}
-        onCaptionUpdate={onCaptionUpdate}
         onSendSilent={handleSendSilentAttachments}
         onSend={handleSendAttachmentsFromModal}
         onSendScheduled={handleSendScheduledAttachments}
         onFileAppend={handleAppendFiles}
-        onClear={handleClearAttachments}
+        onClear={handleAttachmentModalClear}
         onAttachmentsUpdate={handleSetAttachments}
-        onCustomEmojiSelect={handleCustomEmojiSelectAttachmentModal}
-        onRemoveSymbol={removeSymbolAttachmentModal}
-        onEmojiSelect={insertTextAndUpdateCursorAttachmentModal}
         editingMessage={editingMessage}
+        onSendWhenOnline={sendWhenOnline}
+        canScheduleUntilOnline={canSchedule && canScheduleUntilOnline && !isViewOnceEnabled}
+        starsForAllMessages={starsForAllMessages}
+        shouldSendGrouped={shouldSendGrouped}
+        onSendGroupedChange={setShouldSendGrouped}
       />
-      <PollModal
-        isOpen={pollModal.isOpen}
-        isQuiz={pollModal.isQuiz}
-        shouldBeAnonymous={isChannel}
-        onClear={closePollModal}
-        onSend={handlePollSend}
+      <MediaEditor
+        isOpen={Boolean(editingRichMediaAttachment)}
+        source={richMediaEditorSource}
+        initialEditState={editingRichMediaAttachment?.editState}
+        chatId={chatId}
+        onClose={handleCloseRichMediaEditor}
+        onApply={handleApplyRichMediaEdit}
       />
+      {isForCurrentMessageList && (
+        <ToDoListModal
+          modal={todoListModal}
+          onClear={handleTodoListModalClear}
+          onSend={handleToDoListSend}
+        />
+      )}
       <SendAsMenu
         isOpen={isSendAsMenuOpen}
         onClose={closeSendAsMenu}
@@ -1670,109 +3365,66 @@ const Composer: FC<OwnProps & StateProps> = ({
         sendAsPeerIds={sendAsPeerIds}
         isCurrentUserPremium={isCurrentUserPremium}
       />
-      <MentionTooltip
-        isOpen={isMentionTooltipOpen}
-        filteredUsers={mentionFilteredUsers}
-        onInsertUserName={insertMention}
-        onClose={closeMentionTooltip}
-      />
-      <ChatCommandTooltip
-        isOpen={isChatCommandTooltipOpen}
-        chatId={chatId}
-        withUsername={Boolean(chatBotCommands)}
-        botCommands={botTooltipCommands}
-        quickReplies={quickReplyCommands}
-        getHtml={getHtml}
-        self={currentUser!}
-        quickReplyMessages={quickReplyMessages}
-        onClick={handleBotCommandSelect}
-        onClose={closeChatCommandTooltip}
-      />
-      <div className={
-        buildClassName('composer-wrapper', isInStoryViewer && 'with-story-tweaks', isNeedPremium && 'is-need-premium')
-      }
-      >
-        {!isNeedPremium && (
-          <svg className="svg-appendix" width="9" height="20">
-            <defs>
-              <filter
-                x="-50%"
-                y="-14.7%"
-                width="200%"
-                height="141.2%"
-                filterUnits="objectBoundingBox"
-                id="composerAppendix"
-              >
-                <feOffset dy="1" in="SourceAlpha" result="shadowOffsetOuter1" />
-                <feGaussianBlur stdDeviation="1" in="shadowOffsetOuter1" result="shadowBlurOuter1" />
-                <feColorMatrix
-                  values="0 0 0 0 0.0621962482 0 0 0 0 0.138574144 0 0 0 0 0.185037364 0 0 0 0.15 0"
-                  in="shadowBlurOuter1"
-                />
-              </filter>
-            </defs>
-            <g fill="none" fill-rule="evenodd">
-              <path d="M6 17H0V0c.193 2.84.876 5.767 2.05 8.782.904 2.325 2.446 4.485 4.625 6.48A1 1 0 016 17z" fill="#000" filter="url(#composerAppendix)" />
-              <path d="M6 17H0V0c.193 2.84.876 5.767 2.05 8.782.904 2.325 2.446 4.485 4.625 6.48A1 1 0 016 17z" fill="#FFF" className="corner" />
-            </g>
-          </svg>
-        )}
-        {isInMessageList && (
-          <>
-            <InlineBotTooltip
-              isOpen={isInlineBotTooltipOpen}
-              botId={inlineBotId}
-              isGallery={isInlineBotTooltipGallery}
-              inlineBotResults={inlineBotResults}
-              switchPm={inlineBotSwitchPm}
-              switchWebview={inlineBotSwitchWebview}
-              loadMore={loadMoreForInlineBot}
-              isSavedMessages={isChatWithSelf}
-              canSendGifs={canSendGifs}
-              isCurrentUserPremium={isCurrentUserPremium}
-              onSelectResult={handleInlineBotSelect}
-              onClose={closeInlineBotTooltip}
-            />
-            <ComposerEmbeddedMessage
-              onClear={handleEmbeddedClear}
-              shouldForceShowEditing={Boolean(shouldForceShowEditing && editingMessage)}
-              chatId={chatId}
-              threadId={threadId}
-              messageListType={messageListType}
-            />
+      {isInMessageList && (
+        <>
+          <ComposerEmbeddedMessage
+            onClear={handleEmbeddedClear}
+            onIsOpenChange={setIsEmbeddedMessageOpen}
+            shouldForceShowEditing={Boolean(shouldForceShowEditing && editingMessage)}
+            isHidden={isRichInputExpansionActive}
+            chatId={chatId}
+            threadId={threadId}
+            messageListType={messageListType}
+          />
+          {!isRichInputExpansionActive && (
             <WebPagePreview
               chatId={chatId}
               threadId={threadId}
-              getHtml={getHtml}
-              isDisabled={!canAttachEmbedLinks || hasAttachments}
+              isDisabled={!canAttachEmbedLinks || hasAttachments || hasRichOnlyContent || !hasInputContent}
               isEditing={Boolean(editingMessage)}
             />
-          </>
+          )}
+        </>
+      )}
+      <div
+        className={buildClassName(
+          'composer-wrapper',
+          isRichInputExpansionActive && 'rich-input-expanded',
         )}
-        <div className={buildClassName('message-input-wrapper', getPeerColorClass(currentUser))}>
-          {isInMessageList && (
+      >
+        <div
+          className={buildClassName(
+            'message-input-wrapper',
+            peerColorClass,
+            activeRecording && 'is-voice-recording',
+          )}
+          style={peerColorStyle}
+        >
+          {isInMessageList && !isRichInputExpansionActive && (
             <>
               {withBotMenuButton && (
                 <BotMenuButton
                   isOpen={isBotMenuButtonOpen}
                   text={botMenuButton.text}
-                  isDisabled={Boolean(activeVoiceRecording)}
+                  isDisabled={Boolean(activeRecording)}
                   onClick={handleClickBotMenu}
                 />
               )}
               {withBotCommands && (
                 <ResponsiveHoverButton
-                  className={buildClassName('bot-commands', isBotCommandMenuOpen && 'activated')}
+                  className={buildClassName(
+                    'bot-commands', 'composer-action-button', isBotCommandMenuOpen && 'activated',
+                  )}
                   round
                   disabled={botCommands === undefined}
                   color="translucent"
                   onActivate={handleActivateBotCommandMenu}
-                  ariaLabel="Open bot command keyboard"
+                  ariaLabel={lang('AriaOpenBotMenu')}
                 >
-                  <i className="icon icon-bot-commands-filled" />
+                  <Icon name="hamburger" />
                 </ResponsiveHoverButton>
               )}
-              {canShowSendAs && (sendAsUser || sendAsChat) && (
+              {canShowSendAs && sendAsPeer && (
                 <Button
                   round
                   color="translucent"
@@ -1780,18 +3432,257 @@ const Composer: FC<OwnProps & StateProps> = ({
                   ariaLabel={lang('SendMessageAsTitle')}
                   className={buildClassName(
                     'send-as-button',
+                    'composer-action-button',
                     shouldAnimateSendAsButtonRef.current && 'appear-animation',
                   )}
                 >
                   <Avatar
-                    peer={sendAsUser || sendAsChat}
+                    peer={sendAsPeer}
                     size="tiny"
                   />
                 </Button>
               )}
             </>
           )}
-          {((!isComposerBlocked || canSendGifs || canSendStickers) && !isNeedPremium) && (
+          {!isNeedPremium && (
+            <AttachMenu
+              chatId={chatId}
+              threadId={threadId}
+              editingMessage={editingMessage}
+              canEditMedia={canMediaBeReplaced}
+              isRichInputExpanded={isRichInputExpansionActive}
+              isButtonVisible={!activeRecording}
+              canAttachMedia={canAttachMedia}
+              canAttachFiles={isRichInputExpansionActive || !hasRichOnlyContent}
+              canAttachPolls={canAttachPolls}
+              canAttachToDoLists={canAttachToDoLists}
+              canSendPhotos={canSendPhotos}
+              canSendVideos={canSendVideos}
+              canSendDocuments={canSendDocuments}
+              canSendAudios={canSendAudios}
+              canInsertDate={!isComposerBlocked}
+              onFileSelect={isRichInputExpansionActive ? handleRichMediaSelect : handleFileSelect}
+              onDateInsert={handleFormattedDateInsert}
+              onTodoListCreate={handleTodoListCreate}
+              isScheduled={isInScheduledList}
+              attachBots={isInMessageList ? attachBots : undefined}
+              canSendMoney={isInMessageList ? canSendMoney : undefined}
+              peerType={attachMenuPeerType}
+              shouldCollectDebugLogs={shouldCollectDebugLogs}
+              theme={theme}
+              onMenuOpen={onAttachMenuOpen}
+              onMenuClose={onAttachMenuClose}
+              messageListType={messageListType}
+              paidMessagesStars={paidMessagesStars}
+              canExpandRichInput={canExpandRichInput}
+              menuPositionX={isInMessageList ? 'left' : 'right'}
+              onRichInputExpand={handleOpenRichInput}
+            />
+          )}
+          <div
+            className={buildClassName(
+              'rich-editor-history',
+              isRichInputExpansionActive && 'rich-editor-history-open',
+            )}
+            aria-hidden={!isRichInputExpansionActive}
+            inert={!isRichInputExpansionActive}
+          >
+            <Button
+              round
+              faded
+              size="smaller"
+              color="translucent"
+              ariaLabel={undoLabel}
+              iconName="undo"
+              disabled={!canUndo}
+              onClick={richEditor.undo}
+            />
+            <Button
+              round
+              faded
+              size="smaller"
+              color="translucent"
+              ariaLabel={redoLabel}
+              iconName="redo"
+              disabled={!canRedo}
+              onClick={richEditor.redo}
+            />
+          </div>
+          <Button
+            round
+            faded
+            size="smaller"
+            className={buildClassName(
+              'rich-editor-button',
+              !canToggleRichInput && 'rich-editor-button-hidden',
+            )}
+            color="translucent"
+            ariaLabel={lang(isRichInputExpansionActive ? 'AriaComposerCloseRichInput' : 'AriaComposerOpenRichInput')}
+            iconName={isRichInputExpansionActive ? 'collapse' : 'expand'}
+            tabIndex={canToggleRichInput ? 0 : -1}
+            disabled={isRichInputExpansionActive && hasRichMediaBlocking}
+            onClick={isRichInputExpansionActive ? collapseRichInput : handleOpenRichInput}
+          />
+          <Button
+            round
+            faded
+            size="smaller"
+            className={buildClassName(
+              'ai-composer-button',
+              (!shouldShowAiButton || isRichInputExpansionActive) && 'ai-composer-button-hidden',
+            )}
+            color="translucent"
+            ariaLabel={lang('AiMessageEditor')}
+            iconName="ai"
+            tabIndex={shouldShowAiButton && !isRichInputExpansionActive ? 0 : -1}
+            onClick={handleOpenAiEditor}
+          />
+          <MessageInput
+            ref={inputRef}
+            id={inputId}
+            editableInputId={editableInputId}
+            richEditor={richEditor}
+            tooltips={richEditorTooltips}
+            isStoryInput={isInStoryViewer}
+            chatId={chatId}
+            canSendPlainText={!isComposerBlocked}
+            isRichInputExpanded={isRichInputExpansionActive}
+            threadId={threadId}
+            isActive={!hasAttachments}
+            placeholder={placeholder}
+            canAutoFocus={isReady && isForCurrentMessageList && !hasAttachments && isInMessageList}
+            noFocusInterception={hasAttachments}
+            shouldSuppressFocus={isMobile && isSymbolMenuOpen}
+            onRichInputCollapse={collapseRichInput}
+            onRichInputExpand={handleOpenRichInput}
+            onOpenAiEditor={shouldShowAiButton ? handleOpenAiEditor : undefined}
+            onSend={onSend}
+            onSuppressedFocus={closeSymbolMenu}
+            onMediaEdit={handleRichMediaEdit}
+            onMediaFiles={handleRichMediaFiles}
+            onFocus={markInputHasFocus}
+            onBlur={unmarkInputHasFocus}
+            isNeedPremium={isNeedPremium}
+            messageListType={messageListType}
+            isRichOnlyContent={hasRichOnlyContent}
+            isReadOnly={isAiRewriteActive}
+            maxLength={isCurrentUserPremium || hasRichOnlyContent ? richMessageLengthLimit : maxMessageLength}
+          />
+          {isInMessageList && !isRichInputExpansionActive && (
+            <>
+              {isInlineBotLoading && (
+                <Spinner color="gray" />
+              )}
+              <Transition
+                className="composer-action-buttons-container"
+                slideClassName="composer-action-buttons"
+                activeKey={Number(hasInputContent)}
+                direction="inverse"
+                name="slideFadeAndroid"
+              >
+                {!hasInputContent && (
+                  <>
+                    {isChannel && (
+                      <Transition
+                        className="composer-action-button"
+                        name="reveal"
+                        activeKey={Number(isSilentPosting)}
+                      >
+                        <Button
+                          round
+                          className="composer-action-button"
+                          color="translucent"
+                          onClick={handleToggleSilentPosting}
+                          ariaLabel={lang(
+                            isSilentPosting ? 'AriaComposerSilentPostingDisable' : 'AriaComposerSilentPostingEnable',
+                          )}
+                          iconName={isSilentPosting ? 'mute' : 'unmute'}
+                        />
+                      </Transition>
+                    )}
+                    {withScheduledButton && (
+                      <Button
+                        round
+                        className="composer-action-button scheduled-button"
+                        color="translucent"
+                        onClick={handleAllScheduledClick}
+                        ariaLabel={lang('AriaComposerOpenScheduled')}
+                        iconName="schedule"
+                      />
+                    )}
+                    {Boolean(autoDeletePeriod) && (
+                      <Button
+                        round
+                        className="composer-action-button"
+                        color="translucent"
+                        onClick={handleAutoDeleteClick}
+                        ariaLabel={lang('AutoDeleteSetInfo', { time: formatCountdown(lang, autoDeletePeriod) })}
+                      >
+                        <AutoDeleteOutlinedIcon period={autoDeletePeriod} />
+                      </Button>
+                    )}
+                    {shouldShowGiftButton && (
+                      <Button
+                        round
+                        className="composer-action-button"
+                        color="translucent"
+                        onClick={handleGiftClick}
+                        iconName="gift"
+                      />
+                    )}
+                    {shouldShowSuggestedPostButton && (
+                      <Button
+                        round
+                        className="composer-action-button"
+                        color="translucent"
+                        onClick={handleSuggestPostClick}
+                        iconName="cash-circle"
+                      />
+                    )}
+                    {canShowBotKeyboard && (
+                      <Button
+                        className={buildClassName('composer-action-button', isBotKeyboardOpen && 'activated')}
+                        round
+                        color="translucent"
+                        noFastClick
+                        onClick={handleToggleBotKeyboard}
+                        ariaLabel={lang(isBotKeyboardOpen ? 'AriaComposerHideBotKeyboard' : 'AriaComposerBotKeyboard')}
+                      >
+                        <Icon name="bot-keyboard" />
+                      </Button>
+                    )}
+                  </>
+                )}
+              </Transition>
+            </>
+          )}
+          {shouldRenderVoiceRecordBar && renderedRecording && (
+            <VoiceRecordBar
+              ref={voiceRecordBarRef}
+              recording={renderedRecording}
+              isVideo={Boolean(activeVideoRecording)}
+              isPaused={activeVideoRecording ? (isVideoRecordingPaused || isRecordingFinished) : isRecordingPaused}
+              canSendOneTimeMedia={canSendOneTimeMedia}
+              isViewOnceEnabled={isViewOnceEnabled}
+              onPause={activeVideoRecording ? pauseRecordingVideo : pauseRecordingVoice}
+              onResume={activeVideoRecording ? resumeRecordingVideo : resumeRecordingVoice}
+              onCancel={activeVideoRecording ? discardRecordingVideo : cancelRecordingVoice}
+              onToggleViewOnce={toggleViewOnceEnabled}
+              subscribeToPeaks={activeVideoRecording ? subscribeToVideoRecordingPeaks : subscribeToRecordingPeaks}
+            />
+          )}
+          {shouldRenderRoundVideoRecorder && (
+            <RoundVideoRecorder
+              ref={roundVideoRecorderRef}
+              previewStream={renderedPreviewStream}
+              isReady={isVideoRecordingReady}
+              isPaused={isVideoRecordingPaused}
+              isFrozen={isRecordingFinished}
+              getProgress={getProgress}
+              getPlaybackEl={renderedVideoRecording?.getPlaybackEl}
+            />
+          )}
+          {canShowSymbolMenu && (
             <SymbolMenuButton
               chatId={chatId}
               threadId={threadId}
@@ -1804,232 +3695,104 @@ const Composer: FC<OwnProps & StateProps> = ({
               canSendGifs={canSendGifs}
               isMessageComposer={isInMessageList}
               onGifSelect={handleGifSelect}
+              onGifAddCaption={hasRichOnlyContent ? undefined : handleGifAddCaption}
               onStickerSelect={handleStickerSelect}
               onCustomEmojiSelect={handleCustomEmojiSelect}
               onRemoveSymbol={removeSymbol}
               onEmojiSelect={insertTextAndUpdateCursor}
               closeBotCommandMenu={closeBotCommandMenu}
               closeSendAsMenu={closeSendAsMenu}
+              onLoad={markSymbolMenuLoaded}
               isSymbolMenuForced={isSymbolMenuForced}
+              keyboardSlotElement={isSymbolMenuInKeyboardSlot ? symbolMenuSlotRef.current : undefined}
               canSendPlainText={!isComposerBlocked}
               inputCssSelector={editableInputCssSelector}
               idPrefix={type}
               forceDarkTheme={isInStoryViewer}
             />
           )}
-          <MessageInput
-            ref={inputRef}
-            id={inputId}
-            editableInputId={editableInputId}
-            customEmojiPrefix={type}
-            isStoryInput={isInStoryViewer}
-            chatId={chatId}
-            canSendPlainText={!isComposerBlocked}
-            threadId={threadId}
-            isReady={isReady}
-            isActive={!hasAttachments}
-            getHtml={getHtml}
-            placeholder={
-              activeVoiceRecording && windowWidth <= SCREEN_WIDTH_TO_HIDE_PLACEHOLDER
-                ? ''
-                : (!isComposerBlocked
-                  ? (botKeyboardPlaceholder || inputPlaceholder || lang(placeholderForForumAsMessages || 'Message'))
-                  : isInStoryViewer ? lang('StoryRepliesLocked') : lang('Chat.PlaceholderTextNotAllowed'))
-            }
-            timedPlaceholderDate={timedPlaceholderDate}
-            timedPlaceholderLangKey={timedPlaceholderLangKey}
-            forcedPlaceholder={inlineBotHelp}
-            canAutoFocus={isReady && isForCurrentMessageList && !hasAttachments && isInMessageList}
-            noFocusInterception={hasAttachments}
-            shouldSuppressFocus={isMobile && isSymbolMenuOpen}
-            shouldSuppressTextFormatter={isEmojiTooltipOpen || isMentionTooltipOpen || isInlineBotTooltipOpen}
-            onUpdate={setHtml}
-            onSend={onSend}
-            onSuppressedFocus={closeSymbolMenu}
-            onFocus={markInputHasFocus}
-            onBlur={unmarkInputHasFocus}
-            isNeedPremium={isNeedPremium}
-          />
-          {isInMessageList && (
-            <>
-              {isInlineBotLoading && Boolean(inlineBotId) && (
-                <Spinner color="gray" />
+          {isInStoryViewer && !activeRecording && (
+            <Button
+              round
+              className="composer-action-button story-reaction-button"
+              color="translucent"
+              onClick={handleLikeStory}
+              onContextMenu={handleStoryPickerContextMenu}
+              onMouseDown={handleBeforeStoryPickerContextMenu}
+              ariaLabel={lang('AccDescrLike')}
+              ref={storyReactionRef}
+            >
+              {sentStoryReaction && (
+                <ReactionAnimatedEmoji
+                  key={getReactionKey(sentStoryReaction)}
+                  containerId={getStoryKey(chatId, storyId!)}
+                  reaction={sentStoryReaction}
+                  withEffectOnly={isSentStoryReactionHeart}
+                />
               )}
-              {withScheduledButton && (
-                <Button
-                  round
-                  faded
-                  className="scheduled-button"
-                  color="translucent"
-                  onClick={handleAllScheduledClick}
-                  ariaLabel="Open scheduled messages"
-                >
-                  <i className="icon icon-schedule" />
-                </Button>
+              {(!sentStoryReaction || isSentStoryReactionHeart) && (
+                <Icon
+                  name={isSentStoryReactionHeart ? 'heart' : 'heart-outline'}
+                  className={buildClassName(isSentStoryReactionHeart && 'story-reaction-heart')}
+                />
               )}
-              {Boolean(botKeyboardMessageId) && !activeVoiceRecording && !editingMessage && (
-                <ResponsiveHoverButton
-                  className={isBotKeyboardOpen ? 'activated' : ''}
-                  round
-                  color="translucent"
-                  onActivate={openBotKeyboard}
-                  ariaLabel="Open bot command keyboard"
-                >
-                  <i className="icon icon-bot-command" />
-                </ResponsiveHoverButton>
-              )}
-            </>
-          )}
-          {activeVoiceRecording && Boolean(currentRecordTime) && (
-            <span className="recording-state">
-              {formatVoiceRecordDuration(currentRecordTime - startRecordTimeRef.current!)}
-            </span>
-          )}
-          {!isNeedPremium && (
-            <AttachMenu
-              chatId={chatId}
-              threadId={threadId}
-              editingMessage={editingMessage}
-              hasReplaceableMedia={canMediaBeReplaced}
-              isButtonVisible={!activeVoiceRecording}
-              canAttachMedia={canAttachMedia}
-              canAttachPolls={canAttachPolls}
-              canSendPhotos={canSendPhotos}
-              canSendVideos={canSendVideos}
-              canSendDocuments={canSendDocuments}
-              canSendAudios={canSendAudios}
-              onFileSelect={handleFileSelect}
-              onPollCreate={openPollModal}
-              isScheduled={isInScheduledList}
-              attachBots={isInMessageList ? attachBots : undefined}
-              peerType={attachMenuPeerType}
-              shouldCollectDebugLogs={shouldCollectDebugLogs}
-              theme={theme}
-              onMenuOpen={onAttachMenuOpen}
-              onMenuClose={onAttachMenuClose}
-            />
-          )}
-          {isInMessageList && Boolean(botKeyboardMessageId) && (
-            <BotKeyboardMenu
-              messageId={botKeyboardMessageId}
-              isOpen={isBotKeyboardOpen}
-              onClose={closeBotKeyboard}
-            />
+            </Button>
           )}
           {isInMessageList && botCommands && (
             <BotCommandMenu
               isOpen={isBotCommandMenuOpen}
+              chatId={chatId}
+              threadId={threadId}
               botCommands={botCommands}
               onClose={closeBotCommandMenu}
             />
           )}
-          <CustomEmojiTooltip
-            key={`custom-emoji-tooltip-${editableInputId}`}
-            chatId={chatId}
-            isOpen={isCustomEmojiTooltipOpen}
-            onCustomEmojiSelect={insertCustomEmoji}
-            addRecentCustomEmoji={addRecentCustomEmoji}
-            onClose={closeCustomEmojiTooltip}
-          />
-          <StickerTooltip
-            key={`sticker-tooltip-${editableInputId}`}
-            chatId={chatId}
-            threadId={threadId}
-            isOpen={isStickerTooltipOpen}
-            onStickerSelect={handleStickerSelect}
-            onClose={closeStickerTooltip}
-          />
-          <EmojiTooltip
-            key={`emoji-tooltip-${editableInputId}`}
-            isOpen={isEmojiTooltipOpen}
-            emojis={filteredEmojis}
-            customEmojis={filteredCustomEmojis}
-            addRecentEmoji={addRecentEmoji}
-            addRecentCustomEmoji={addRecentCustomEmoji}
-            onEmojiSelect={insertEmoji}
-            onCustomEmojiSelect={insertEmoji}
-            onClose={closeEmojiTooltip}
-          />
         </div>
       </div>
-      {canSendOneTimeMedia && activeVoiceRecording && (
-        <Button
-          className={buildClassName('view-once', isViewOnceEnabled && 'active')}
-          round
-          color="secondary"
-          ariaLabel={lang('Chat.PlayOnceVoiceMessageTooltip')}
-          onClick={toogleViewOnceEnabled}
-        >
-          <Icon name="view-once" />
-          <Icon name="one-filled" />
-        </Button>
-      )}
-      {activeVoiceRecording && (
-        <Button
-          round
-          color="danger"
-          className="cancel"
-          onClick={stopRecordingVoice}
-          ariaLabel="Cancel voice recording"
-        >
-          <i className="icon icon-delete" />
-        </Button>
-      )}
-      {isInStoryViewer && !activeVoiceRecording && (
-        <Button
-          round
-          className="story-reaction-button"
-          color="secondary"
-          onClick={handleLikeStory}
-          onContextMenu={handleStoryPickerContextMenu}
-          onMouseDown={handleBeforeStoryPickerContextMenu}
-          ariaLabel={lang('AccDescrLike')}
-          ref={storyReactionRef}
-        >
-          {sentStoryReaction && (
-            <ReactionAnimatedEmoji
-              key={getReactionKey(sentStoryReaction)}
-              containerId={getStoryKey(chatId, storyId!)}
-              reaction={sentStoryReaction}
-              withEffectOnly={isSentStoryReactionHeart}
-            />
-          )}
-          {(!sentStoryReaction || isSentStoryReactionHeart) && (
-            <i
-              className={buildClassName(
-                'icon',
-                'icon-heart',
-                isSentStoryReactionHeart && 'story-reaction-heart',
-              )}
-              aria-hidden
-            />
-          )}
-        </Button>
-      )}
       <Button
         ref={mainButtonRef}
+        testId="composer-main-button"
         round
-        color="secondary"
+        color={isInStoryViewer ? 'translucent' : 'secondary'}
         className={buildClassName(
           mainButtonState,
           'main-button',
           !isReady && 'not-ready',
-          activeVoiceRecording && 'recording',
+          activeRecording && 'recording',
+          isRecordingVideoMode && 'record-video',
+          Boolean(paidMessagesStars) && 'has-paid-stars',
+          isPaidSend && 'paid',
         )}
-        disabled={areVoiceMessagesNotAllowed}
+        disabled={areRecordingsNotAllowed || hasRichMediaBlocking}
         allowDisabledClick
         noFastClick
-        ariaLabel={lang(sendButtonAriaLabel)}
+        withSparkleEffect={willRewriteOnSend
+          && (mainButtonState === MainButtonState.Send || mainButtonState === MainButtonState.Schedule)}
+        isSparkleEffectHidden={isAiRewriteActive}
+        ariaLabel={mainButtonAriaLabel}
         onClick={mainButtonHandler}
-        onContextMenu={
-          mainButtonState === MainButtonState.Send && canShowCustomSendMenu ? handleContextMenu : undefined
-        }
+        onContextMenu={mainButtonContextMenuHandler}
       >
-        <i className="icon icon-send" />
-        <i className="icon icon-microphone-alt" />
-        {onForward && <i className="icon icon-forward" />}
-        {isInMessageList && <i className="icon icon-schedule" />}
-        {isInMessageList && <i className="icon icon-check" />}
+        <Icon name="new-send" className="main-button-state-icon" />
+        {shouldRenderAiRewriteComet && <div ref={aiRewriteCometRef} className="ai-rewrite-comet" />}
+        {isInMessageList && <Icon name="stop-square" className="main-button-state-icon" />}
+        <Icon
+          name={isInStoryViewer ? 'microphone-outline' : 'microphone'}
+          className="main-button-state-icon main-button-microphone"
+        />
+        <Icon name="round-video" className="main-button-state-icon" />
+        {onForward && <Icon name="forward" className="main-button-state-icon" />}
+        {isInMessageList && <Icon name="schedule" className="main-button-state-icon" />}
+        {isInMessageList && <Icon name="check" className="main-button-state-icon" />}
+        {shouldRenderPaidStars && (
+          <div ref={paidStarsRef} className="paidStars">
+            <Icon name="star" />
+            <AnimatedCounter
+              ref={counterRef}
+              text={lang.number(starsForAllMessages)}
+            />
+          </div>
+        )}
       </Button>
       {effectEmoji && (
         <span className="effect-icon" onClick={handleRemoveEffect}>
@@ -2046,12 +3809,15 @@ const Composer: FC<OwnProps & StateProps> = ({
       {canShowCustomSendMenu && (
         <CustomSendMenu
           isOpen={isCustomSendMenuOpen}
-          canSchedule={isInMessageList && !isViewOnceEnabled}
-          canScheduleUntilOnline={canScheduleUntilOnline && !isViewOnceEnabled}
+          canSchedule={canSchedule && isInMessageList && !isViewOnceEnabled}
+          canScheduleUntilOnline={canSchedule && canScheduleUntilOnline && !isViewOnceEnabled}
           onSendSilent={!isChatWithSelf ? handleSendSilent : undefined}
           onSendSchedule={!isInScheduledList ? handleSendScheduled : undefined}
           onSendWhenOnline={handleSendWhenOnline}
           onRemoveEffect={handleRemoveEffect}
+          onSendAsWritten={willRewriteOnSend ? handleSendAsWritten : undefined}
+          onTurnOffAiStyle={willRewriteOnSend ? handleTurnOffAiStyle : undefined}
+          aiStyleTitle={aiStyleTitle}
           onClose={handleContextMenuClose}
           onCloseAnimationEnd={handleContextMenuHide}
           isSavedMessages={isChatWithSelf}
@@ -2067,55 +3833,126 @@ const Composer: FC<OwnProps & StateProps> = ({
           canPlayAnimatedEmojis={canPlayAnimatedEmojis}
         />
       )}
+      {canSwitchRecordMode && (
+        <RecordModeMenu
+          isOpen={isRecordModeMenuOpen}
+          onSelectMode={handleSelectRecordMode}
+          onClose={handleRecordModeMenuClose}
+          onCloseAnimationEnd={handleRecordModeMenuHide}
+        />
+      )}
       {calendar}
+      <PaymentMessageConfirmDialog
+        isOpen={paymentMessageConfirmDialogKey === paymentDialogKey && Boolean(paidMessagesStars)}
+        onClose={closeConfirmModalPayForMessage}
+        userName={chat ? getPeerTitle(lang, chat) : undefined}
+        messagePriceInStars={paidMessagesStars || 0}
+        messagesCount={messagesCount}
+        shouldAutoApprove={shouldPaidMessageAutoApprove}
+        setAutoApprove={setShouldPaidMessageAutoApprove}
+        confirmHandler={paymentMessageConfirmDialogHandler}
+      />
+      <PaymentMessageConfirmDialog
+        isOpen={paymentMessageConfirmDialogKey === singleMessagePaymentDialogKey && Boolean(paidMessagesStars)}
+        onClose={closeSingleMessagePaymentDialog}
+        userName={chat ? getPeerTitle(lang, chat) : undefined}
+        messagePriceInStars={paidMessagesStars || 0}
+        messagesCount={1}
+        shouldAutoApprove={shouldSingleMessageAutoApprove}
+        setAutoApprove={setShouldSingleMessageAutoApprove}
+        confirmHandler={singleMessagePaymentDialogHandler}
+      />
+      <ConfirmDialog
+        isOpen={isRemoveUnsupportedDialogOpen}
+        title={lang('RemoveUnsupportedBlocksTitle')}
+        text={lang('RemoveUnsupportedBlocksText')}
+        confirmLabel={lang('RemoveUnsupportedBlocks')}
+        confirmIsDestructive
+        confirmHandler={handleRemoveUnsupported}
+        onClose={closeRemoveUnsupportedDialog}
+      />
+      {isInMessageList && (
+        <RemoveFormattingModal
+          isOpen={isRemoveFormattingModalOpen}
+          onClose={handleCloseRemoveFormattingModal}
+          onCloseAnimationEnd={handleRemoveFormattingModalCloseAnimationEnd}
+          onRemoveFormatting={handleRemoveFormatting}
+          onSubscribeToPremium={handleSubscribeToPremium}
+        />
+      )}
     </div>
+  );
+
+  if (!isInMessageList) return composer;
+
+  return (
+    <>
+      {composer}
+      <div
+        ref={symbolMenuSlotRef}
+        className={buildClassName('symbol-menu-slot', isBotKeyboardOpen && 'keyboard-open')}
+        inert={isBotKeyboardOpen}
+      />
+      <BotKeyboard
+        key={`${chatId}_${threadId}`}
+        chatId={chatId}
+        threadId={threadId}
+        messageId={botKeyboardMessageId}
+        isOpen={isBotKeyboardOpen}
+        isSymbolMenuOpen={isSymbolMenuInKeyboardSlot && isSymbolMenuShown}
+        onClose={hideBotKeyboard}
+      />
+    </>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
   (global, {
     chatId, threadId, storyId, messageListType, isMobile, type,
-  }): StateProps => {
+  }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const chatBot = !isSystemBot(chatId) ? selectBot(global, chatId) : undefined;
     const isChatWithBot = Boolean(chatBot);
     const isChatWithSelf = selectIsChatWithSelf(global, chatId);
     const isChatWithUser = isUserId(chatId);
-    const chatBotFullInfo = isChatWithBot ? selectUserFullInfo(global, chatBot.id) : undefined;
+    const userFullInfo = isChatWithUser ? selectUserFullInfo(global, chatId) : undefined;
+    const paidMessagesStars = selectPeerPaidMessagesStars(global, chatId);
+
     const chatFullInfo = !isChatWithUser ? selectChatFullInfo(global, chatId) : undefined;
     const messageWithActualBotKeyboard = (isChatWithBot || !isChatWithUser)
       && selectNewestMessageWithBotKeyboardButtons(global, chatId, threadId);
-    const scheduledIds = selectScheduledIds(global, chatId, threadId);
     const {
-      language, shouldSuggestStickers, shouldSuggestCustomEmoji, shouldUpdateStickerSetOrder,
+      shouldSuggestStickers, shouldSuggestCustomEmoji, shouldUpdateStickerSetOrder, shouldPaidMessageAutoApprove,
+      lastRecordMessageMode,
     } = global.settings.byKey;
+    const { shouldCollectDebugLogs } = selectSharedSettings(global);
+    const language = selectLanguageCode(global);
+    const {
+      forwardMessages: { messageIds: forwardMessageIds },
+      messageMediaEditorRequest,
+    } = selectTabState(global);
+    const mediaEditorMessage = messageMediaEditorRequest && messageMediaEditorRequest.chatId === chatId
+      ? selectChatMessage(global, chatId, messageMediaEditorRequest.messageId)
+      : undefined;
     const baseEmojiKeywords = global.emojiKeywords[BASE_EMOJI_KEYWORD_LANG];
     const emojiKeywords = language !== BASE_EMOJI_KEYWORD_LANG ? global.emojiKeywords[language] : undefined;
     const botKeyboardMessageId = messageWithActualBotKeyboard ? messageWithActualBotKeyboard.id : undefined;
-    const keyboardMessage = botKeyboardMessageId ? selectChatMessage(global, chatId, botKeyboardMessageId) : undefined;
+    const keyboardMessage = botKeyboardMessageId
+      ? selectChatMessageOrEphemeral(global, chatId, botKeyboardMessageId)
+      : undefined;
     const { currentUserId } = global;
     const currentUser = selectUser(global, currentUserId!)!;
     const defaultSendAsId = chatFullInfo ? chatFullInfo?.sendAsId || currentUserId : undefined;
-    const sendAsId = chat?.sendAsPeerIds && defaultSendAsId && (
-      chat.sendAsPeerIds.some((peer) => peer.id === defaultSendAsId)
-        ? defaultSendAsId
-        : (chat?.adminRights?.anonymous ? chat?.id : undefined)
-    );
-    const sendAsUser = sendAsId ? selectUser(global, sendAsId) : undefined;
-    const sendAsChat = !sendAsUser && sendAsId ? selectChat(global, sendAsId) : undefined;
+    const sendAsId = defaultSendAsId;
+    const sendAsPeer = sendAsId ? selectPeer(global, sendAsId) : undefined;
     const requestedDraft = selectRequestedDraft(global, chatId);
     const requestedDraftFiles = selectRequestedDraftFiles(global, chatId);
 
     const tabState = selectTabState(global);
-    const isStoryViewerOpen = Boolean(tabState.storyViewer.storyId);
-
     const currentMessageList = selectCurrentMessageList(global);
-    const isForCurrentMessageList = chatId === currentMessageList?.chatId
-      && threadId === currentMessageList?.threadId
-      && messageListType === currentMessageList?.type
-      && !isStoryViewerOpen;
+    const isForCurrentMessageList = selectIsForCurrentMessageList(global, chatId, threadId, messageListType);
     const user = selectUser(global, chatId);
-    const canSendVoiceByPrivacy = (user && !selectUserFullInfo(global, user.id)?.noVoiceMessages) ?? true;
+    const canSendVoiceByPrivacy = (user && !userFullInfo?.noVoiceMessages) ?? true;
     const slowMode = chatFullInfo?.slowMode;
     const isCurrentUserPremium = selectIsCurrentUserPremium(global);
 
@@ -2137,25 +3974,48 @@ export default memo(withGlobal<OwnProps>(
     const canSendQuickReplies = isChatWithUser && !isChatWithBot && !isInScheduledList && !isChatWithSelf;
 
     const noWebPage = selectNoWebPage(global, chatId, threadId);
+    const isSilentPosting = chat && getChatNotifySettings(
+      chat,
+      selectNotifyDefaults(global),
+      selectNotifyException(global, chatId),
+    )?.isSilentPosting;
 
-    const isContactRequirePremium = selectUserFullInfo(global, chatId)?.isContactRequirePremium;
     const areEffectsSupported = isChatWithUser && !isChatWithBot
-    && !isInScheduledList && !isChatWithSelf && type !== 'story' && chatId !== SERVICE_NOTIFICATIONS_USER_ID;
+      && !isInScheduledList && !isChatWithSelf && type !== 'story' && chatId !== SERVICE_NOTIFICATIONS_USER_ID;
     const canPlayEffect = selectPerformanceSettingsValue(global, 'stickerEffects');
     const shouldPlayEffect = tabState.shouldPlayEffectInComposer;
     const effectId = areEffectsSupported && draft?.effectId;
     const effect = effectId ? global.availableEffectById[effectId] : undefined;
     const effectReactions = global.reactions.effectReactions;
 
+    const maxMessageLength = selectCurrentLimit(global, 'messageLength');
+    const isForwarding = type !== 'story' && chatId === tabState.forwardMessages.toChatId;
+    const isReplying = Boolean(draft?.replyInfo);
+    const hasSuggestedPost = Boolean(draft?.suggestedPostInfo);
+    const starsBalance = global.stars?.balance.amount || 0;
+    const isStarsBalanceModalOpen = Boolean(tabState.starsBalanceModal);
+    const isAccountFrozen = selectIsCurrentUserFrozen(global);
+    const isAppConfigLoaded = global.isAppConfigLoaded;
+    const insertingPeerIdMention = tabState.insertingPeerIdMention;
+
+    const webPagePreview = selectWebPagePreview(global, chatId, threadId);
+
+    const canManageAutoDelete = type === 'messageList' && messageListType === 'thread' && threadId === MAIN_THREAD_ID
+      && selectCanManageAutoDelete(global, chatId);
+    const autoDeletePeriod = canManageAutoDelete ? selectChatHistoryTtl(global, chatId) : undefined;
+
     return {
       availableReactions: global.reactions.availableReactions,
       topReactions: type === 'story' ? global.reactions.topReactions : undefined,
       isOnActiveTab: !tabState.isBlurred,
+      recordMode: lastRecordMessageMode ?? 'voice',
       editingMessage: selectEditingMessage(global, chatId, threadId, messageListType),
       draft,
       chat,
+      user,
       isChatWithBot,
       isChatWithSelf,
+      canSendMoney: selectCanSendMoneyToUser(global, chatId),
       isForCurrentMessageList,
       canScheduleUntilOnline: selectCanScheduleUntilOnline(global, chatId),
       isChannel: chat ? isChatChannel(chat) : undefined,
@@ -2163,17 +4023,26 @@ export default memo(withGlobal<OwnProps>(
       isSelectModeActive: selectIsInSelectMode(global),
       withScheduledButton: (
         messageListType === 'thread'
-        && Boolean(scheduledIds?.length)
+        && (userFullInfo || chatFullInfo)?.hasScheduledMessages
       ),
+      autoDeletePeriod: autoDeletePeriod || undefined,
       isInScheduledList,
       botKeyboardMessageId,
       botKeyboardPlaceholder: keyboardMessage?.keyboardPlaceholder,
-      isForwarding: chatId === tabState.forwardMessages.toChatId,
-      pollModal: tabState.pollModal,
-      stickersForEmoji: global.stickers.forEmoji.stickers,
-      customEmojiForEmoji: global.customEmojis.forEmoji.stickers,
+      hiddenBotKeyboardId: selectTabThreadParam(global, chatId, threadId, 'hiddenBotKeyboardId'),
+      hasActiveMiddleSearch: Boolean(selectCurrentMiddleSearch(global)),
+      isForwarding,
+      isReplying,
+      hasSuggestedPost,
+      forwardedMessagesCount: isForwarding ? forwardMessageIds!.length : undefined,
+      todoListModal: tabState.todoListModal,
+      aiMessageEditorPendingResult: tabState.aiMessageEditorPendingResult,
+      aiRewriteOnSend: tabState.aiRewriteOnSend,
+      aiChatStyle: selectAiChatStyle(global, chatId),
+      aiTones: global.aiComposeTones?.tones,
       chatFullInfo,
-      topInlineBotIds: global.topInlineBots?.userIds,
+      topInlineBotIds: global.topPeerCategories.botsInline?.peerIds,
+      topGuestBotIds: global.topPeerCategories.botsGuestChat?.peerIds,
       currentUserId,
       currentUser,
       contentToBeScheduled: tabState.contentToBeScheduled,
@@ -2185,14 +4054,14 @@ export default memo(withGlobal<OwnProps>(
       emojiKeywords: emojiKeywords?.keywords,
       inlineBots: tabState.inlineBots.byUsername,
       isInlineBotLoading: tabState.inlineBots.isLoading,
-      botCommands: chatBotFullInfo ? (chatBotFullInfo.botInfo?.commands || false) : undefined,
-      botMenuButton: chatBotFullInfo?.botInfo?.menuButton,
-      sendAsUser,
-      sendAsChat,
+      botCommands: userFullInfo ? (userFullInfo.botInfo?.commands || false) : undefined,
+      botMenuButton: userFullInfo?.botInfo?.menuButton,
+      sendAsPeer,
       sendAsId,
       editingDraft,
       requestedDraft,
       requestedDraftFiles,
+      requestedRichInputMedia: type === 'messageList' ? tabState.requestedRichInputMedia : undefined,
       attachBots: global.attachMenu.bots,
       attachMenuPeerType: selectChatType(global, chatId),
       theme: selectTheme(global),
@@ -2207,7 +4076,7 @@ export default memo(withGlobal<OwnProps>(
       canBuyPremium: !isCurrentUserPremium && !selectIsPremiumPurchaseBlocked(global),
       canPlayAnimatedEmojis: selectCanPlayAnimatedEmojis(global),
       canSendOneTimeMedia: !isChatWithSelf && isChatWithUser && !isChatWithBot && !isInScheduledList,
-      shouldCollectDebugLogs: global.settings.byKey.shouldCollectDebugLogs,
+      shouldCollectDebugLogs,
       sentStoryReaction,
       stealthMode: global.stories.stealthMode,
       replyToTopic,
@@ -2215,13 +4084,34 @@ export default memo(withGlobal<OwnProps>(
       quickReplies: global.quickReplies.byId,
       canSendQuickReplies,
       noWebPage,
-      webPagePreview: selectTabState(global).webPagePreview,
-      isContactRequirePremium,
+      webPagePreview,
+      isContactRequirePremium: userFullInfo?.isContactRequirePremium,
       effect,
       effectReactions,
       areEffectsSupported,
       canPlayEffect,
       shouldPlayEffect,
+      maxMessageLength,
+      richMessageLengthLimit: global.appConfig.richMessageLengthLimit,
+      richMessageMaxBlocks: global.appConfig.richMessageMaxBlocks,
+      richMessageMaxDepth: global.appConfig.richMessageMaxDepth,
+      richMessageMaxMedia: global.appConfig.richMessageMaxMedia,
+      richMessageMaxTableColumns: global.appConfig.richMessageMaxTableColumns,
+      paidMessagesStars,
+      isPaidMessagesStarsUnknown: selectIsPeerPaidMessagesStarsUnknown(global, chatId),
+      shouldPaidMessageAutoApprove,
+      isSilentPosting,
+      paymentMessageConfirmDialogKey: tabState.paymentMessageConfirmDialogKey,
+      starsBalance,
+      isStarsBalanceModalOpen,
+      shouldDisplayGiftsButton: userFullInfo?.shouldDisplayGiftsButton,
+      disallowedGifts: userFullInfo?.disallowedGifts,
+      isAccountFrozen,
+      isAppConfigLoaded,
+      insertingPeerIdMention,
+      isRichInputExpanded: tabState.isRichInputExpanded,
+      stoppableTypingDraftId: selectStoppableTypingDraftId(global, chatId, threadId),
+      mediaEditorMessage,
     };
   },
 )(Composer));

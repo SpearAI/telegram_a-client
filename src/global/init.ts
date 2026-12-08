@@ -1,7 +1,6 @@
-import './intervals';
-
 import type { ActionReturnType, GlobalState } from './types';
 
+import { IS_MULTIACCOUNT_SUPPORTED } from '../util/browser/globalEnvironment';
 import { isCacheApiSupported } from '../util/cacheApi';
 import { getCurrentTabId, reestablishMasterToSelf } from '../util/establishMultitabRole';
 import { initGlobal } from '../util/init';
@@ -10,16 +9,18 @@ import { isLocalMessageId } from '../util/keys/messageKey';
 import { Bundles, loadBundle } from '../util/moduleLoader';
 import { parseLocationHash } from '../util/routing';
 import { updatePeerColors } from '../util/theme';
-import { IS_MULTITAB_SUPPORTED } from '../util/windowEnvironment';
+import { batchMessageStoreUpdates, updateMessageStore } from './reducers/messages';
 import { initializeChatMediaSearchResults } from './reducers/middleSearch';
 import { updateTabState } from './reducers/tabs';
+import { replaceTabThreadParam, replaceThreadLocalStateParam } from './reducers/threads';
+import { selectThreadLocalStateParam } from './selectors/threads';
+import { initSharedState } from './shared/sharedStateConnector';
 import { initCache } from './cache';
 import {
   addActionHandler, getGlobal, setGlobal,
 } from './index';
 import { INITIAL_TAB_STATE } from './initialState';
-import { replaceTabThreadParam, replaceThreadParam } from './reducers';
-import { selectTabState, selectThreadParam } from './selectors';
+import { selectTabState } from './selectors';
 
 initCache();
 
@@ -33,10 +34,14 @@ addActionHandler('init', (global, actions, payload): ActionReturnType => {
 
   const initialTabState = cloneDeep(INITIAL_TAB_STATE);
   initialTabState.id = tabId;
-  initialTabState.isChatInfoShown = Boolean(global.lastIsChatInfoShown);
   initialTabState.audioPlayer.playbackRate = global.audioPlayer.lastPlaybackRate;
   initialTabState.audioPlayer.isPlaybackRateActive = global.audioPlayer.isLastPlaybackRateActive;
   initialTabState.mediaViewer.playbackRate = global.mediaViewer.lastPlaybackRate;
+  if (global.lastIsChatInfoShown) {
+    initialTabState.chatInfo = {
+      isOpen: true,
+    };
+  }
 
   global = {
     ...global,
@@ -46,73 +51,77 @@ addActionHandler('init', (global, actions, payload): ActionReturnType => {
     },
   };
 
-  if (isMasterTab || !IS_MULTITAB_SUPPORTED) {
+  if (isMasterTab) {
     initialTabState.isMasterTab = true;
   }
 
-  Object.keys(global.messages.byChatId).forEach((chatId) => {
-    const threadsById = global.messages.byChatId[chatId].threadsById;
-    Object.keys(threadsById).forEach((thread) => {
-      const threadId = Number(thread);
-      const lastViewportIds = selectThreadParam(global, chatId, threadId, 'lastViewportIds');
-      // Check if migration from previous version is faulty
-      if (!lastViewportIds?.every((id) => isLocalMessageId(id) || global.messages.byChatId[chatId]?.byId[id])) {
-        global = replaceThreadParam(global, chatId, threadId, 'lastViewportIds', undefined);
-        return;
-      }
-      global = initializeChatMediaSearchResults(global, chatId, threadId, tabId);
-      global = replaceTabThreadParam(
-        global,
-        chatId,
-        threadId,
-        'viewportIds',
-        lastViewportIds,
-        tabId,
-      );
+  if (IS_MULTIACCOUNT_SUPPORTED && initialTabState.isMasterTab) {
+    initSharedState(global.sharedState);
+  }
+
+  global = batchMessageStoreUpdates(global, (threadsGlobal) => {
+    Object.keys(threadsGlobal.messages.byChatId).forEach((chatId) => {
+      const threadsById = threadsGlobal.messages.byChatId[chatId].threadsById;
+      Object.keys(threadsById).forEach((thread) => {
+        const threadId = Number(thread);
+        const lastViewportIds = selectThreadLocalStateParam(threadsGlobal, chatId, threadId, 'lastViewportIds');
+        if (!lastViewportIds) return;
+
+        // Check if migration from previous version is faulty
+        if (!lastViewportIds.every((id) => (
+          isLocalMessageId(id) || threadsGlobal.messages.byChatId[chatId]?.byId[id]
+        ))) {
+          threadsGlobal = replaceThreadLocalStateParam(threadsGlobal, chatId, threadId, 'lastViewportIds', undefined);
+          return;
+        }
+        threadsGlobal = initializeChatMediaSearchResults(threadsGlobal, chatId, threadId, 'media', tabId);
+        threadsGlobal = replaceTabThreadParam(
+          threadsGlobal,
+          chatId,
+          threadId,
+          'viewportIds',
+          lastViewportIds,
+          tabId,
+        );
+      });
     });
-  });
 
-  // Temporary state fix
-  Object.keys(global.messages.byChatId).forEach((chatId) => {
-    const threadsById = global.messages.byChatId[chatId].threadsById;
-    const fixedThreadsById = Object.keys(threadsById).reduce((acc, key) => {
-      const t = threadsById[Number(key)];
-      acc[Number(key)] = {
-        ...t,
-        listedIds: t.lastViewportIds,
-      };
-      return acc;
-    }, {} as GlobalState['messages']['byChatId'][string]['threadsById']);
+    // Temporary state fix
+    Object.keys(threadsGlobal.messages.byChatId).forEach((chatId) => {
+      const threadsById = threadsGlobal.messages.byChatId[chatId].threadsById;
+      const fixedThreadsById = Object.keys(threadsById).reduce((acc, key) => {
+        const t = threadsById[key];
+        if (!t.localState?.lastViewportIds) {
+          acc[key] = t;
+          return acc;
+        }
 
-    global = {
-      ...global,
-      messages: {
-        ...global.messages,
-        byChatId: {
-          ...global.messages.byChatId,
-          [chatId]: {
-            ...global.messages.byChatId[chatId],
-            threadsById: fixedThreadsById,
+        acc[key] = {
+          ...t,
+          localState: {
+            ...t.localState,
+            listedIds: t.localState.lastViewportIds,
           },
-        },
-      },
-    };
+        };
+        return acc;
+      }, {} as GlobalState['messages']['byChatId'][string]['threadsById']);
+
+      threadsGlobal = updateMessageStore(threadsGlobal, chatId, { threadsById: fixedThreadsById });
+    });
+
+    return threadsGlobal;
   });
 
   const parsedMessageList = parseLocationHash(global.currentUserId);
 
-  if (global.authState !== 'authorizationStateReady'
+  if (global.auth.state !== 'authorizationStateReady'
     && !global.passcode.hasPasscode && !global.passcode.isScreenLocked) {
     Object.values(global.byTabId).forEach(({ id: otherTabId }) => {
       if (otherTabId === tabId) return;
       global = updateTabState(global, {
-        isInactive: true,
+        inactiveReason: 'auth',
       }, otherTabId);
     });
-  }
-
-  if (!IS_MULTITAB_SUPPORTED) {
-    actions.initApi();
   }
 
   isCacheApiSupported().then((isSupported) => {

@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useState,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
@@ -10,15 +9,14 @@ import type {
 } from '../../../api/types';
 import type { IAnchorPosition } from '../../../types';
 
+import { IS_TOUCH_ENV } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { IS_TOUCH_ENV } from '../../../util/windowEnvironment';
 
 import useEffectWithPrevDeps from '../../../hooks/useEffectWithPrevDeps';
 import useFlag from '../../../hooks/useFlag';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useMouseInside from '../../../hooks/useMouseInside';
-import useOldLang from '../../../hooks/useOldLang';
 
 import Menu from '../../ui/Menu';
 import MenuItem from '../../ui/MenuItem';
@@ -36,6 +34,9 @@ export type OwnProps = {
   onSendSchedule?: NoneToVoidFunction;
   onSendWhenOnline?: NoneToVoidFunction;
   onRemoveEffect?: NoneToVoidFunction;
+  onSendAsWritten?: NoneToVoidFunction;
+  onTurnOffAiStyle?: NoneToVoidFunction;
+  aiStyleTitle?: string;
   onClose: NoneToVoidFunction;
   onCloseAnimationEnd?: NoneToVoidFunction;
   chatId?: string;
@@ -53,7 +54,7 @@ export type OwnProps = {
 
 const ANIMATION_DURATION = 200;
 
-const CustomSendMenu: FC<OwnProps> = ({
+const CustomSendMenu = ({
   isOpen,
   isOpenToBottom = false,
   isSavedMessages,
@@ -63,6 +64,9 @@ const CustomSendMenu: FC<OwnProps> = ({
   onSendSchedule,
   onSendWhenOnline,
   onRemoveEffect,
+  onSendAsWritten,
+  onTurnOffAiStyle,
+  aiStyleTitle,
   onClose,
   onCloseAnimationEnd,
   chatId,
@@ -76,7 +80,7 @@ const CustomSendMenu: FC<OwnProps> = ({
   isInSavedMessages,
   isInStoryViewer,
   canPlayAnimatedEmojis,
-}) => {
+}: OwnProps) => {
   const {
     openEffectPicker,
   } = getActions();
@@ -84,7 +88,6 @@ const CustomSendMenu: FC<OwnProps> = ({
   const [handleMouseEnter, handleMouseLeave] = useMouseInside(isOpen, onClose);
   const [displayScheduleUntilOnline, setDisplayScheduleUntilOnline] = useState(false);
 
-  const oldLang = useOldLang();
   const lang = useLang();
   const [areItemsHidden, hideItems, showItems] = useFlag();
 
@@ -109,9 +112,13 @@ const CustomSendMenu: FC<OwnProps> = ({
       return;
     }
 
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
       markIsReady();
     }, ANIMATION_DURATION);
+
+    return () => {
+      clearTimeout(timeout);
+    };
   }, [isOpen, markIsReady, unmarkIsReady]);
 
   return (
@@ -154,22 +161,32 @@ const CustomSendMenu: FC<OwnProps> = ({
           'CustomSendMenu_items',
           areItemsHidden && 'CustomSendMenu_items-hidden',
         )}
-        dir={oldLang.isRtl ? 'rtl' : undefined}
+        dir={lang.isRtl ? 'rtl' : undefined}
       >
-        {onSendSilent && <MenuItem icon="mute" onClick={onSendSilent}>{oldLang('SendWithoutSound')}</MenuItem>}
+        {onSendSilent && <MenuItem icon="mute" onClick={onSendSilent}>{lang('SendWithoutSound')}</MenuItem>}
         {canSchedule && onSendSchedule && (
           <MenuItem icon="schedule" onClick={onSendSchedule}>
-            {oldLang(isSavedMessages ? 'SetReminder' : 'ScheduleMessage')}
+            {lang(isSavedMessages ? 'SetReminder' : 'ScheduleMessage')}
           </MenuItem>
         )}
         {canSchedule && onSendSchedule && displayScheduleUntilOnline && (
           <MenuItem icon="user-online" onClick={onSendWhenOnline}>
-            {oldLang('SendWhenOnline')}
+            {lang('ScheduleSendWhenOnline')}
           </MenuItem>
         )}
         {withEffects && hasCurrentEffect && (
           <MenuItem icon="delete" onClick={onRemoveEffect}>
             {lang('RemoveEffect')}
+          </MenuItem>
+        )}
+        {onSendAsWritten && (
+          <MenuItem icon="send-outline" onClick={onSendAsWritten}>
+            {lang('AiAlwaysUseSendAsWritten')}
+          </MenuItem>
+        )}
+        {onTurnOffAiStyle && aiStyleTitle && (
+          <MenuItem icon="ai-edit-crossed" onClick={onTurnOffAiStyle}>
+            {lang('AiAlwaysUseTurnOff', { style: aiStyleTitle })}
           </MenuItem>
         )}
       </div>

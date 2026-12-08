@@ -1,12 +1,14 @@
 import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ApiAvailableReaction } from '../../../api/types';
+import type { ApiAvailableReaction, ApiReaction } from '../../../api/types';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
 
 import ReactionStaticEmoji from '../../common/reactions/ReactionStaticEmoji';
+import Island from '../../gili/layout/Island';
+import Surface from '../../gili/layout/Surface';
 import RadioGroup from '../../ui/RadioGroup';
 
 type OwnProps = {
@@ -16,7 +18,7 @@ type OwnProps = {
 
 type StateProps = {
   availableReactions?: ApiAvailableReaction[];
-  selectedReaction?: string;
+  selectedReaction?: ApiReaction;
 };
 
 const SettingsQuickReaction: FC<OwnProps & StateProps> = ({
@@ -52,20 +54,22 @@ const SettingsQuickReaction: FC<OwnProps & StateProps> = ({
   }, [setDefaultReaction]);
 
   return (
-    <div className="settings-content settings-item custom-scroll settings-quick-reaction">
-      <RadioGroup
-        name="quick-reaction-settings"
-        options={options}
-        selected={selectedReaction}
-        onChange={handleChange}
-        withIcon
-      />
-    </div>
+    <Surface scrollable className="settings-content settings-quick-reaction">
+      <Island>
+        <RadioGroup
+          name="quick-reaction-settings"
+          options={options}
+          selected={selectedReaction?.type === 'emoji' ? selectedReaction.emoticon : undefined}
+          onChange={handleChange}
+          withIcon
+        />
+      </Island>
+    </Surface>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global) => {
+  (global): Complete<StateProps> => {
     const { config, reactions } = global;
 
     return {

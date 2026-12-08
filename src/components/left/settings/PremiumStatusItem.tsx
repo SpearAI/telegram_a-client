@@ -1,13 +1,14 @@
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
-import type { ApiPremiumSection } from '../../../global/types';
+import type { ApiPremiumSection } from '../../../api/types';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import StarIcon from '../../common/icons/StarIcon';
-import ListItem from '../../ui/ListItem';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 
 type OwnProps = {
   premiumSection?: ApiPremiumSection;
@@ -15,24 +16,23 @@ type OwnProps = {
 
 function PremiumStatusItem({ premiumSection }: OwnProps) {
   const { openPremiumModal } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
   const handleOpenPremiumModal = useLastCallback(() => openPremiumModal({ initialSection: premiumSection }));
 
   return (
-    <div className="settings-item">
-      <ListItem
-        leftElement={<StarIcon className="icon ListItem-main-icon" type="premium" size="big" />}
-        onClick={handleOpenPremiumModal}
-      >
-        {lang('PrivacyLastSeenPremium')}
-      </ListItem>
-      <p
-        className="settings-item-description-larger premium-info"
-        dir={lang.isRtl ? 'rtl' : undefined}
-      >
-        {lang('lng_messages_privacy_premium_about')}
-      </p>
-    </div>
+    <>
+      <Island>
+        <Row
+          before={<RowIcon><StarIcon className="icon" type="premium" size="big" /></RowIcon>}
+          title={lang('PrivacyLastSeenPremium')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={handleOpenPremiumModal}
+        />
+      </Island>
+      <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('MessagesPrivacyPremiumAbout')}
+      </IslandDescription>
+    </>
   );
 }
 

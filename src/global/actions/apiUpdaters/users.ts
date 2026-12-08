@@ -1,18 +1,23 @@
 import { throttleWithFullyIdle } from '../../../lib/teact/heavyAnimation';
 
 import type { ApiUserStatus } from '../../../api/types';
-import type { ActionReturnType, RequiredGlobalState } from '../../types';
+import type { ActionReturnType } from '../../types';
 
+import { isUserId } from '../../../util/entities/ids';
 import { addActionHandler, getGlobal, setGlobal } from '../../index';
 import {
   deleteContact,
   replaceUserStatuses,
+  updateChat,
+  updateChatFullInfo,
+  updatePeerFullInfo,
   updatePeerStoriesHidden,
   updateUser,
   updateUserFullInfo,
 } from '../../reducers';
 import {
-  selectIsChatWithSelf, selectIsCurrentUserPremium, selectUser, selectUserFullInfo,
+  selectChatFullInfo, selectIsChatWithSelf, selectIsCurrentUserPremium, selectPeerFullInfo,
+  selectUser, selectUserFullInfo,
 } from '../../selectors';
 
 const updateStatusesOnFullyIdle = throttleWithFullyIdle(flushStatusUpdates);
@@ -20,8 +25,7 @@ const updateStatusesOnFullyIdle = throttleWithFullyIdle(flushStatusUpdates);
 let pendingStatusUpdates: Record<string, ApiUserStatus> = {};
 
 function flushStatusUpdates() {
-  // eslint-disable-next-line eslint-multitab-tt/no-immediate-global
-  let global = getGlobal() as RequiredGlobalState;
+  let global = getGlobal();
 
   global = replaceUserStatuses(global, {
     ...global.users.statusesById,
@@ -75,7 +79,9 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
     }
 
     case 'updateUserEmojiStatus': {
-      return updateUser(global, update.userId, { emojiStatus: update.emojiStatus });
+      global = updateUser(global, update.userId, { emojiStatus: update.emojiStatus });
+      global = updateChat(global, update.userId, { emojiStatus: update.emojiStatus });
+      return global;
     }
 
     case 'updateUserStatus': {
@@ -106,6 +112,80 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
         },
       });
     }
+
+    case 'updateBotCommands': {
+      const { peerId, botId, commands } = update;
+
+      if (!isUserId(peerId)) {
+        const targetChatFullInfo = selectChatFullInfo(global, peerId);
+        if (!targetChatFullInfo?.botCommands) {
+          actions.loadFullChat({ chatId: peerId, force: true });
+          return undefined;
+        }
+
+        const botCommands = targetChatFullInfo.botCommands.filter((command) => command.botId !== botId);
+        if (commands) {
+          botCommands.push(...commands);
+        }
+
+        return updateChatFullInfo(global, peerId, { botCommands });
+      }
+
+      if (peerId !== botId) {
+        return undefined;
+      }
+
+      const targetUserFullInfo = selectUserFullInfo(global, botId);
+      if (!targetUserFullInfo?.botInfo) {
+        return undefined;
+      }
+
+      return updateUserFullInfo(global, botId, {
+        botInfo: {
+          ...targetUserFullInfo.botInfo,
+          commands,
+        },
+      });
+    }
+
+    case 'updatePeerSettings': {
+      const { id, settings } = update;
+
+      const targetUserFullInfo = selectUserFullInfo(global, id);
+      if (!targetUserFullInfo?.botInfo) {
+        actions.loadFullUser({ userId: id });
+        return undefined;
+      }
+
+      global = updateUserFullInfo(global, id, {
+        settings,
+      });
+      return global;
+    }
+
+    case 'updatePeerHistoryTtl': {
+      const { id, ttlPeriod } = update;
+
+      global = updateChat(global, id, { ttlPeriod });
+
+      const fullInfo = selectPeerFullInfo(global, id);
+      if (!fullInfo) return global;
+
+      return updatePeerFullInfo(global, id, { ttlPeriod });
+    }
+
+    case 'updatePeerTheme':
+      if (update.shouldReload) {
+        if (isUserId(update.id)) actions.loadFullUser({ userId: update.id });
+        else actions.loadFullChat({ chatId: update.id, force: true });
+        return undefined;
+      }
+      if (!selectPeerFullInfo(global, update.id)) return undefined;
+      return updatePeerFullInfo(global, update.id, { peerTheme: update.peerTheme });
+
+    case 'updatePeerWallpaper':
+      if (!selectPeerFullInfo(global, update.id)) return undefined;
+      return updatePeerFullInfo(global, update.id, { wallpaper: update.wallpaper });
   }
 
   return undefined;

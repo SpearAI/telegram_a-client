@@ -1,17 +1,18 @@
-import React, {
+import {
   memo, useEffect, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal } from '../../../global';
 
 import {
-  filterChatsByName, isChatChannel, isChatPublic, isChatSuperGroup,
+  isChatChannel, isChatPublic, isChatSuperGroup,
 } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { unique } from '../../../util/iteratees';
 import sortChatIds from '../../common/helpers/sortChatIds';
 
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import PeerPicker from '../../common/pickers/PeerPicker';
 import PickerModal from '../../common/pickers/PickerModal';
@@ -35,7 +36,7 @@ const GiveawayChannelPickerModal = ({
   onClose,
 }: OwnProps) => {
   const { showNotification } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [pendingChannelId, setPendingChannelId] = useState<string | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -61,13 +62,12 @@ const GiveawayChannelPickerModal = ({
   }, [giveawayChatId]);
 
   const displayedChannelIds = useMemo(() => {
-    const chatsById = getGlobal().chats.byId;
-    const foundChannelIds = channelIds ? filterChatsByName(lang, channelIds, chatsById, searchQuery) : [];
+    const foundChannelIds = channelIds ? filterPeersByQuery({ ids: channelIds, query: searchQuery, type: 'chat' }) : [];
 
     return sortChatIds(foundChannelIds,
       false,
       selectedIds);
-  }, [channelIds, lang, searchQuery, selectedIds]);
+  }, [channelIds, searchQuery, selectedIds]);
 
   const handleSelectedChannelIdsChange = useLastCallback((newSelectedIds: string[]) => {
     const chatsById = getGlobal().chats.byId;
@@ -79,7 +79,16 @@ const GiveawayChannelPickerModal = ({
 
     if (selectedIds?.length >= selectionLimit) {
       showNotification({
-        message: lang('BoostingSelectUpToWarningChannelsPlural', selectionLimit),
+        message: {
+          key: 'BoostingSelectUpToWarningChannelsPlural',
+          variables: { count: selectionLimit },
+          options: {
+            pluralValue: selectionLimit,
+            withNodes: true,
+            withMarkdown: true,
+            renderTextFilters: ['br', 'links'],
+          },
+        },
       });
       return;
     }
@@ -108,15 +117,15 @@ const GiveawayChannelPickerModal = ({
     <PickerModal
       isOpen={isOpen}
       onClose={onClose}
-      title={lang('RequestPeer.ChooseChannelTitle')}
+      title={lang('RequestPeerChooseChannelTitle')}
       hasCloseButton
-      shouldAdaptToSearch
       withFixedHeight
       confirmButtonText={lang('Save')}
       onConfirm={handleModalConfirm}
       onEnter={handleModalConfirm}
     >
       <PeerPicker
+        withIslands
         itemIds={displayedChannelIds}
         selectedIds={selectedIds}
         filterValue={searchQuery}

@@ -1,36 +1,45 @@
 import { Api as GramJs } from '../../../lib/gramjs';
+import { RPCError } from '../../../lib/gramjs/errors';
 
 import type {
-  ApiChat, ApiError, ApiUser, ApiUsername,
+  ApiChat, ApiPeer, ApiUser, ApiUsername,
 } from '../../types';
 
 import { ACCEPTABLE_USERNAME_ERRORS } from '../../../config';
 import { buildApiExportedInvite, buildChatInviteImporter } from '../apiBuilders/chats';
-import { buildInputEntity, buildInputPeer } from '../gramjsBuilders';
+import { buildInputChannel, buildInputPeer, buildInputUser } from '../gramjsBuilders';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
-import { invokeRequest } from './client';
+import { dispatchErrorUpdate, invokeRequest } from './client';
 
-export async function checkChatUsername({ username }: { username: string }) {
+const PUBLIC_LINKS_LIMIT_ERROR = 'CHANNELS_ADMIN_PUBLIC_TOO_MUCH';
+
+export async function checkChatUsername({ chat, username }: { chat: ApiChat; username: string }) {
+  const request = new GramJs.channels.CheckUsername({
+    // Basic groups are migrated to supergroups only when the username is saved
+    channel: chat.type === 'chatTypeBasicGroup'
+      ? new GramJs.InputChannelEmpty()
+      : buildInputChannel(chat.id, chat.accessHash),
+    username,
+  });
+
   try {
-    const result = await invokeRequest(new GramJs.channels.CheckUsername({
-      channel: new GramJs.InputChannelEmpty(),
-      username,
-    }), {
-      shouldThrow: true,
-    });
+    const result = await invokeRequest(request, { shouldThrow: true });
 
     return { result, error: undefined };
-  } catch (error) {
-    const errorMessage = (error as ApiError).message;
+  } catch (err: unknown) {
+    if (err instanceof RPCError) {
+      // An `undefined` result means that the public links limit is reached
+      if (err.errorMessage === PUBLIC_LINKS_LIMIT_ERROR) {
+        return { result: undefined, error: undefined };
+      }
 
-    if (ACCEPTABLE_USERNAME_ERRORS.has(errorMessage)) {
-      return {
-        result: false,
-        error: errorMessage,
-      };
+      if (ACCEPTABLE_USERNAME_ERRORS.has(err.errorMessage)) {
+        return { result: false, error: err.errorMessage };
+      }
     }
 
-    throw error;
+    dispatchErrorUpdate(err as Error, request);
+    return undefined;
   }
 }
 
@@ -38,7 +47,7 @@ export async function setChatUsername(
   { chat, username }: { chat: ApiChat; username: string },
 ) {
   const result = await invokeRequest(new GramJs.channels.UpdateUsername({
-    channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+    channel: buildInputChannel(chat.id, chat.accessHash),
     username,
   }));
 
@@ -61,7 +70,7 @@ export async function setChatUsername(
 
 export async function deactivateAllUsernames({ chat }: { chat: ApiChat }) {
   const result = await invokeRequest(new GramJs.channels.DeactivateAllUsernames({
-    channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+    channel: buildInputChannel(chat.id, chat.accessHash),
   }));
 
   if (result) {
@@ -111,7 +120,7 @@ export async function fetchExportedChatInvites({
 }: { peer: ApiChat; admin: ApiUser; limit?: number; isRevoked?: boolean }) {
   const exportedInvites = await invokeRequest(new GramJs.messages.GetExportedChatInvites({
     peer: buildInputPeer(peer.id, peer.accessHash),
-    adminId: buildInputEntity(admin.id, admin.accessHash) as GramJs.InputUser,
+    adminId: buildInputUser(admin.id, admin.accessHash),
     limit,
     revoked: isRevoked || undefined,
   }), {
@@ -214,7 +223,7 @@ export async function deleteRevokedExportedChatInvites({
 }) {
   const result = await invokeRequest(new GramJs.messages.DeleteRevokedExportedChatInvites({
     peer: buildInputPeer(peer.id, peer.accessHash),
-    adminId: buildInputEntity(admin.id, admin.accessHash) as GramJs.InputUser,
+    adminId: buildInputUser(admin.id, admin.accessHash),
   }));
 
   return result;
@@ -229,8 +238,7 @@ export async function fetchChatInviteImporters({
     peer: buildInputPeer(peer.id, peer.accessHash),
     link,
     offsetDate,
-    offsetUser: offsetUser
-      ? buildInputEntity(offsetUser.id, offsetUser.accessHash) as GramJs.InputUser : new GramJs.InputUserEmpty(),
+    offsetUser: offsetUser ? buildInputUser(offsetUser.id, offsetUser.accessHash) : new GramJs.InputUserEmpty(),
     limit,
     requested: isRequested || undefined,
   }), {
@@ -255,7 +263,7 @@ export function hideChatJoinRequest({
 }) {
   return invokeRequest(new GramJs.messages.HideChatJoinRequest({
     peer: buildInputPeer(peer.id, peer.accessHash),
-    userId: buildInputEntity(user.id, user.accessHash) as GramJs.InputUser,
+    userId: buildInputUser(user.id, user.accessHash),
     approved: isApproved || undefined,
   }), {
     shouldReturnTrue: true,
@@ -280,8 +288,8 @@ export function hideAllChatJoinRequests({
   });
 }
 
-export function hideChatReportPanel(chat: ApiChat) {
-  const { id, accessHash } = chat;
+export function hidePeerSettingsBar(peer: ApiPeer) {
+  const { id, accessHash } = peer;
 
   return invokeRequest(new GramJs.messages.HidePeerSettingsBar({
     peer: buildInputPeer(id, accessHash),

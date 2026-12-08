@@ -1,36 +1,62 @@
 import type {
   ApiInputInvoice,
+  ApiInputSavedStarGift,
   ApiMessage,
   ApiRequestInputInvoice,
+  ApiRequestInputSavedStarGift,
+  ApiStarsAmount,
   ApiStarsTransaction,
-  ApiStarsTransactionPeer,
-  ApiStarsTransactionPeerPeer,
+  ApiTonAmount,
+  ApiTypeCurrencyAmount,
 } from '../../api/types';
 import type { CustomPeer } from '../../types';
+import type { LangFn } from '../../util/localization';
 import type { GlobalState } from '../types';
 
-import { formatInteger } from '../../util/textFormat';
-import { selectChat, selectUser } from '../selectors';
+import { STARS_CURRENCY_CODE, TON_CURRENCY_CODE } from '../../config';
+import { areRecordsShallowEqual } from '../../util/areShallowEqual';
+import { convertTonFromNanos } from '../../util/formatCurrency';
+import { selectChat, selectPeer, selectUser } from '../selectors';
 
 export function getRequestInputInvoice<T extends GlobalState>(
   global: T, inputInvoice: ApiInputInvoice,
 ): ApiRequestInputInvoice | undefined {
   if (inputInvoice.type === 'slug') return inputInvoice;
 
+  if (inputInvoice.type === 'stargiftResale') {
+    const {
+      slug,
+      peerId,
+    } = inputInvoice;
+    const peer = selectPeer(global, peerId);
+
+    if (!peer) return undefined;
+
+    return {
+      type: 'stargiftResale',
+      slug,
+      peer,
+      currency: inputInvoice.currency,
+      message: inputInvoice.message,
+      shouldShowName: inputInvoice.shouldShowName,
+    };
+  }
+
   if (inputInvoice.type === 'stargift') {
     const {
-      userId, shouldHideName, giftId, message,
+      peerId, shouldHideName, giftId, message, shouldUpgrade,
     } = inputInvoice;
-    const user = selectUser(global, userId);
+    const peer = selectPeer(global, peerId);
 
-    if (!user) return undefined;
+    if (!peer) return undefined;
 
     return {
       type: 'stargift',
-      user,
+      peer,
       shouldHideName,
       giftId,
       message,
+      shouldUpgrade,
     };
   }
 
@@ -56,8 +82,10 @@ export function getRequestInputInvoice<T extends GlobalState>(
 
   if (inputInvoice.type === 'stars') {
     const {
-      stars, amount, currency,
+      stars, amount, currency, spendPurposePeerId,
     } = inputInvoice;
+
+    const spendPurposePeer = spendPurposePeerId ? selectPeer(global, spendPurposePeerId) : undefined;
 
     return {
       type: 'stars',
@@ -66,6 +94,7 @@ export function getRequestInputInvoice<T extends GlobalState>(
         stars,
         amount,
         currency,
+        spendPurposePeer,
       },
     };
   }
@@ -88,6 +117,22 @@ export function getRequestInputInvoice<T extends GlobalState>(
       type: 'message',
       chat,
       messageId: inputInvoice.messageId,
+    };
+  }
+
+  if (inputInvoice.type === 'premiumGiftStars') {
+    const {
+      months, userId, message,
+    } = inputInvoice;
+    const user = selectUser(global, userId);
+
+    if (!user) return undefined;
+
+    return {
+      type: 'premiumGiftStars',
+      months,
+      message,
+      user,
     };
   }
 
@@ -171,18 +216,135 @@ export function getRequestInputInvoice<T extends GlobalState>(
     };
   }
 
+  if (inputInvoice.type === 'stargiftUpgrade') {
+    const { inputSavedGift, shouldKeepOriginalDetails } = inputInvoice;
+    const savedGift = getRequestInputSavedStarGift(global, inputSavedGift);
+    if (!savedGift) return undefined;
+
+    return {
+      type: 'stargiftUpgrade',
+      inputSavedGift: savedGift,
+      shouldKeepOriginalDetails,
+    };
+  }
+
+  if (inputInvoice.type === 'stargiftTransfer') {
+    const { inputSavedGift, recipientId } = inputInvoice;
+    const savedGift = getRequestInputSavedStarGift(global, inputSavedGift);
+    const peer = selectPeer(global, recipientId);
+    if (!savedGift || !peer) return undefined;
+
+    return {
+      type: 'stargiftTransfer',
+      inputSavedGift: savedGift,
+      recipient: peer,
+    };
+  }
+
+  if (inputInvoice.type === 'stargiftDropOriginalDetails') {
+    const { inputSavedGift } = inputInvoice;
+    const savedGift = getRequestInputSavedStarGift(global, inputSavedGift);
+    if (!savedGift) return undefined;
+
+    return {
+      type: 'stargiftDropOriginalDetails',
+      inputSavedGift: savedGift,
+    };
+  }
+
+  if (inputInvoice.type === 'stargiftPrepaidUpgrade') {
+    const { peerId, hash } = inputInvoice;
+    const peer = selectPeer(global, peerId);
+    if (!peer) return undefined;
+
+    return {
+      type: 'stargiftPrepaidUpgrade',
+      peer,
+      hash,
+    };
+  }
+
+  if (inputInvoice.type === 'stargiftAuctionBid') {
+    const {
+      giftId, bidAmount, peerId, message, shouldHideName, isUpdateBid,
+    } = inputInvoice;
+    const peer = peerId ? selectPeer(global, peerId) : undefined;
+
+    return {
+      type: 'stargiftAuctionBid',
+      giftId,
+      bidAmount,
+      peer,
+      message,
+      shouldHideName,
+      isUpdateBid,
+    };
+  }
+
   return undefined;
 }
 
+export function getRequestInputSavedStarGift<T extends GlobalState>(
+  global: T, inputGift: ApiInputSavedStarGift,
+): ApiRequestInputSavedStarGift | undefined {
+  if (inputGift.type === 'user') return inputGift;
+
+  if (inputGift.type === 'chat') {
+    const chat = selectChat(global, inputGift.chatId);
+    if (!chat) return undefined;
+
+    return {
+      type: 'chat',
+      chat,
+      savedId: inputGift.savedId,
+    };
+  }
+
+  return undefined;
+}
+
+const LOCAL_TON_WITHDRAWAL_ID_PREFIX = 'local-withdrawal-';
+
+export function buildLocalTonWithdrawalId(index: number) {
+  return `${LOCAL_TON_WITHDRAWAL_ID_PREFIX}${index}`;
+}
+
+export function getIsLocalTonWithdrawal(transaction: ApiStarsTransaction) {
+  return Boolean(transaction.id?.startsWith(LOCAL_TON_WITHDRAWAL_ID_PREFIX));
+}
+
+export function getIsTonWithdrawal(
+  transaction: ApiStarsTransaction,
+): transaction is ApiStarsTransaction & { amount: ApiTonAmount } {
+  return transaction.amount.currency === TON_CURRENCY_CODE && transaction.amount.amount < 0n
+    && transaction.peer.type === 'fragment';
+}
+
+export function shouldUseCustomPeer(transaction: ApiStarsTransaction) {
+  return transaction.peer.type !== 'peer' || Boolean(transaction.isPostsSearch);
+}
+
 export function buildStarsTransactionCustomPeer(
-  peer: Exclude<ApiStarsTransactionPeer, ApiStarsTransactionPeerPeer>,
+  transaction: ApiStarsTransaction,
 ): CustomPeer {
+  const { peer } = transaction;
+  const isForTon = transaction.amount.currency === TON_CURRENCY_CODE;
+
+  if (transaction.isPostsSearch) {
+    return {
+      avatarIcon: 'search',
+      isCustomPeer: true,
+      title: '',
+      peerColorId: 5,
+    };
+  }
+
   if (peer.type === 'appStore') {
     return {
       avatarIcon: 'star',
       isCustomPeer: true,
-      titleKey: 'Stars.Intro.Transaction.AppleTopUp.Title',
-      subtitleKey: 'Stars.Intro.Transaction.AppleTopUp.Subtitle',
+      titleKey: 'StarsIntroTransactionAppleTopUpTitle',
+      subtitleKey: 'StarsIntroTransactionAppleTopUpSubtitle',
       peerColorId: 5,
     };
   }
@@ -191,18 +353,27 @@ export function buildStarsTransactionCustomPeer(
     return {
       avatarIcon: 'star',
       isCustomPeer: true,
-      titleKey: 'Stars.Intro.Transaction.GoogleTopUp.Title',
-      subtitleKey: 'Stars.Intro.Transaction.GoogleTopUp.Subtitle',
+      titleKey: 'StarsIntroTransactionGoogleTopUpTitle',
+      subtitleKey: 'StarsIntroTransactionGoogleTopUpSubtitle',
       peerColorId: 3,
     };
   }
 
   if (peer.type === 'fragment') {
+    if (isForTon) {
+      return {
+        avatarIcon: 'fragment',
+        isCustomPeer: true,
+        titleKey: 'StarsGiftReceivedTitle',
+        subtitleKey: 'StarsIntroTransactionGiftUnknownUser',
+        customPeerAvatarColor: '#000000',
+      };
+    }
     return {
-      avatarIcon: 'star',
+      avatarIcon: 'fragment',
       isCustomPeer: true,
-      titleKey: 'Stars.Intro.Transaction.FragmentTopUp.Title',
-      subtitleKey: 'Stars.Intro.Transaction.FragmentTopUp.Subtitle',
+      titleKey: 'StarsIntroTransactionFragmentTopUpTitle',
+      subtitleKey: 'StarsIntroTransactionFragmentTopUpSubtitle',
       customPeerAvatarColor: '#000000',
     };
   }
@@ -211,8 +382,8 @@ export function buildStarsTransactionCustomPeer(
     return {
       avatarIcon: 'star',
       isCustomPeer: true,
-      titleKey: 'Stars.Intro.Transaction.PremiumBotTopUp.Title',
-      subtitleKey: 'Stars.Intro.Transaction.PremiumBotTopUp.Subtitle',
+      titleKey: 'StarsIntroTransactionPremiumBotTopUpTitle',
+      subtitleKey: 'StarsIntroTransactionPremiumBotTopUpSubtitle',
       peerColorId: 1,
       withPremiumGradient: true,
     };
@@ -222,47 +393,101 @@ export function buildStarsTransactionCustomPeer(
     return {
       avatarIcon: 'star',
       isCustomPeer: true,
-      titleKey: 'Stars.Intro.Transaction.TelegramAds.Title',
-      subtitleKey: 'Stars.Intro.Transaction.TelegramAds.Subtitle',
+      titleKey: 'StarsIntroTransactionTelegramAdsTitle',
+      subtitleKey: 'StarsIntroTransactionTelegramAdsSubtitle',
       peerColorId: 2,
+    };
+  }
+
+  if (peer.type === 'api') {
+    return {
+      avatarIcon: 'bots',
+      isCustomPeer: true,
+      titleKey: 'StarsIntroTransactionTelegramBotApiTitle',
+      subtitleKey: 'StarsIntroTransactionTelegramBotApiSubtitle',
+      peerColorId: 4,
     };
   }
 
   return {
     avatarIcon: 'star',
     isCustomPeer: true,
-    titleKey: 'Stars.Intro.Transaction.Unsupported.Title',
-    subtitleKey: 'Stars.Intro.Transaction.Unsupported.Title',
+    titleKey: 'StarsIntroTransactionUnsupportedTitle',
+    subtitleKey: 'StarsIntroTransactionUnsupportedTitle',
     peerColorId: 0,
   };
 }
 
-export function formatStarsTransactionAmount(amount: number) {
-  if (amount < 0) {
-    return `- ${formatInteger(Math.abs(amount))}`;
+export function formatStarsTransactionAmount(lang: LangFn, currencyAmount: ApiTypeCurrencyAmount) {
+  if (currencyAmount.currency === STARS_CURRENCY_CODE) {
+    const amount = currencyAmount.amount + currencyAmount.nanos / 1e9;
+    if (amount < 0) {
+      return `- ${lang.number(Math.abs(amount))}`;
+    }
+
+    return `+ ${lang.number(amount)}`;
   }
 
-  return `+ ${formatInteger(amount)}`;
+  if (currencyAmount.currency === TON_CURRENCY_CODE) {
+    const amount = convertTonFromNanos(currencyAmount.amount);
+    const absAmount = Math.abs(amount);
+
+    if (amount < 0) {
+      return `- ${lang.preciseNumber(absAmount)}`;
+    }
+
+    return `+ ${lang.preciseNumber(absAmount)}`;
+  }
+
+  return undefined;
+}
+
+export function formatStarsAmount(lang: LangFn, starsAmount: ApiStarsAmount) {
+  return lang.number(starsAmount.amount + starsAmount.nanos / 1e9);
 }
 
 export function getStarsTransactionFromGift(message: ApiMessage): ApiStarsTransaction | undefined {
   const { action } = message.content;
 
-  if (action?.type !== 'giftStars') return undefined;
+  if (action?.type === 'giftStars') {
+    const { transactionId, stars } = action;
 
-  const { transactionId, stars } = action;
+    return {
+      id: transactionId,
+      amount: {
+        currency: STARS_CURRENCY_CODE,
+        amount: stars,
+        nanos: 0,
+      },
+      peer: {
+        type: 'peer',
+        id: message.isOutgoing ? message.chatId : (message.senderId || message.chatId),
+      },
+      date: message.date,
+      isGift: true,
+      isMyGift: message.isOutgoing || undefined,
+    };
+  }
 
-  return {
-    id: transactionId!,
-    stars: stars!,
-    peer: {
-      type: 'peer',
-      id: message.isOutgoing ? message.chatId : (message.senderId || message.chatId),
-    },
-    date: message.date,
-    isGift: true,
-    isMyGift: message.isOutgoing || undefined,
-  };
+  if (action?.type === 'giftTon') {
+    const { transactionId, cryptoAmount } = action;
+
+    return {
+      id: transactionId,
+      amount: {
+        currency: TON_CURRENCY_CODE,
+        amount: cryptoAmount,
+      },
+      peer: {
+        type: 'fragment',
+      },
+      date: message.date,
+      isGift: true,
+      isMyGift: message.isOutgoing || undefined,
+    };
+  }
+
+  return undefined;
 }
 
 export function getPrizeStarsTransactionFromGiveaway(message: ApiMessage): ApiStarsTransaction | undefined {
@@ -270,16 +495,36 @@ export function getPrizeStarsTransactionFromGiveaway(message: ApiMessage): ApiSt
 
   if (action?.type !== 'prizeStars') return undefined;
 
-  const { transactionId, stars, targetChatId } = action;
+  const { transactionId, stars, boostPeerId } = action;
 
   return {
-    id: transactionId!,
-    stars: stars!,
+    id: transactionId,
+    amount: {
+      currency: STARS_CURRENCY_CODE,
+      amount: stars,
+      nanos: 0,
+    },
     peer: {
       type: 'peer',
-      id: targetChatId!,
+      id: boostPeerId,
     },
     date: message.date,
     giveawayPostId: message.id,
   };
+}
+
+export function areInputSavedGiftsEqual(one: ApiInputSavedStarGift, two: ApiInputSavedStarGift) {
+  return areRecordsShallowEqual(one, two);
+}
+
+export function buildStarsAmount(amount: number): ApiStarsAmount {
+  return { currency: STARS_CURRENCY_CODE, amount, nanos: 0 };
+}
+
+export function areCurrencyAmountsEqual(one?: ApiTypeCurrencyAmount, two?: ApiTypeCurrencyAmount) {
+  if (one?.currency === STARS_CURRENCY_CODE && two?.currency === STARS_CURRENCY_CODE) {
+    return one.amount === two.amount && one.nanos === two.nanos;
+  }
+
+  return one?.currency === two?.currency && one?.amount === two?.amount;
 }

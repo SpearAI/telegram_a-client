@@ -1,5 +1,6 @@
-import BigInt from 'big-integer';
 import { Api as GramJs } from '../../../lib/gramjs';
+import { FloodWaitError, RPCError } from '../../../lib/gramjs/errors';
+import { generateRandomBigInt } from '../../../lib/gramjs/Helpers';
 
 import type {
   ApiBotApp,
@@ -8,11 +9,14 @@ import type {
   ApiInputMessageReplyInfo,
   ApiPeer,
   ApiThemeParameters,
+  ApiUrlAuthResult,
   ApiUser,
 } from '../../types';
+import type { InlineBotRepairInfo } from '../localDb';
 
 import { WEB_APP_PLATFORM } from '../../../config';
 import { buildCollectionByKey } from '../../../util/iteratees';
+import { getMtpEphemeralMessageId } from '../../../util/keys/messageKey';
 import {
   buildApiAttachBot,
   buildApiBotInlineMediaResult,
@@ -21,28 +25,33 @@ import {
   buildBotSwitchPm,
   buildBotSwitchWebview,
 } from '../apiBuilders/bots';
-import { buildApiChatFromPreview } from '../apiBuilders/chats';
 import { omitVirtualClassFields } from '../apiBuilders/helpers';
 import { buildMessageMediaContent } from '../apiBuilders/messageContent';
 import { buildApiUrlAuthResult } from '../apiBuilders/misc';
 import { buildApiUser } from '../apiBuilders/users';
 import {
   buildInputBotApp,
-  buildInputEntity,
   buildInputPeer,
   buildInputReplyTo,
   buildInputThemeParams,
-  generateRandomBigInt,
+  buildInputUser,
+  DEFAULT_PRIMITIVES,
 } from '../gramjsBuilders';
 import {
   addDocumentToLocalDb,
+  addInlineBotRepairInfo,
   addPhotoToLocalDb,
   addUserToLocalDb,
   addWebDocumentToLocalDb,
-  deserializeBytes,
-} from '../helpers';
+} from '../helpers/localDb';
+import {
+  buildApiError, checkErrorType, deserializeBytes, wrapError,
+} from '../helpers/misc';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
-import { invokeRequest } from './client';
+import { dispatchErrorUpdate, invokeRequest } from './client';
+import { returnTonConnectOauthSession, takeTonConnectOauthSession } from './tonConnect';
+
+const BOT_USERNAME_ERRORS = new Set(['USERNAME_OCCUPIED', 'USERNAME_INVALID', 'USERNAME_SUFFIX_MISSING']);
 
 export async function answerCallbackButton({
   chatId, accessHash, messageId, data, isGame,
@@ -59,69 +68,27 @@ export async function answerCallbackButton({
   return result ? omitVirtualClassFields(result) : undefined;
 }
 
-export async function fetchTopInlineBots() {
-  const topPeers = await invokeRequest(new GramJs.contacts.GetTopPeers({
-    botsInline: true,
+export async function answerEphemeralCallbackButton({
+  chat, messageId, data,
+}: {
+  chat: ApiChat; messageId: number; data?: string;
+}) {
+  const result = await invokeRequest(new GramJs.ephemeral.GetCallbackAnswer({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    id: getMtpEphemeralMessageId(messageId),
+    data: data ? deserializeBytes(data) : undefined,
   }));
 
-  if (!(topPeers instanceof GramJs.contacts.TopPeers)) {
-    return undefined;
-  }
-
-  const users = topPeers.users.map(buildApiUser).filter(Boolean);
-  const ids = users.map(({ id }) => id);
-
-  return {
-    ids,
-  };
-}
-
-export async function fetchTopBotApps() {
-  const topPeers = await invokeRequest(new GramJs.contacts.GetTopPeers({
-    botsApp: true,
-  }));
-
-  if (!(topPeers instanceof GramJs.contacts.TopPeers)) {
-    return undefined;
-  }
-
-  const users = topPeers.users.map(buildApiUser).filter(Boolean);
-  const ids = users.map(({ id }) => id);
-
-  return {
-    ids,
-  };
-}
-
-export async function fetchInlineBot({ username }: { username: string }) {
-  const resolvedPeer = await invokeRequest(new GramJs.contacts.ResolveUsername({ username }));
-
-  if (
-    !resolvedPeer
-    || !(
-      resolvedPeer.users[0] instanceof GramJs.User
-      && resolvedPeer.users[0].bot
-      && resolvedPeer.users[0].botInlinePlaceholder
-    )
-  ) {
-    return undefined;
-  }
-
-  addUserToLocalDb(resolvedPeer.users[0]);
-
-  return {
-    user: buildApiUser(resolvedPeer.users[0]),
-    chat: buildApiChatFromPreview(resolvedPeer.users[0]),
-  };
+  return result ? omitVirtualClassFields(result) : undefined;
 }
 
 export async function fetchInlineBotResults({
-  bot, chat, query, offset = '',
+  bot, chat, query, offset = DEFAULT_PRIMITIVES.STRING,
 }: {
   bot: ApiUser; chat: ApiChat; query: string; offset?: string;
 }) {
   const result = await invokeRequest(new GramJs.messages.GetInlineBotResults({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     peer: buildInputPeer(chat.id, chat.accessHash),
     query,
     offset,
@@ -137,13 +104,19 @@ export async function fetchInlineBotResults({
     nextOffset: getInlineBotResultsNextOffset(bot.usernames![0].username, result.nextOffset),
     switchPm: buildBotSwitchPm(result.switchPm),
     switchWebview: buildBotSwitchWebview(result.switchWebview),
-    results: processInlineBotResult(String(result.queryId), result.results),
+    results: processInlineBotResult(String(result.queryId), result.results, {
+      type: 'inlineBot',
+      botId: bot.id,
+      peerId: chat.id,
+      query,
+      offset,
+    }),
     cacheTime: result.cacheTime,
   };
 }
 
 export async function sendInlineBotResult({
-  chat, replyInfo, resultId, queryId, sendAs, isSilent, scheduleDate,
+  chat, replyInfo, resultId, queryId, sendAs, isSilent, scheduleDate, allowPaidStars,
 }: {
   chat: ApiChat;
   replyInfo?: ApiInputMessageReplyInfo;
@@ -152,10 +125,10 @@ export async function sendInlineBotResult({
   sendAs?: ApiPeer;
   isSilent?: boolean;
   scheduleDate?: number;
+  allowPaidStars?: number;
 }) {
   const randomId = generateRandomBigInt();
-
-  await invokeRequest(new GramJs.messages.SendInlineBotResult({
+  const request = new GramJs.messages.SendInlineBotResult({
     clearDraft: true,
     randomId,
     queryId: BigInt(queryId),
@@ -165,23 +138,55 @@ export async function sendInlineBotResult({
     replyTo: replyInfo && buildInputReplyTo(replyInfo),
     ...(isSilent && { silent: true }),
     ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
-  }));
+    ...(allowPaidStars && { allowPaidStars: BigInt(allowPaidStars) }),
+  });
+
+  try {
+    await invokeRequest(request, { shouldThrow: true });
+    return { isSent: true };
+  } catch (err) {
+    dispatchErrorUpdate(err as Error, request);
+    return { isSent: false, error: buildApiError(err as Error).message };
+  }
 }
 
 export async function startBot({
-  bot, startParam,
+  bot, peer = bot, startParam,
 }: {
   bot: ApiUser;
+  peer?: ApiPeer;
   startParam?: string;
 }) {
   const randomId = generateRandomBigInt();
 
-  await invokeRequest(new GramJs.messages.StartBot({
-    bot: buildInputPeer(bot.id, bot.accessHash),
-    peer: buildInputPeer(bot.id, bot.accessHash),
+  return invokeRequest(new GramJs.messages.StartBot({
+    bot: buildInputUser(bot.id, bot.accessHash),
+    peer: buildInputPeer(peer.id, peer.accessHash),
     randomId,
-    startParam,
-  }));
+    startParam: startParam ?? DEFAULT_PRIMITIVES.STRING,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function sendBotRequestedPeer({
+  chat, messageId, buttonId, requestedPeers,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  buttonId: number;
+  requestedPeers: ApiPeer[];
+}) {
+  return invokeRequest(new GramJs.messages.SendBotRequestedPeer({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    msgId: messageId,
+    buttonId,
+    requestedPeers: requestedPeers.map((requestedPeer) => (
+      buildInputPeer(requestedPeer.id, requestedPeer.accessHash)
+    )),
+  }), {
+    shouldReturnTrue: true,
+  });
 }
 
 export async function requestWebView({
@@ -194,6 +199,7 @@ export async function requestWebView({
   theme,
   sendAs,
   isFromBotMenu,
+  isFullscreen,
 }: {
   isSilent?: boolean;
   peer: ApiPeer;
@@ -204,17 +210,19 @@ export async function requestWebView({
   theme?: ApiThemeParameters;
   sendAs?: ApiPeer;
   isFromBotMenu?: boolean;
+  isFullscreen?: boolean;
 }) {
   const result = await invokeRequest(new GramJs.messages.RequestWebView({
     silent: isSilent || undefined,
     peer: buildInputPeer(peer.id, peer.accessHash),
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     url,
     startParam,
     themeParams: theme ? buildInputThemeParams(theme) : undefined,
     fromBotMenu: isFromBotMenu || undefined,
     platform: WEB_APP_PLATFORM,
     replyTo: replyInfo && buildInputReplyTo(replyInfo),
+    fullscreen: isFullscreen ? true : undefined,
     ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
   }));
 
@@ -222,6 +230,8 @@ export async function requestWebView({
     return {
       url: result.url,
       queryId: result.queryId?.toString(),
+      isFullScreen: Boolean(result.fullscreen),
+      isSameOrigin: result.sameOrigin,
     };
   }
 
@@ -232,17 +242,20 @@ export async function requestMainWebView({
   peer,
   bot,
   startParam,
+  mode,
   theme,
 }: {
   peer: ApiPeer;
   bot: ApiUser;
   startParam?: string;
+  mode?: string;
   theme?: ApiThemeParameters;
 }) {
   const result = await invokeRequest(new GramJs.messages.RequestMainWebView({
     peer: buildInputPeer(peer.id, peer.accessHash),
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     startParam,
+    fullscreen: mode === 'fullscreen' || undefined,
     themeParams: theme ? buildInputThemeParams(theme) : undefined,
     platform: WEB_APP_PLATFORM,
   }));
@@ -254,6 +267,8 @@ export async function requestMainWebView({
   return {
     url: result.url,
     queryId: result.queryId?.toString(),
+    isFullscreen: Boolean(result.fullscreen),
+    isSameOrigin: result.sameOrigin,
   };
 }
 
@@ -274,7 +289,7 @@ export async function requestSimpleWebView({
 }) {
   const result = await invokeRequest(new GramJs.messages.RequestSimpleWebView({
     url,
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     themeParams: theme ? buildInputThemeParams(theme) : undefined,
     platform: WEB_APP_PLATFORM,
     startParam,
@@ -282,7 +297,14 @@ export async function requestSimpleWebView({
     fromSideMenu: isFromSideMenu || undefined,
   }));
 
-  return result?.url;
+  if (!(result instanceof GramJs.WebViewResultUrl)) {
+    return undefined;
+  }
+
+  return {
+    url: result.url,
+    isSameOrigin: result.sameOrigin,
+  };
 }
 
 export async function fetchBotApp({
@@ -294,9 +316,10 @@ export async function fetchBotApp({
 }) {
   const result = await invokeRequest(new GramJs.messages.GetBotApp({
     app: new GramJs.InputBotAppShortName({
-      botId: buildInputEntity(bot.id, bot.accessHash) as GramJs.InputUser,
+      botId: buildInputUser(bot.id, bot.accessHash),
       shortName: appName,
     }),
+    hash: DEFAULT_PRIMITIVES.BIGINT,
   }));
 
   if (!result || result instanceof GramJs.BotAppNotModified) {
@@ -310,12 +333,14 @@ export async function requestAppWebView({
   peer,
   app,
   startParam,
+  mode,
   theme,
   isWriteAllowed,
 }: {
   peer: ApiPeer;
   app: ApiBotApp;
   startParam?: string;
+  mode?: string;
   theme?: ApiThemeParameters;
   isWriteAllowed?: boolean;
 }) {
@@ -326,9 +351,18 @@ export async function requestAppWebView({
     themeParams: theme ? buildInputThemeParams(theme) : undefined,
     platform: WEB_APP_PLATFORM,
     writeAllowed: isWriteAllowed || undefined,
+    fullscreen: mode === 'fullscreen' || undefined,
   }));
 
-  return result?.url;
+  if (!(result instanceof GramJs.WebViewResultUrl)) {
+    return undefined;
+  }
+
+  return {
+    url: result.url,
+    isFullscreen: Boolean(result.fullscreen),
+    isSameOrigin: result.sameOrigin,
+  };
 }
 
 export function prolongWebView({
@@ -349,7 +383,7 @@ export function prolongWebView({
   return invokeRequest(new GramJs.messages.ProlongWebView({
     silent: isSilent || undefined,
     peer: buildInputPeer(peer.id, peer.accessHash),
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     queryId: BigInt(queryId),
     replyTo: replyInfo && buildInputReplyTo(replyInfo),
     ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
@@ -365,7 +399,7 @@ export async function sendWebViewData({
 }) {
   const randomId = generateRandomBigInt();
   await invokeRequest(new GramJs.messages.SendWebViewData({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     buttonText,
     data,
     randomId,
@@ -378,7 +412,7 @@ export async function loadAttachBots({
   hash?: string;
 }) {
   const result = await invokeRequest(new GramJs.messages.GetAttachMenuBots({
-    hash: hash ? BigInt(hash) : undefined,
+    hash: hash ? BigInt(hash) : DEFAULT_PRIMITIVES.BIGINT,
   }));
 
   if (result instanceof GramJs.AttachMenuBots) {
@@ -396,7 +430,7 @@ export async function loadAttachBot({
   bot: ApiUser;
 }) {
   const result = await invokeRequest(new GramJs.messages.GetAttachMenuBot({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
   }));
 
   if (result instanceof GramJs.AttachMenuBotsBot) {
@@ -417,7 +451,7 @@ export function toggleAttachBot({
   isEnabled: boolean;
 }) {
   return invokeRequest(new GramJs.messages.ToggleBotInAttachMenu({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     writeAllowed: isWriteAllowed || undefined,
     enabled: isEnabled,
   }));
@@ -430,23 +464,11 @@ export async function requestBotUrlAuth({
   buttonId: number;
   messageId: number;
 }) {
-  const result = await invokeRequest(new GramJs.messages.RequestUrlAuth({
+  return invokeUrlAuthRequest(new GramJs.messages.RequestUrlAuth({
     peer: buildInputPeer(chat.id, chat.accessHash),
     buttonId,
     msgId: messageId,
   }));
-
-  if (!result) return undefined;
-
-  const authResult = buildApiUrlAuthResult(result);
-  if (authResult?.type === 'request') {
-    sendApiUpdate({
-      '@type': 'updateUser',
-      id: authResult.bot.id,
-      user: authResult.bot,
-    });
-  }
-  return authResult;
 }
 
 export async function acceptBotUrlAuth({
@@ -454,78 +476,114 @@ export async function acceptBotUrlAuth({
   messageId,
   buttonId,
   isWriteAllowed,
+  wasPhoneShared,
+  matchCode,
+  walletSessionId,
 }: {
   chat: ApiChat;
   messageId: number;
   buttonId: number;
   isWriteAllowed?: boolean;
+  wasPhoneShared?: boolean;
+  matchCode?: string;
+  walletSessionId?: string;
 }) {
-  const result = await invokeRequest(new GramJs.messages.AcceptUrlAuth({
+  return acceptUrlAuth(walletSessionId, (tonconnectSession) => new GramJs.messages.AcceptUrlAuth({
     peer: buildInputPeer(chat.id, chat.accessHash),
     msgId: messageId,
     buttonId,
     writeAllowed: isWriteAllowed || undefined,
+    sharePhoneNumber: wasPhoneShared || undefined,
+    matchCode: matchCode || undefined,
+    tonconnectSession,
   }));
-
-  if (!result) return undefined;
-
-  const authResult = buildApiUrlAuthResult(result);
-  if (authResult?.type === 'request') {
-    sendApiUpdate({
-      '@type': 'updateUser',
-      id: authResult.bot.id,
-      user: authResult.bot,
-    });
-  }
-  return authResult;
 }
 
 export async function requestLinkUrlAuth({ url }: { url: string }) {
-  const result = await invokeRequest(new GramJs.messages.RequestUrlAuth({
+  return invokeUrlAuthRequest(new GramJs.messages.RequestUrlAuth({
     url,
   }));
-
-  if (!result) return undefined;
-
-  const authResult = buildApiUrlAuthResult(result);
-  if (authResult?.type === 'request') {
-    sendApiUpdate({
-      '@type': 'updateUser',
-      id: authResult.bot.id,
-      user: authResult.bot,
-    });
-  }
-  return authResult;
 }
 
-export async function acceptLinkUrlAuth({ url, isWriteAllowed }: { url: string; isWriteAllowed?: boolean }) {
-  const result = await invokeRequest(new GramJs.messages.AcceptUrlAuth({
+export async function acceptLinkUrlAuth({
+  url, isWriteAllowed, wasPhoneShared, matchCode, walletSessionId,
+}: {
+  url: string;
+  isWriteAllowed?: boolean;
+  wasPhoneShared?: boolean;
+  matchCode?: string;
+  walletSessionId?: string;
+}) {
+  return acceptUrlAuth(walletSessionId, (tonconnectSession) => new GramJs.messages.AcceptUrlAuth({
     url,
     writeAllowed: isWriteAllowed || undefined,
+    sharePhoneNumber: wasPhoneShared || undefined,
+    matchCode: matchCode || undefined,
+    tonconnectSession,
   }));
+}
 
-  if (!result) return undefined;
+// Without the prepared connection the login is not sent: the site would get the login but not the wallet
+async function acceptUrlAuth(
+  walletSessionId: string | undefined,
+  buildRequest: (tonconnectSession?: GramJs.InputTonConnectOauthSession) => GramJs.messages.AcceptUrlAuth,
+): Promise<ApiUrlAuthResult | undefined> {
+  let tonconnectSession = walletSessionId ? takeTonConnectOauthSession(walletSessionId) : undefined;
 
-  const authResult = buildApiUrlAuthResult(result);
-  if (authResult?.type === 'request') {
-    sendApiUpdate({
-      '@type': 'updateUser',
-      id: authResult.bot.id,
-      user: authResult.bot,
-    });
+  if (walletSessionId && !tonconnectSession) {
+    return { type: 'expired' };
   }
-  return authResult;
+
+  try {
+    return await invokeUrlAuthRequest(buildRequest(tonconnectSession));
+  } catch (err) {
+    // An error from the server means the request was processed and the prepared session is spent. A network error
+    // leaves the request unsent or unanswered, so the session goes back and Login can be pressed again.
+    if (tonconnectSession && !(err instanceof RPCError)) {
+      returnTonConnectOauthSession(walletSessionId!, tonconnectSession);
+      tonconnectSession = undefined;
+    }
+
+    throw err;
+  } finally {
+    tonconnectSession?.challengeAnswer.fill(0);
+  }
 }
 
-export function fetchBotCanSendMessage({ bot } : { bot: ApiUser }) {
+export async function checkUrlAuthMatchCode({ url, matchCode }: { url: string; matchCode: string }) {
+  try {
+    const result = await invokeRequest(new GramJs.messages.CheckUrlAuthMatchCode({
+      url,
+      matchCode,
+    }), {
+      shouldThrow: true,
+    });
+    if (!result) return { type: 'unmatched' };
+
+    return { type: 'matched' };
+  } catch (err) {
+    if (err instanceof RPCError && err.errorMessage === 'URL_EXPIRED') {
+      return { type: 'expired' };
+    }
+    throw err;
+  }
+}
+
+export async function declineUrlAuth({ url }: { url: string }) {
+  return invokeRequest(new GramJs.messages.DeclineUrlAuth({ url }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function fetchBotCanSendMessage({ bot }: { bot: ApiUser }) {
   return invokeRequest(new GramJs.bots.CanSendMessage({
-    bot: buildInputEntity(bot.id, bot.accessHash) as GramJs.InputUser,
+    bot: buildInputUser(bot.id, bot.accessHash),
   }));
 }
 
-export function allowBotSendMessages({ bot } : { bot: ApiUser }) {
+export function allowBotSendMessages({ bot }: { bot: ApiUser }) {
   return invokeRequest(new GramJs.bots.AllowSendMessage({
-    bot: buildInputEntity(bot.id, bot.accessHash) as GramJs.InputUser,
+    bot: buildInputUser(bot.id, bot.accessHash),
   }), {
     shouldReturnTrue: true,
   });
@@ -540,13 +598,13 @@ export async function invokeWebViewCustomMethod({
   customMethod: string;
   parameters: string;
 }): Promise<{
-    result: object;
-  } | {
-    error: string;
-  }> {
+  result: object;
+} | {
+  error: string;
+}> {
   try {
     const result = await invokeRequest(new GramJs.bots.InvokeWebViewCustomMethod({
-      bot: buildInputPeer(bot.id, bot.accessHash),
+      bot: buildInputUser(bot.id, bot.accessHash),
       params: new GramJs.DataJSON({
         data: parameters,
       }),
@@ -566,9 +624,9 @@ export async function invokeWebViewCustomMethod({
   }
 }
 
-export async function fetchPreviewMedias({ bot } : { bot: ApiUser }) {
+export async function fetchPreviewMedias({ bot }: { bot: ApiUser }) {
   const result = await invokeRequest(new GramJs.bots.GetPreviewMedias({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
   }));
 
   if (!result) return undefined;
@@ -582,11 +640,40 @@ export async function fetchPreviewMedias({ bot } : { bot: ApiUser }) {
   return previews;
 }
 
-function processInlineBotResult(queryId: string, results: GramJs.TypeBotInlineResult[]) {
+export function checkBotDownloadFileParams({
+  bot,
+  fileName,
+  url,
+}: {
+  bot: ApiUser;
+  fileName: string;
+  url: string;
+}) {
+  return invokeRequest(new GramJs.bots.CheckDownloadFileParams({
+    bot: buildInputUser(bot.id, bot.accessHash),
+    fileName,
+    url,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function toggleUserEmojiStatusPermission({ bot, isEnabled }: { bot: ApiUser; isEnabled: boolean }) {
+  return invokeRequest(new GramJs.bots.ToggleUserEmojiStatusPermission({
+    bot: buildInputUser(bot.id, bot.accessHash),
+    enabled: isEnabled,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+function processInlineBotResult(
+  queryId: string, results: GramJs.TypeBotInlineResult[], repairInfo: InlineBotRepairInfo,
+) {
   return results.map((result) => {
     if (result instanceof GramJs.BotInlineMediaResult) {
       if (result.document instanceof GramJs.Document) {
-        addDocumentToLocalDb(result.document);
+        addDocumentToLocalDb(addInlineBotRepairInfo(result.document, repairInfo));
       }
 
       if (result.photo instanceof GramJs.Photo) {
@@ -622,25 +709,25 @@ export function setBotInfo({
   description?: string;
 }) {
   return invokeRequest(new GramJs.bots.SetBotInfo({
-    bot: buildInputPeer(bot.id, bot.accessHash),
+    bot: buildInputUser(bot.id, bot.accessHash),
     langCode,
-    name: name || '',
-    about: about || '',
-    description: description || '',
+    name,
+    about,
+    description,
   }), {
     shouldReturnTrue: true,
   });
 }
 
 export async function fetchPopularAppBots({
-  offset = '', limit,
+  offset = DEFAULT_PRIMITIVES.STRING, limit,
 }: {
   offset?: string;
   limit?: number;
 }) {
   const result = await invokeRequest(new GramJs.bots.GetPopularAppBots({
     offset,
-    limit,
+    limit: limit ?? DEFAULT_PRIMITIVES.INT,
   }));
 
   if (!result) {
@@ -653,5 +740,191 @@ export async function fetchPopularAppBots({
   return {
     peerIds,
     nextOffset: result.nextOffset,
+  };
+}
+
+export async function fetchBotsRecommendations({ user }: { user: ApiChat }) {
+  if (!user) return undefined;
+  const inputUser = buildInputUser(user.id, user.accessHash);
+  const result = await invokeRequest(new GramJs.bots.GetBotRecommendations({
+    bot: inputUser,
+  }));
+  if (!result) {
+    return undefined;
+  }
+
+  const similarBots = result?.users.map(buildApiUser).filter(Boolean);
+
+  return {
+    similarBots,
+    count: result instanceof GramJs.users.UsersSlice ? result.count : similarBots.length,
+  };
+}
+
+export async function checkBotUsername({ username }: { username: string }) {
+  try {
+    const result = await invokeRequest(new GramJs.bots.CheckUsername({ username }), {
+      shouldThrow: true,
+    });
+
+    return { result, error: undefined };
+  } catch (err: unknown) {
+    if (err instanceof RPCError && BOT_USERNAME_ERRORS.has(err.errorMessage)) {
+      return { result: false, error: err.errorMessage };
+    }
+
+    throw err;
+  }
+}
+
+export async function createBot({
+  manager, name, username, isViaDeepLink,
+}: {
+  manager: ApiUser;
+  name: string;
+  username: string;
+  isViaDeepLink?: true;
+}) {
+  try {
+    const result = await invokeRequest(new GramJs.bots.CreateBot({
+      managerId: buildInputUser(manager.id, manager.accessHash),
+      name,
+      username,
+      viaDeeplink: isViaDeepLink,
+    }), {
+      shouldThrow: true,
+    });
+
+    if (!(result instanceof GramJs.User)) return undefined;
+
+    addUserToLocalDb(result);
+
+    return buildApiUser(result);
+  } catch (err) {
+    if (!checkErrorType(err)) return undefined;
+    return wrapError(err);
+  }
+}
+
+export async function inviteUsersToBot({
+  bot, users,
+}: {
+  bot: ApiUser;
+  users: ApiUser[];
+}) {
+  try {
+    const result = await invokeRequest(new GramJs.messages.InviteUsersToBot({
+      bot: buildInputUser(bot.id, bot.accessHash),
+      users: users.map((user) => buildInputUser(user.id, user.accessHash)),
+    }), {
+      shouldThrow: true,
+    });
+    if (result === undefined) return undefined;
+
+    return { isInvited: result };
+  } catch (err) {
+    if (err instanceof RPCError && !(err instanceof FloodWaitError)) {
+      return { isInvited: false, errorMessage: err.errorMessage };
+    }
+    if (!checkErrorType(err)) return undefined;
+    return wrapError(err);
+  }
+}
+
+async function invokeUrlAuthRequest(
+  request: GramJs.messages.RequestUrlAuth | GramJs.messages.AcceptUrlAuth,
+): Promise<ApiUrlAuthResult | undefined> {
+  try {
+    const result = await invokeRequest(request, { shouldThrow: true });
+    if (!result) return undefined;
+
+    const authResult = buildApiUrlAuthResult(result);
+    if (authResult?.type === 'request') {
+      sendApiUpdate({
+        '@type': 'updateUser',
+        id: authResult.bot.id,
+        user: authResult.bot,
+      });
+    }
+    return authResult;
+  } catch (err) {
+    if (err instanceof RPCError && err.errorMessage === 'URL_EXPIRED') {
+      return { type: 'expired' };
+    }
+    throw err;
+  }
+}
+
+export type BotWidgetQueryAnswer = { result?: string; error?: 'TIMEOUT' | 'RATE_LIMITED' | 'FAILED' };
+
+export function fetchBotWidgetQueryAnswer({
+  chat, messageId, data, withWallet,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  data: string;
+  // The server attaches the wallet card of the user's profile, creating the wallet if there is none
+  withWallet?: boolean;
+}): Promise<BotWidgetQueryAnswer> {
+  return invokeBotWidgetQuery({
+    chat, messageId, data, queryType: new GramJs.WidgetQueryTypeData({ withWallet: withWallet || undefined }),
+  });
+}
+
+// The client's own deadline, as in tdesktop: a flood wait GramJS sleeps out would otherwise hold the widget for minutes
+const WIDGET_QUERY_TIMEOUT = 30000;
+
+export async function invokeBotWidgetQuery({
+  chat, messageId, data, queryType,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  data: string;
+  queryType: GramJs.TypeWidgetQueryType;
+}): Promise<BotWidgetQueryAnswer> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const answer = await Promise.race([
+      invokeRequest(new GramJs.messages.GetBotWidgetQueryAnswer({
+        peer: buildInputPeer(chat.id, chat.accessHash),
+        msgId: messageId,
+        queryType,
+        data: new TextEncoder().encode(data),
+      }), {
+        shouldThrow: true,
+      }),
+      new Promise<'timeout'>((resolve) => {
+        timeout = setTimeout(() => resolve('timeout'), WIDGET_QUERY_TIMEOUT);
+      }),
+    ]);
+    if (answer === 'timeout') return { error: 'TIMEOUT' };
+
+    return { result: answer?.result };
+  } catch (err) {
+    if (err instanceof FloodWaitError) return { error: 'RATE_LIMITED' };
+    if (err instanceof RPCError && err.errorMessage === 'WIDGET_RESPONSE_TIMEOUT') return { error: 'TIMEOUT' };
+    return { error: 'FAILED' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function fetchWidgetPublicData({ chat, messageId, hash }: {
+  chat: ApiChat;
+  messageId: number;
+  hash?: string;
+}) {
+  const result = await invokeRequest(new GramJs.messages.GetWidgetPublicData({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    msgId: messageId,
+    hash: BigInt(hash || 0),
+  }));
+  if (!result) return undefined;
+
+  return {
+    period: result.period,
+    data: result instanceof GramJs.messages.WidgetPublicData ? result.data : undefined,
+    hash: result instanceof GramJs.messages.WidgetPublicData ? result.hash.toString() : undefined,
   };
 }

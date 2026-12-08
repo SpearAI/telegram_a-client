@@ -1,33 +1,48 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  useEffect, useLayoutEffect, useRef, useSignal, useState,
+import {
+  useCallback, useEffect, useLayoutEffect,
+  useRef, useSignal, useState,
 } from '../../../lib/teact/teact';
-import { getActions } from '../../../global';
+import { getActions, getGlobal } from '../../../global';
 
 import type { ApiMessage } from '../../../api/types';
+import type { GlobalState } from '../../../global/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
-import { ApiMediaFormat } from '../../../api/types';
+import type { PlaybackSource, ThreadId } from '../../../types';
+import { ApiMediaFormat, MAIN_THREAD_ID } from '../../../api/types';
 
+import { requestMutation } from '../../../lib/fasterdom/fasterdom';
 import {
   getMediaFormat,
-  getMessageMediaThumbDataUri,
   getVideoMediaHash,
   hasMessageTtl,
+  isMessageLocal,
 } from '../../../global/helpers';
-import { stopCurrentAudio } from '../../../util/audioPlayer';
+import { selectTabState } from '../../../global/selectors';
+import {
+  getPlaybackCapabilities, makeMessageTrackKeyFrom, selectCurrentTrackKey, selectPlaybackSource,
+} from '../../../global/selectors/audioPlayer';
+import { peek } from '../../../util/audioPlayback/mediaPool';
+import * as playbackController from '../../../util/audioPlayback/playbackController';
+import { registerRoundVideoContainer } from '../../../util/audioPlayback/roundVideoContainers';
 import buildClassName from '../../../util/buildClassName';
-import { formatMediaDuration } from '../../../util/dates/dateFormat';
+import { formatMediaDuration } from '../../../util/dates/duration';
 import safePlay from '../../../util/safePlay';
+import stopEvent from '../../../util/stopEvent';
 import { ROUND_VIDEO_DIMENSIONS_PX } from '../../common/helpers/mediaDimensions';
 
+import useSelector from '../../../hooks/data/useSelector';
+import useThumbnail from '../../../hooks/media/useThumbnail';
 import { useThrottledSignal } from '../../../hooks/useAsyncResolvers';
+import useAudioPlayback from '../../../hooks/useAudioPlayback';
 import useFlag from '../../../hooks/useFlag';
 import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useMediaTransition from '../../../hooks/useMediaTransition';
 import useMediaWithLoadProgress from '../../../hooks/useMediaWithLoadProgress';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 import useShowTransition from '../../../hooks/useShowTransition';
+import useRoundVideoSeek, { getRingPoint } from '../hooks/useRoundVideoSeek';
 import useBlurredMediaThumbRef from './hooks/useBlurredMediaThumbRef';
 
 import Icon from '../../common/icons/Icon';
@@ -35,11 +50,15 @@ import MediaSpoiler from '../../common/MediaSpoiler';
 import Button from '../../ui/Button';
 import OptimizedVideo from '../../ui/OptimizedVideo';
 import ProgressSpinner from '../../ui/ProgressSpinner';
+import MediaBadge from './MediaBadge';
 
 import './RoundVideo.scss';
+import styles from './media.module.scss';
 
 type OwnProps = {
   message: ApiMessage;
+  threadId?: ThreadId;
+  isInScheduled?: boolean;
   className?: string;
   canAutoLoad?: boolean;
   isDownloading?: boolean;
@@ -47,17 +66,24 @@ type OwnProps = {
   observeIntersection?: ObserveFn;
   onStop?: NoneToVoidFunction;
   onReadMedia?: NoneToVoidFunction;
+  onHideTranscription?: (isHidden: boolean) => void;
+  isTranscriptionError?: boolean;
+  canTranscribe?: boolean;
+  isTranscribed?: boolean;
+  isTranscriptionHidden?: boolean;
+  isTranscribing?: boolean;
 };
 
 const PROGRESS_CENTER = ROUND_VIDEO_DIMENSIONS_PX / 2;
 const PROGRESS_MARGIN = 6;
 const PROGRESS_CIRCUMFERENCE = (PROGRESS_CENTER - PROGRESS_MARGIN) * 2 * Math.PI;
 const PROGRESS_THROTTLE = 16; // Min period needed for `playerEl.currentTime` to update
+const SINGLE_SOURCE: PlaybackSource = { type: 'single' };
 
-let stopPrevious: NoneToVoidFunction;
-
-const RoundVideo: FC<OwnProps> = ({
+const RoundVideo = ({
   message,
+  threadId,
+  isInScheduled,
   className,
   canAutoLoad,
   isDownloading,
@@ -65,27 +91,58 @@ const RoundVideo: FC<OwnProps> = ({
   observeIntersection,
   onStop,
   onReadMedia,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const playerRef = useRef<HTMLVideoElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const circleRef = useRef<SVGCircleElement>(null);
+  isTranscriptionError,
+  isTranscribed,
+  canTranscribe,
+  onHideTranscription,
+  isTranscriptionHidden,
+  isTranscribing,
+}: OwnProps) => {
+  const {
+    cancelMediaDownload, openOneTimeMediaModal, transcribeAudio,
+    openAudioPlayer, setRoundVideoMode,
+  } = getActions();
 
-  const video = message.content.video!;
-
-  const { cancelMediaDownload, openOneTimeMediaModal } = getActions();
+  const lang = useLang();
+  const ref = useRef<HTMLDivElement>();
+  const playerRef = useRef<HTMLVideoElement>();
+  const playbackContainerRef = useRef<HTMLDivElement>();
+  const circleRef = useRef<SVGCircleElement>();
+  const progressRef = useRef<HTMLDivElement>();
+  const progressThumbRef = useRef<SVGCircleElement>();
 
   const isIntersecting = useIsIntersecting(ref, observeIntersection);
 
+  const video = message.content.video!;
+  const isScheduled = isInScheduled || message.isScheduled;
+  const trackKey = makeMessageTrackKeyFrom(message, isScheduled);
+  const hasTtl = hasMessageTtl(message);
+  const isCurrent = useSelector(useCallback(
+    (global: GlobalState) => !hasTtl && selectCurrentTrackKey(global) === trackKey,
+    [hasTtl, trackKey],
+  ));
+  const isSingle = useSelector(useCallback(
+    (global: GlobalState) => isCurrent && selectPlaybackSource(global)?.type === 'single',
+    [isCurrent],
+  ));
+  const isMuted = useSelector(useCallback(
+    (global: GlobalState) => isCurrent && Boolean(selectTabState(global).audioPlayer.isMuted),
+    [isCurrent],
+  ));
+  const isDetached = useSelector(useCallback(
+    (global: GlobalState) => isCurrent && Boolean(selectTabState(global).audioPlayer.roundVideoMode),
+    [isCurrent],
+  ));
+  const isMediaUnread = message.isMediaUnread;
+
   const [isLoadAllowed, setIsLoadAllowed] = useState(canAutoLoad);
-  const shouldLoad = Boolean(isLoadAllowed && isIntersecting);
+  const shouldLoad = Boolean((isLoadAllowed || isCurrent) && (isIntersecting || isCurrent));
   const { mediaData, loadProgress } = useMediaWithLoadProgress(
     getVideoMediaHash(video, 'inline'),
     !shouldLoad,
     getMediaFormat(video, 'inline'),
   );
+  const fullMediaData = video.blobUrl || mediaData;
 
   const { loadProgress: downloadProgress } = useMediaWithLoadProgress(
     getVideoMediaHash(video, 'download'),
@@ -94,15 +151,16 @@ const RoundVideo: FC<OwnProps> = ({
   );
 
   const [isPlayerReady, markPlayerReady] = useFlag();
-  const hasTtl = hasMessageTtl(message);
   const isInOneTimeModal = origin === 'oneTimeModal';
   const shouldRenderSpoiler = hasTtl && !isInOneTimeModal;
-  const hasThumb = Boolean(getMessageMediaThumbDataUri(message));
-  const noThumb = !hasThumb || isPlayerReady || shouldRenderSpoiler;
+  const thumbDataUri = useThumbnail(message);
+  const hasThumb = Boolean(thumbDataUri);
+  const noThumb = !hasThumb || isPlayerReady || shouldRenderSpoiler || isCurrent;
   const thumbRef = useBlurredMediaThumbRef(video, noThumb);
-  useMediaTransition(!noThumb, { ref: thumbRef });
-  const thumbDataUri = getMessageMediaThumbDataUri(message);
-  const isTransferring = (isLoadAllowed && !isPlayerReady) || isDownloading;
+  useMediaTransition({ hasMediaData: !noThumb, ref: thumbRef });
+
+  // The current circle plays in the pooled player, so its paused preview is not awaited
+  const isTransferring = (isLoadAllowed && !isPlayerReady && !(isCurrent && fullMediaData)) || isDownloading;
   const wasLoadDisabled = usePreviousDeprecated(isLoadAllowed) === false;
 
   const {
@@ -114,63 +172,174 @@ const RoundVideo: FC<OwnProps> = ({
     withShouldRender: true,
   });
 
-  const [isActivated, setIsActivated] = useState(false);
+  const [isOneTimeActivated, setIsOneTimeActivated] = useState(false);
+  const isActivated = hasTtl ? isOneTimeActivated : isCurrent;
+  const [isOneTimePaused, markOneTimePaused, unmarkOneTimePaused] = useFlag();
+  const [oneTimeCurrentTime, setOneTimeCurrentTime] = useState(0);
 
-  const [getProgress, setProgress] = useSignal(0);
+  const {
+    isPlaying, playProgress, getFrameProgress, duration, previewProgress,
+  } = useAudioPlayback({
+    trackKey: isCurrent ? trackKey : undefined,
+    mediaType: 'voice',
+    isVideo: true,
+    capabilities: getPlaybackCapabilities('message', { isSingle }),
+    originalDuration: video.duration,
+    withFrameProgress: true,
+  });
+  const isPaused = hasTtl ? isOneTimePaused : !isPlaying;
+  const currentTime = hasTtl ? oneTimeCurrentTime : Math.floor(playProgress * duration);
+  const canSeek = isActivated && isPaused && !hasTtl && !isDownloading && !isDetached;
+
+  const {
+    ref: playbackButtonRef,
+    shouldRender: shouldRenderPlaybackButton,
+  } = useShowTransition({
+    isOpen: canSeek,
+    withShouldRender: true,
+  });
+
+  const getPlayer = useLastCallback(() => {
+    const element = !hasTtl && peek(trackKey);
+    return element instanceof HTMLVideoElement ? element : playerRef.current!;
+  });
+
+  const [getOneTimeProgress, setOneTimeProgress] = useSignal(0);
+  const getProgress = hasTtl ? getOneTimeProgress : getFrameProgress;
   const getThrottledProgress = useThrottledSignal(getProgress, PROGRESS_THROTTLE);
 
   useEffect(() => {
-    if (!isActivated) {
+    if (!hasTtl || !isActivated || isPaused) {
       return;
     }
 
-    const playerEl = playerRef.current!;
-    setProgress(playerEl.currentTime / playerEl.duration);
-  }, [setProgress, isActivated, getThrottledProgress]);
+    const playerEl = getPlayer();
+    if (Number.isFinite(playerEl.duration) && playerEl.duration > 0) {
+      setOneTimeProgress(playerEl.currentTime / playerEl.duration);
+    }
+  }, [hasTtl, setOneTimeProgress, isActivated, isPaused, getThrottledProgress]);
 
   useLayoutEffect(() => {
     if (!isActivated || !circleRef.current) {
       return;
     }
 
-    const strokeDashOffset = PROGRESS_CIRCUMFERENCE - getThrottledProgress() * PROGRESS_CIRCUMFERENCE;
+    const progress = getThrottledProgress();
+    const strokeDashOffset = PROGRESS_CIRCUMFERENCE - progress * PROGRESS_CIRCUMFERENCE;
     circleRef.current.setAttribute('stroke-dashoffset', strokeDashOffset.toString());
-  }, [isActivated, getThrottledProgress]);
+    const thumb = progressThumbRef.current;
+    if (thumb) {
+      const { x, y } = getRingPoint(progress, PROGRESS_CENTER, PROGRESS_CENTER - PROGRESS_MARGIN);
+      thumb.setAttribute('cx', String(x));
+      thumb.setAttribute('cy', String(y));
+    }
+  }, [isActivated, canSeek, getThrottledProgress]);
 
-  const shouldPlay = Boolean(mediaData && isIntersecting);
+  const {
+    handleSeekStart, handleSeekMove, handleSeekEnd, handleSeekCancel, handleSeekKeyDown,
+  } = useRoundVideoSeek({
+    ref: progressRef, trackKey, canSeek, getProgress, previewProgress,
+  });
+
+  const shouldPlay = Boolean(fullMediaData && isIntersecting && (hasTtl || !isActivated));
 
   const stopPlaying = useLastCallback(() => {
-    if (!playerRef.current) {
+    setIsOneTimeActivated(false);
+    unmarkOneTimePaused();
+    setOneTimeProgress(0);
+    const playerEl = playerRef.current;
+    if (!playerEl) return;
+
+    requestMutation(() => {
+      if (playerRef.current !== playerEl) return;
+
+      playerEl.muted = true;
+      playerEl.loop = true;
+      playerEl.playbackRate = 1;
+      if (isIntersecting) safePlay(playerEl);
+    });
+  });
+
+  useLayoutEffect(() => {
+    if (hasTtl) return undefined;
+
+    return registerRoundVideoContainer(trackKey, playbackContainerRef.current!);
+  }, [hasTtl, trackKey]);
+
+  useLayoutEffect(() => {
+    if (isActivated) return;
+
+    unmarkOneTimePaused();
+    setOneTimeProgress(0);
+  }, [isActivated, setOneTimeProgress]);
+
+  useLayoutEffect(() => {
+    const playerEl = playerRef.current;
+    if (hasTtl || !isActivated || !playerEl) return;
+
+    // Rewind the covered preview in advance so it resumes from the first frame after playback
+    playerEl.pause();
+    playerEl.currentTime = 0;
+  }, [hasTtl, isActivated, fullMediaData]);
+
+  const togglePlaying = useLastCallback(() => {
+    if (!hasTtl) {
+      if (isActivated && playbackController.getState().trackKey === trackKey) {
+        playbackController.togglePlayPause();
+        return;
+      }
+
+      if (!fullMediaData) return;
+
+      if (!isActivated) {
+        playerRef.current!.pause();
+      }
+
+      let source = isActivated ? selectPlaybackSource(getGlobal()) : undefined;
+      if (!isActivated || !source) {
+        source = isScheduled || isMessageLocal(message) ? SINGLE_SOURCE : {
+          type: 'chat', chatId: message.chatId, threadId: threadId ?? MAIN_THREAD_ID, mediaType: 'voice',
+        };
+      }
+      if (!isActivated) {
+        // A circle started from the chat plays in place, even if the previous one was enlarged
+        if (selectTabState(getGlobal()).audioPlayer.roundVideoMode) setRoundVideoMode({ mode: undefined });
+        openAudioPlayer({
+          item: {
+            type: 'message', chatId: message.chatId, messageId: message.id,
+            threadId: threadId ?? MAIN_THREAD_ID, isScheduled,
+          },
+          source,
+        });
+      }
+      playbackController.playTrack(trackKey, fullMediaData, {
+        mediaType: 'voice', isVideo: true, duration: video.duration,
+        capabilities: getPlaybackCapabilities('message', { isSingle: source.type === 'single' }),
+      });
       return;
     }
 
-    setIsActivated(false);
-    setProgress(0);
-    safePlay(playerRef.current);
-  });
-
-  const capturePlaying = useLastCallback(() => {
-    stopPrevious?.();
-    stopPrevious = stopPlaying;
-  });
-
-  const togglePlaying = useLastCallback(() => {
-    const playerEl = playerRef.current!;
+    const playerEl = getPlayer();
     if (isActivated) {
       if (playerEl.paused) {
         safePlay(playerEl);
-        stopCurrentAudio();
+        playbackController.stopCurrentAudio();
       } else {
         playerEl.pause();
       }
     } else {
-      capturePlaying();
       // Pause is a workaround for iOS Safari – otherwise it stops video after several frames
       playerEl.pause();
       playerEl.currentTime = 0;
       safePlay(playerEl);
-      stopCurrentAudio();
-      setIsActivated(true);
+      playbackController.stopCurrentAudio();
+      setIsOneTimeActivated(true);
+    }
+  });
+
+  const handleEnded = useLastCallback(() => {
+    if (hasTtl) {
+      (onStop ?? stopPlaying)();
     }
   });
 
@@ -181,8 +350,17 @@ const RoundVideo: FC<OwnProps> = ({
     togglePlaying();
   }, [isInOneTimeModal]);
 
-  const handleClick = useLastCallback(() => {
-    if (!mediaData) {
+  const handleClick = useLastCallback((event) => {
+    if (event.target.closest('.transcribe-button')) {
+      return;
+    }
+
+    if (isDetached) {
+      setRoundVideoMode({ mode: undefined });
+      return;
+    }
+
+    if (!fullMediaData && !isCurrent) {
       setIsLoadAllowed((isAllowed) => !isAllowed);
 
       return;
@@ -202,9 +380,30 @@ const RoundVideo: FC<OwnProps> = ({
     togglePlaying();
   });
 
-  const handleTimeUpdate = useLastCallback((e: React.UIEvent<HTMLVideoElement>) => {
-    const playerEl = e.currentTarget;
-    setProgress(playerEl.currentTime / playerEl.duration);
+  useEffect(() => {
+    if (hasTtl && onReadMedia && isMediaUnread && isActivated) {
+      onReadMedia();
+    }
+  }, [hasTtl, isActivated, isMediaUnread, onReadMedia]);
+
+  const handleTimeUpdate = useLastCallback(() => {
+    const playerEl = getPlayer();
+    if (!Number.isFinite(playerEl.duration) || playerEl.duration <= 0) return;
+
+    setOneTimeProgress(playerEl.currentTime / playerEl.duration);
+    setOneTimeCurrentTime(Math.floor(playerEl.currentTime));
+  });
+
+  const handlePause = useLastCallback(() => {
+    if (isActivated) markOneTimePaused();
+  });
+
+  const handleTranscribe = useLastCallback(() => {
+    transcribeAudio({ chatId: message.chatId, messageId: message.id });
+  });
+
+  const handleUpscale = useLastCallback(() => {
+    setRoundVideoMode({ mode: 'large' });
   });
 
   function renderPlayWrapper() {
@@ -216,21 +415,34 @@ const RoundVideo: FC<OwnProps> = ({
           size="smaller"
           className="play"
           nonInteractive
-        >
-          <Icon name="play" />
-        </Button>
-        <Icon name="view-once" />
+          iconName="play"
+          iconClassName="play-icon"
+        />
+        <Icon name="view-once" className="view-once-icon" />
       </div>
     );
   }
 
+  const handleButtonClick = useLastCallback(() => {
+    if ((isTranscribed || isTranscriptionError) && onHideTranscription) {
+      onHideTranscription(!isTranscriptionHidden);
+    } else if (!isTranscribing) {
+      handleTranscribe();
+    }
+  });
+
   return (
     <div
       ref={ref}
-      className={buildClassName('RoundVideo', 'media-inner', isInOneTimeModal && 'non-interactive', className)}
+      className={buildClassName(
+        'RoundVideo',
+        'media-inner',
+        isInOneTimeModal && 'non-interactive',
+        className,
+      )}
       onClick={handleClick}
     >
-      {mediaData && (
+      {(fullMediaData || !hasTtl) && (
         <div className="video-wrapper">
           {shouldRenderSpoiler && (
             <MediaSpoiler
@@ -241,23 +453,29 @@ const RoundVideo: FC<OwnProps> = ({
               className="media-spoiler"
             />
           )}
-          <OptimizedVideo
-            canPlay={shouldPlay}
-            ref={playerRef}
-            src={mediaData}
-            className="full-media"
-            width={ROUND_VIDEO_DIMENSIONS_PX}
-            height={ROUND_VIDEO_DIMENSIONS_PX}
-            autoPlay={!shouldRenderSpoiler}
-            disablePictureInPicture
-            muted={!isActivated}
-            loop={!isActivated}
-            playsInline
-            isPriority
-            onEnded={isActivated ? onStop ?? stopPlaying : undefined}
-            onTimeUpdate={isActivated ? handleTimeUpdate : undefined}
-            onReady={markPlayerReady}
-          />
+          {fullMediaData && (
+            <OptimizedVideo
+              canPlay={shouldPlay}
+              ref={playerRef}
+              src={fullMediaData}
+              className="full-media"
+              width={ROUND_VIDEO_DIMENSIONS_PX}
+              height={ROUND_VIDEO_DIMENSIONS_PX}
+              autoPlay={!shouldRenderSpoiler}
+              disablePictureInPicture
+              muted={!hasTtl || !isActivated}
+              defaultMuted
+              loop={!hasTtl || !isActivated}
+              playsInline
+              isPriority
+              onEnded={hasTtl && isActivated ? handleEnded : undefined}
+              onTimeUpdate={hasTtl && isActivated ? handleTimeUpdate : undefined}
+              onPlay={hasTtl ? unmarkOneTimePaused : undefined}
+              onPause={hasTtl ? handlePause : undefined}
+              onReady={markPlayerReady}
+            />
+          )}
+          {!hasTtl && <div ref={playbackContainerRef} className="round-video-host" />}
         </div>
       )}
       {!shouldRenderSpoiler && (
@@ -267,7 +485,24 @@ const RoundVideo: FC<OwnProps> = ({
           style={`width: ${ROUND_VIDEO_DIMENSIONS_PX}px; height: ${ROUND_VIDEO_DIMENSIONS_PX}px`}
         />
       )}
-      <div className="progress">
+      <div
+        ref={progressRef}
+        className="progress"
+        role={canSeek ? 'slider' : undefined}
+        tabIndex={canSeek ? 0 : undefined}
+        aria-label={canSeek ? lang('AttachVideoMessage') : undefined}
+        aria-valuemin={canSeek ? 0 : undefined}
+        aria-valuemax={canSeek ? video.duration : undefined}
+        aria-valuenow={canSeek ? currentTime : undefined}
+        aria-valuetext={canSeek ? formatMediaDuration(currentTime) : undefined}
+        onPointerDown={handleSeekStart}
+        onPointerMove={handleSeekMove}
+        onPointerUp={handleSeekEnd}
+        onPointerCancel={handleSeekCancel}
+        onLostPointerCapture={handleSeekCancel}
+        onKeyDown={handleSeekKeyDown}
+        onClick={stopEvent}
+      >
         {isActivated && (
           <svg width={ROUND_VIDEO_DIMENSIONS_PX} height={ROUND_VIDEO_DIMENSIONS_PX}>
             <circle
@@ -280,23 +515,89 @@ const RoundVideo: FC<OwnProps> = ({
               stroke-dasharray={PROGRESS_CIRCUMFERENCE}
               stroke-dashoffset={PROGRESS_CIRCUMFERENCE}
             />
+            {canSeek && (
+              <>
+                <circle
+                  className="progress-hit-area"
+                  cx={PROGRESS_CENTER}
+                  cy={PROGRESS_CENTER}
+                  r={PROGRESS_CENTER - PROGRESS_MARGIN}
+                />
+                <circle ref={progressThumbRef} className="progress-thumb" r="4" />
+              </>
+            )}
           </svg>
         )}
       </div>
       {shouldRenderSpinner && (
-        <div ref={spinnerRef} className="media-loading">
+        <div ref={spinnerRef} className={buildClassName('media-loading', styles.loading)}>
           <ProgressSpinner progress={isDownloading ? downloadProgress : loadProgress} />
         </div>
       )}
+      {shouldRenderPlaybackButton && (
+        // Button drops its transitions while pressed, so the fade runs on the wrapper
+        <div ref={playbackButtonRef}>
+          <Button
+            className="playback-button"
+            color="dark"
+            round
+            iconName="play"
+            ariaLabel={lang('AccActionPlay')}
+            noFastClick
+            shouldStopPropagation
+            onClick={togglePlaying}
+          />
+        </div>
+      )}
       {shouldRenderSpoiler && !shouldRenderSpinner && renderPlayWrapper()}
-      {!mediaData && !isLoadAllowed && (
-        <i className="icon icon-download" />
+      {!fullMediaData && !isLoadAllowed && !isCurrent && (
+        <Icon name="download" className={buildClassName(styles.controlButton, styles.downloadButton)} />
       )}
       {!isInOneTimeModal && (
-        <div className="message-media-duration">
-          {isActivated ? formatMediaDuration(playerRef.current!.currentTime) : formatMediaDuration(video.duration)}
-          {(!isActivated || playerRef.current!.paused) && <Icon name="muted" />}
-        </div>
+        <MediaBadge
+          className={buildClassName(
+            'message-media-duration', isMediaUnread && 'unread',
+          )}
+        >
+          {isActivated ? formatMediaDuration(currentTime) : formatMediaDuration(video.duration)}
+          {(!isActivated || isPaused || isMuted) && <Icon name="muted" className="muted-icon" />}
+        </MediaBadge>
+      )}
+      {isActivated && !hasTtl && !isDetached && (
+        <Button
+          className="upscale-button"
+          ariaLabel={lang('AccSwitchToFullscreen')}
+          noFastClick
+          shouldStopPropagation
+          onClick={handleUpscale}
+        >
+          <Icon name="fullscreen" />
+        </Button>
+      )}
+      {canTranscribe && (
+        <Button
+          onClick={handleButtonClick}
+          className="transcribe-button"
+        >
+          {isTranscribed || isTranscriptionError ? <Icon name="down" /> : <Icon name="transcribe" />}
+          {isTranscribing && (
+            <svg viewBox="0 0 32 24" className="loading-svg">
+              <rect
+                className="loading-rect"
+                fill="transparent"
+                width="32"
+                height="24"
+                stroke-width="3"
+                stroke-linejoin="round"
+                rx="6"
+                ry="6"
+                stroke="white"
+                stroke-dashoffset="1"
+                stroke-dasharray="32,68"
+              />
+            </svg>
+          )}
+        </Button>
       )}
     </div>
   );

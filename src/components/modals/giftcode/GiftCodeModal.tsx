@@ -1,4 +1,4 @@
-import React, { memo, useMemo } from '../../../lib/teact/teact';
+import { memo, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiPeer } from '../../../api/types';
@@ -7,18 +7,19 @@ import type { TabState } from '../../../global/types';
 import { TME_LINK_PREFIX } from '../../../config';
 import { selectChatMessage, selectSender } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../util/dates/dateFormat';
+import { formatCountdownDays } from '../../../util/dates/duration';
+import { formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
 import renderText from '../../common/helpers/renderText';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import LinkField from '../../common/LinkField';
 import TableInfoModal, { type TableData } from '../common/TableInfoModal';
 
 import styles from './GiftCodeModal.module.scss';
 
-import PremiumLogo from '../../../assets/premium/PremiumLogo.svg';
+import PremiumLogo from '../../../assets/premium/PremiumStar.svg';
 
 export type OwnProps = {
   modal: TabState['giftCodeModal'];
@@ -39,7 +40,8 @@ const GiftCodeModal = ({
   const {
     closeGiftCodeModal, applyGiftCode, focusMessage,
   } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
+
   const isOpen = Boolean(modal);
 
   const canUse = (!modal?.info.toId || modal?.info.toId === currentUserId) && !modal?.info.usedAt;
@@ -70,28 +72,43 @@ const GiftCodeModal = ({
     const header = (
       <>
         <img src={PremiumLogo} alt="" className={styles.logo} />
-        <p className={styles.centered}>{renderText(lang('lng_gift_link_about'), ['simple_markdown'])}</p>
-        <LinkField title="BoostingGiftLink" link={`${TME_LINK_PREFIX}/${GIFTCODE_PATH}/${slug}`} />
+        <p className={styles.centered}>{renderText(lang('GiftLinkAbout'), ['simple_markdown'])}</p>
+        <LinkField titleKey="BoostingGiftLink" link={`${TME_LINK_PREFIX}/${GIFTCODE_PATH}/${slug}`} />
       </>
     );
 
-    const tableData = [
+    const tableData: TableData = [
       [lang('BoostingFrom'), fromId ? { chatId: fromId } : lang('BoostingNoRecipient')],
       [lang('BoostingTo'), info.toId ? { chatId: info.toId } : lang('BoostingNoRecipient')],
-      [lang('BoostingGift'), lang('BoostingTelegramPremiumFor', lang('Months', info.months, 'i'))],
-      [lang('BoostingReason'), (
-        <span className={buildClassName(info.giveawayMessageId && styles.clickable)} onClick={handleOpenGiveaway}>
-          {info.isFromGiveaway && !info.toId ? lang('BoostingIncompleteGiveaway')
-            : lang(info.isFromGiveaway ? 'BoostingGiveaway' : 'BoostingYouWereSelected')}
-        </span>
-      )],
-      [lang('BoostingDate'), formatDateTimeToString(info.date * 1000, lang.code, true)],
-    ] satisfies TableData;
+      [lang('BoostingGift'), lang('BoostingTelegramPremiumFor', { duration: formatCountdownDays(lang, info.days) })],
+    ];
+    if (info.isFromGiveaway) {
+      tableData.push([
+        lang('BoostingReason'),
+        (
+          <span
+            className={buildClassName(info.giveawayMessageId && styles.clickable)}
+            onClick={handleOpenGiveaway}
+          >
+            {info.isFromGiveaway && !info.toId
+              ? lang('BoostingIncompleteGiveaway')
+              : lang('BoostingGiveaway')}
+          </span>
+        ),
+      ]);
+    }
+    tableData.push([
+      lang('BoostingDate'),
+      formatDateTime(lang, secondsToDate(info.date), { date: 'short', time: 'short' }),
+    ]);
 
     const footer = (
       <span className={styles.centered}>
         {renderText(
-          info.usedAt ? lang('BoostingUsedLinkDate', formatDateTimeToString(info.usedAt * 1000, lang.code, true))
+          info.usedAt ? lang(
+            'BoostingUsedLinkDate',
+            { date: formatDateTime(lang, secondsToDate(info.usedAt), { date: 'short', time: 'short' }) },
+          )
             : lang('BoostingSendLinkToAnyone'),
           ['simple_markdown'],
         )}
@@ -110,7 +127,7 @@ const GiftCodeModal = ({
   return (
     <TableInfoModal
       isOpen={isOpen}
-      title={lang('lng_gift_link_title')}
+      title={lang('GiftLinkTitle')}
       tableData={modalData.tableData}
       header={modalData.header}
       footer={modalData.footer}
@@ -122,7 +139,7 @@ const GiftCodeModal = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { modal }): StateProps => {
+  (global, { modal }): Complete<StateProps> => {
     const { message } = modal || {};
     const chatMessage = message && selectChatMessage(global, message.chatId, message.messageId);
     const sender = chatMessage && selectSender(global, chatMessage);

@@ -1,76 +1,121 @@
-import type { FC, TeactNode } from '../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../lib/teact/teact';
+import type { TeactNode } from '../../../lib/teact/teact';
+import { memo, useMemo } from '../../../lib/teact/teact';
 
-import type { ApiKeyboardButton, ApiMessage } from '../../../api/types';
-import type { ActionPayloads } from '../../../global/types';
+import type { ApiKeyboardButton } from '../../../api/types';
 
 import { RE_TME_LINK } from '../../../config';
+import { isButtonUnsupported, isKeyboardButtonUnsupportedForEphemeral } from '../../../global/helpers';
+import buildClassName from '../../../util/buildClassName';
 import renderKeyboardButtonText from '../composer/helpers/renderKeyboardButtonText';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
+import CustomEmoji from '../../common/CustomEmoji';
 import Icon from '../../common/icons/Icon';
 import Button from '../../ui/Button';
 
-import './InlineButtons.scss';
+import styles from './InlineButtons.module.scss';
 
 type OwnProps = {
-  message: ApiMessage;
-  onClick: (payload: ActionPayloads['clickBotInlineButton']) => void;
+  className?: string;
+  inlineButtons: ApiKeyboardButton[][];
+  isEphemeral?: boolean;
+  isReceipt?: boolean;
+  onClick: (payload: ApiKeyboardButton) => void;
 };
 
-const InlineButtons: FC<OwnProps> = ({ message, onClick }) => {
-  const lang = useOldLang();
+const ICON_SIZE = 16;
+
+const InlineButtons = ({ className, inlineButtons, isEphemeral, isReceipt, onClick }: OwnProps) => {
+  const lang = useLang();
 
   const renderIcon = (button: ApiKeyboardButton) => {
-    const { type } = button;
+    const { type } = button.action;
     switch (type) {
       case 'url': {
-        if (!RE_TME_LINK.test(button.url)) {
-          return <Icon className="corner-icon" name="arrow-right" />;
+        const { url } = button.action;
+        const isTelegramLink = RE_TME_LINK.test(url);
+
+        if (isTelegramLink && url.includes('?startapp')) {
+          return <Icon className={styles.cornerIcon} name="webapp" />;
+        } else if (!isTelegramLink) {
+          return <Icon className={styles.cornerIcon} name="arrow-right" />;
         }
-        break;
+
+        return;
       }
       case 'urlAuth':
-        return <Icon className="corner-icon" name="arrow-right" />;
+        return <Icon className={styles.cornerIcon} name="arrow-right" />;
       case 'buy':
-      case 'receipt':
-        return <Icon className="corner-icon" name="card" />;
+        return <Icon className={styles.cornerIcon} name="card" />;
       case 'switchBotInline':
-        return <Icon className="corner-icon" name="share-filled" />;
+        return <Icon className={styles.cornerIcon} name="share-filled" />;
       case 'webView':
       case 'simpleWebView':
-        return <Icon className="corner-icon" name="webapp" />;
+        return <Icon className={styles.cornerIcon} name="webapp" />;
       case 'copy':
-        return <Icon className="corner-icon" name="copy" />;
+        return <Icon className={styles.cornerIcon} name="copy" />;
+      case 'suggestedMessage':
+        if (button.action.buttonType === 'suggestChanges') {
+          return <Icon className={styles.leftIcon} name="edit" />;
+        }
+        if (button.action.buttonType === 'approve') {
+          return <Icon className={styles.leftIcon} name="check" />;
+        }
+        if (button.action.buttonType === 'decline') {
+          return <Icon className={styles.leftIcon} name="close" />;
+        }
+        break;
+      case 'giftOffer':
+        if (button.action.buttonType === 'accept') {
+          return <Icon className={styles.leftIcon} name="check" />;
+        }
+        if (button.action.buttonType === 'reject') {
+          return <Icon className={styles.leftIcon} name="close" />;
+        }
+        break;
     }
-    return undefined;
+
+    return;
   };
 
   const buttonTexts = useMemo(() => {
     const texts: TeactNode[][] = [];
-    message.inlineButtons!.forEach((row) => {
-      texts.push(row.map((button) => renderKeyboardButtonText(lang, button)));
+    inlineButtons.forEach((row) => {
+      texts.push(row.map((button) => renderKeyboardButtonText(lang, button, isReceipt)));
     });
     return texts;
-  }, [lang, message.inlineButtons]);
+  }, [lang, inlineButtons, isReceipt]);
 
   return (
-    <div className="InlineButtons">
-      {message.inlineButtons!.map((row, i) => (
-        <div className="row">
+    <div className={buildClassName(styles.root, className)}>
+      {inlineButtons.map((row, i) => (
+        <div className={styles.row}>
           {row.map((button, j) => (
             <Button
+              className={buildClassName(
+                styles.button, button.style?.type && styles[`${button.style.type}Tint`],
+              )}
               size="tiny"
               ripple
-              disabled={button.type === 'unsupported'}
-              // eslint-disable-next-line react/jsx-no-bind
-              onClick={() => onClick({ chatId: message.chatId, messageId: message.id, button })}
+              noForcedUpperCase
+              disabled={isButtonUnsupported(button.action)
+                || (isEphemeral && isKeyboardButtonUnsupportedForEphemeral(button))
+                || (button.action.type === 'suggestedMessage' && button.action.disabled)}
+              onClick={() => onClick(button)}
+              testId={`inline-button-${button.action.type}`}
             >
-              <span className="inline-button-text">
+              {renderIcon(button)}
+              <span className={styles.inlineButtonText}>
+                {button.style?.iconId && (
+                  <CustomEmoji
+                    className={styles.customEmojiIcon}
+                    documentId={button.style.iconId}
+                    size={ICON_SIZE}
+                  />
+                )}
                 {buttonTexts[i][j]}
               </span>
-              {renderIcon(button)}
             </Button>
           ))}
         </div>

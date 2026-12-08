@@ -1,14 +1,10 @@
-import type { RefObject } from '../lib/teact/teact';
+import type { ElementRef } from '../lib/teact/teact';
 import { useLayoutEffect, useRef, useSignal } from '../lib/teact/teact';
 import { addExtraClass, toggleExtraClass } from '../lib/teact/teact-dom';
 
-import type { Signal } from '../util/signals';
-
 import { requestMeasure } from '../lib/fasterdom/fasterdom';
-import useDerivedSignal from './useDerivedSignal';
-import useDerivedState from './useDerivedState';
+import useForceUpdate from './useForceUpdate';
 import useLastCallback from './useLastCallback';
-import { useStateRef } from './useStateRef';
 import useSyncEffect from './useSyncEffect';
 import useSyncEffectWithPrevDeps from './useSyncEffectWithPrevDeps';
 
@@ -16,13 +12,14 @@ const CLOSE_DURATION = 350;
 
 type BaseHookParams<RefType extends HTMLElement> = {
   isOpen: boolean | undefined;
-  ref?: RefObject<RefType | null>;
+  ref?: ElementRef<RefType>;
   noMountTransition?: boolean;
   noOpenTransition?: boolean;
   noCloseTransition?: boolean;
   closeDuration?: number;
   className?: string | false;
   prefix?: string;
+  shouldForceOpen?: boolean;
   onCloseAnimationEnd?: NoneToVoidFunction;
 };
 
@@ -30,16 +27,15 @@ export type HookParams<RefType extends HTMLElement> = BaseHookParams<RefType> & 
   withShouldRender?: never;
 };
 
-type HookParamsWithShouldRender<RefType extends HTMLElement> = BaseHookParams<RefType> & {
+export type HookParamsWithShouldRender<RefType extends HTMLElement> = BaseHookParams<RefType> & {
   withShouldRender: true;
 };
 
-type HookResult<RefType extends HTMLElement> = {
-  ref: RefObject<RefType | null>;
-  getIsClosing: Signal<boolean>;
+export type HookResult<RefType extends HTMLElement> = {
+  ref: ElementRef<RefType>;
 };
 
-type HookResultWithShouldRender<RefType extends HTMLElement> = HookResult<RefType> & {
+export type HookResultWithShouldRender<RefType extends HTMLElement> = HookResult<RefType> & {
   shouldRender: boolean;
 };
 
@@ -49,11 +45,21 @@ type State =
   | 'open'
   | 'closing';
 
+type AppliedClassNames = {
+  element: HTMLElement;
+  state: State | undefined;
+  className: string | false;
+  prefix: string;
+};
+
+/**
+ * Use for showing and hiding small elements with transitions. For large elements, use {@link useMediaTransition}.
+ */
 export default function useShowTransition<RefType extends HTMLElement = HTMLDivElement>(
-  params: HookParams<RefType>
+  params: HookParams<RefType>,
 ): HookResult<RefType>;
 export default function useShowTransition<RefType extends HTMLElement = HTMLDivElement>(
-  params: HookParamsWithShouldRender<RefType>
+  params: HookParamsWithShouldRender<RefType>,
 ): HookResultWithShouldRender<RefType>;
 export default function useShowTransition<RefType extends HTMLElement = HTMLDivElement>(
   params: HookParams<RefType> | HookParamsWithShouldRender<RefType>,
@@ -66,21 +72,24 @@ export default function useShowTransition<RefType extends HTMLElement = HTMLDivE
     closeDuration = CLOSE_DURATION,
     className = 'fast',
     prefix = '',
+    shouldForceOpen,
     onCloseAnimationEnd,
   } = params;
+  const withShouldRender = 'withShouldRender' in params && params.withShouldRender;
 
-  // eslint-disable-next-line no-null/no-null
-  const localRef = useRef<RefType>(null);
+  const localRef = useRef<RefType>();
   const ref = params.ref || localRef;
   const closingTimeoutRef = useRef<number>();
+  const appliedRef = useRef<AppliedClassNames>();
   const [getState, setState] = useSignal<State | undefined>();
-  const optionsRef = useStateRef({
-    closeDuration, noMountTransition, noOpenTransition, noCloseTransition,
-  });
+  const forceUpdate = useForceUpdate();
   const onCloseEndLast = useLastCallback(onCloseAnimationEnd);
 
   useSyncEffectWithPrevDeps(([prevIsOpen]) => {
-    const options = optionsRef.current;
+    if (shouldForceOpen) {
+      setState('open');
+      return;
+    }
 
     if (isOpen) {
       if (closingTimeoutRef.current) {
@@ -88,36 +97,54 @@ export default function useShowTransition<RefType extends HTMLElement = HTMLDivE
         closingTimeoutRef.current = undefined;
       }
 
-      if (options.noOpenTransition || (prevIsOpen === undefined && options.noMountTransition)) {
+      if (noOpenTransition || (prevIsOpen === undefined && noMountTransition)) {
         setState('open');
       } else {
         setState('scheduled-open');
         requestMeasure(() => {
-          setState('open');
+          // A close before the measure cancels the opening
+          if (getState() === 'scheduled-open') setState('open');
         });
       }
-    } else if (prevIsOpen === undefined || options.noCloseTransition) {
+    } else if (prevIsOpen === undefined || noCloseTransition) {
       setState('closed');
     } else {
       setState('closing');
 
       closingTimeoutRef.current = window.setTimeout(() => {
         setState('closed');
+        // `shouldRender` is read from the state during render
+        if (withShouldRender) forceUpdate();
         onCloseEndLast();
-      }, options.closeDuration);
+      }, closeDuration);
     }
-  }, [isOpen]);
+  }, [isOpen, shouldForceOpen]);
 
   const applyClassNames = useLastCallback(() => {
     const element = ref.current;
-    if (!element) return;
+    if (!element) {
+      appliedRef.current = undefined;
+      return;
+    }
+
+    const state = getState();
+    const applied = appliedRef.current;
+    if (
+      applied?.element === element && applied.state === state
+      && applied.className === className && applied.prefix === prefix
+    ) {
+      return;
+    }
+
+    appliedRef.current = {
+      element, state, className, prefix,
+    };
 
     if (className !== false) {
       addExtraClass(element, 'opacity-transition');
       addExtraClass(element, className);
     }
 
-    const state = getState();
     const shouldRender = state !== 'closed';
     const hasOpenClass = state === 'open';
     const isClosing = state === 'closing';
@@ -140,17 +167,5 @@ export default function useShowTransition<RefType extends HTMLElement = HTMLDivE
 
   useLayoutEffect(applyClassNames, [applyClassNames, getState]);
 
-  const withShouldRender = 'withShouldRender' in params && params.withShouldRender;
-  const shouldRender = useDerivedState(
-    () => (withShouldRender && getState() !== 'closed'),
-    [withShouldRender, getState],
-  );
-
-  const getIsClosing = useDerivedSignal(() => getState() === 'closing', [getState]);
-
-  if (withShouldRender) {
-    return { ref, shouldRender, getIsClosing };
-  }
-
-  return { ref, getIsClosing };
+  return withShouldRender ? { ref, shouldRender: getState() !== 'closed' } : { ref };
 }

@@ -1,11 +1,10 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiMessage, ApiPeer } from '../../../api/types';
-import type { ISettings } from '../../../types';
+import type { ThemeKey } from '../../../types';
 
 import { requestMutation } from '../../../lib/fasterdom/fasterdom';
 import {
@@ -14,7 +13,8 @@ import {
   isGeoLiveExpired,
 } from '../../../global/helpers';
 import buildClassName from '../../../util/buildClassName';
-import { formatCountdownShort, formatLastUpdated } from '../../../util/dates/dateFormat';
+import { formatCountdownShort } from '../../../util/dates/duration';
+import { formatRecentTimestamp, secondsToDate } from '../../../util/localization/dateFormat';
 import {
   getMetersPerPixel, getVenueColor, getVenueIconUrl,
 } from '../../../util/map';
@@ -23,9 +23,9 @@ import { getServerTime } from '../../../util/serverTime';
 import useInterval from '../../../hooks/schedulers/useInterval';
 import useTimeout from '../../../hooks/schedulers/useTimeout';
 import useForceUpdate from '../../../hooks/useForceUpdate';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 import useDevicePixelRatio from '../../../hooks/window/useDevicePixelRatio';
 
@@ -40,8 +40,8 @@ const TIMER_RADIUS = 12;
 const TIMER_CIRCUMFERENCE = TIMER_RADIUS * 2 * Math.PI;
 const MOVE_THRESHOLD = 0.0001; // ~11m
 const DEFAULT_MAP_CONFIG = {
-  width: 400,
-  height: 300,
+  width: 480,
+  height: 360,
   zoom: 16,
 };
 
@@ -50,19 +50,17 @@ type OwnProps = {
   peer?: ApiPeer;
   isInSelectMode?: boolean;
   isSelected?: boolean;
-  theme: ISettings['theme'];
+  theme: ThemeKey;
 };
 
-const Location: FC<OwnProps> = ({
+const Location = ({
   message,
   peer,
-}) => {
+}: OwnProps) => {
   const { openMapModal } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const countdownRef = useRef<HTMLDivElement>(null);
-  const lang = useOldLang();
+  const ref = useRef<HTMLDivElement>();
+  const countdownRef = useRef<HTMLDivElement>();
+  const lang = useLang();
   const forceUpdate = useForceUpdate();
 
   const location = getMessageLocation(message)!;
@@ -161,7 +159,7 @@ const Location: FC<OwnProps> = ({
         <div className="location-info">
           <div className="location-info-title">{lang('AttachLiveLocation')}</div>
           <div className="location-info-subtitle">
-            {formatLastUpdated(lang, serverTime, message.editDate)}
+            {formatRecentTimestamp(lang, secondsToDate(message.editDate ?? message.date), { context: 'location' })}
           </div>
           {!isExpired && (
             <div className="geo-countdown" ref={countdownRef}>
@@ -186,14 +184,13 @@ const Location: FC<OwnProps> = ({
   }
 
   function renderMap() {
-    if (!mapBlobUrl) return <Skeleton width={width} height={height} />;
+    if (!mapBlobUrl) return <Skeleton animation="pulse" />;
     return (
       <img
         className="full-media map"
         src={mapBlobUrl}
-        alt="Location on a map"
+        alt={lang('MediaLocaltionImageAlt')}
         draggable={false}
-        style={`width: ${DEFAULT_MAP_CONFIG.width}px; height: ${DEFAULT_MAP_CONFIG.height}px;`}
       />
     );
   }

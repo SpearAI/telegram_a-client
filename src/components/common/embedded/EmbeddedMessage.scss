@@ -1,53 +1,35 @@
 @use "sass:map";
-@use "../../../styles/mixins";
 @use "../../../styles/icons";
 
 .EmbeddedMessage {
-  --hover-opacity: 0;
-  --hover-background-color: white;
+  --ripple-color: rgba(0, 0, 0, 0.08);
 
+  cursor: var(--custom-cursor, pointer);
+
+  position: relative;
+
+  overflow: hidden;
   display: flex;
   align-items: center;
+
+  margin-bottom: 0.0625rem;
+  padding-block: 0.1875rem;
+  border-radius: var(--border-radius-messages-small);
+
   font-size: calc(var(--message-text-size, 1rem) - 0.125rem);
   line-height: 1.125rem;
-  margin-bottom: 0.0625rem;
-  padding: 0.1875rem 0.375rem 0.1875rem 0.1875rem;
-  border-radius: var(--border-radius-messages-small);
-  position: relative;
-  overflow: hidden;
-  cursor: var(--custom-cursor, pointer);
+  color: var(--color-text);
 
   background-color: var(--accent-background-color);
 
-  --ripple-color: rgba(0, 0, 0, 0.08);
+  transition: background-color var(--message-color-transition-duration, 0.15s);
 
   html.theme-dark & {
     --ripple-color: rgba(255, 255, 255, 0.08);
-    --hover-background-color: black;
   }
 
   &:hover {
-    --hover-opacity: 0.15;
-
-    html.theme-dark & {
-      --hover-opacity: 0.08;
-    }
-  }
-
-  .hover-effect {
-    transition: opacity 0.15s;
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background-color: var(--hover-background-color);
-
-    opacity: var(--hover-opacity);
-
-    pointer-events: none;
-    z-index: 2;
+    background-color: var(--accent-background-active-color);
   }
 
   body.no-page-transitions & {
@@ -56,16 +38,34 @@
     }
   }
 
+  .suggested-price-star-icon {
+    margin-left: 0rem;
+    text-indent: 0rem;
+  }
+
+  .suggested-price-ton-icon {
+    margin-left: 0rem;
+    text-indent: 0rem;
+  }
+
   &--background-icons {
     margin: -0.1875rem -0.375rem -0.1875rem -0.1875rem;
   }
 
   .custom-shape & {
-    --accent-color: white;
+    --peer-color-wrapper-bar-color: var(--accent-color);
+    --accent-color: var(--message-service-text);
+    --message-accent: var(--message-service-text);
+    --color-text: var(--message-service-text);
+    --color-text-secondary: var(--message-service-text);
+    --secondary-color: var(--message-service-text);
+
     max-width: 15rem;
     margin: 0;
-    color: white !important;
-    background-color: var(--pattern-color);
+
+    color: var(--message-service-text) !important;
+
+    background-color: var(--message-service-background);
     box-shadow: 0 1px 2px var(--color-default-shadow);
 
     &:dir(rtl) {
@@ -73,103 +73,136 @@
     }
   }
 
-  &::before {
-    content: "";
-    display: block;
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    inset-inline-start: 0;
-    width: 3px;
-    background: var(--bar-gradient, var(--accent-color));
-
-    .custom-shape & {
-      background: var(--accent-color);
-    }
-  }
-
   &.is-quote {
-    .message-title {
-      padding-inline-end: 0.75rem;
-    }
-
-    .message-text .embedded-text-wrapper {
-      white-space: normal;
-    }
 
     &::after {
       @include icons.icon;
+
       content: map.get(icons.$icons-map, "quote");
 
-      color: var(--accent-color);
       position: absolute;
-      top: 0.25rem;
       inset-inline-end: 0.25rem;
+      top: 0.25rem;
 
       font-size: 0.625rem;
+      color: var(--accent-color);
+    }
+    .message-title {
+      padding-inline-end: 0.75rem;
     }
   }
 
   &.with-thumb {
+    padding-inline-start: 0.5rem;
     .message-title {
-      padding-inline-start: 2.25rem;
+      padding-inline-start: 2.375rem;
     }
 
     .embedded-text-wrapper {
-      text-indent: 2.25rem;
+      text-indent: 2.375rem;
     }
   }
 
   .message-title {
     font-size: calc(var(--message-text-size, 1rem) - 0.125rem);
+    color: var(--accent-color);
   }
 
   .embedded-origin-icon {
     margin-inline: 0.125rem;
-    vertical-align: middle;
     line-height: 1.25;
+    vertical-align: middle;
   }
 
   .embedded-chat-icon {
+    margin-inline-end: 0.25rem;
     font-size: 0.75rem;
     vertical-align: middle;
   }
 
+  .embedded-option-icon {
+    margin-inline-end: 0.25rem;
+    font-size: 0.875rem;
+    color: var(--accent-color);
+
+    &.is-incomplete::before {
+      content: '';
+
+      display: inline-block;
+
+      width: 0.75rem;
+      height: 0.75rem;
+      border: 0.0625rem solid currentColor;
+      border-radius: 50%;
+    }
+  }
+
   .message-text {
     overflow: hidden;
-    margin-inline-start: 0.5rem;
     display: flex;
     flex-direction: column-reverse;
 
     .message-title {
       display: flex;
-      align-items: center;
-      flex-wrap: nowrap;
       flex: 1;
-      column-gap: 0.25rem;
+      flex-wrap: nowrap;
+      align-items: center;
     }
 
-    .message-title, .embedded-sender, .embedded-sender-chat {
-      white-space: nowrap;
+    .message-title, .embedded-sender, .embedded-sender-chat,
+    .embedded-message-title, .forward-sender-title {
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .embedded-sender-wrapper,
+    .embedded-forward-sender-wrapper {
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      max-width: 100%;
+    }
+
+    .embedded-sender-wrapper {
+      flex-shrink: 0;
     }
 
     .embedded-text-wrapper {
-      white-space: nowrap;
       overflow: hidden;
-      text-overflow: ellipsis;
+
       height: 1.125rem;
       margin-bottom: 0;
+
+      text-overflow: ellipsis;
+      white-space: nowrap;
 
       &::after {
         content: none;
         display: none;
       }
+
+      .suggested-post-price-wrapper {
+        display: flex;
+        align-items: center;
+      }
     }
 
     .multiline {
+      display: -webkit-box;
       flex: 1;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 5;
+
+      height: auto;
+      padding-bottom: 0.0625rem;
+
+      line-height: 1.0625rem;
+      white-space: pre-wrap;
+    }
+
+    .multiline.expanded {
+      display: block;
     }
 
     .emoji {
@@ -181,6 +214,7 @@
     .custom-emoji {
       // Custom emoji needs to be slightly bigger than normal emoji
       --custom-emoji-size: max(calc(1.125 * var(--message-text-size, 1rem) + 1px), 20px);
+
       margin-inline-end: 1px;
 
       & > img {
@@ -194,50 +228,44 @@
   }
 
   .embedded-action-message {
-    color: var(---secondary-color);
-    opacity: 0.75;
+    color: var(--secondary-color);
   }
 
   .embedded-thumb {
     position: absolute;
-    top: 0.375rem;
-    inset-inline-start: 0.375rem;
-    width: 2rem;
-    height: 2rem;
-    border-radius: 0.25rem;
-    margin-left: 0.25rem;
-    flex-shrink: 0;
+    // Centered in two-line previews, top-aligned in taller multiline ones
+    top: min(50% - 1rem, 0.375rem);
 
     overflow: hidden;
+    flex-shrink: 0;
 
-    &.round {
-      border-radius: 1rem;
+    width: 2rem;
+    height: 2rem;
+
+    @layer component.embeddedMessage {
+      border-radius: 0.25rem;
     }
-  }
-
-  .pictogram {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
 
   &.inside-input {
     flex-grow: 1;
     margin: 0;
-    border-radius: 0.25rem;
-
-    .embedded-thumb {
-      margin-left: 0.125rem;
-    }
+    padding-block: 0.125rem;
+    border-radius: var(--composer-embed-radius);
 
     .message-text {
-      margin-inline-start: 0.375rem;
       flex-grow: 1;
     }
 
     .message-title {
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       color: var(--accent-color);
+    }
+  }
+
+  &.is-input-forward {
+    .message-title {
+      font-weight: var(--font-weight-normal);
     }
   }
 }

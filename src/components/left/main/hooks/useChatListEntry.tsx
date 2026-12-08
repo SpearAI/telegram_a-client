@@ -1,125 +1,142 @@
-import React, {
+import {
   useCallback, useLayoutEffect, useMemo, useRef,
 } from '../../../../lib/teact/teact';
-import { getGlobal } from '../../../../global';
+import { getActions } from '../../../../global';
 
 import type {
-  ApiChat, ApiMessage, ApiPeer, ApiTopic, ApiTypingStatus, ApiUser,
+  ApiChat, ApiDraft, ApiMessage, ApiPeer, ApiTopic, ApiTypingStatus, MediaContainer,
   StatefulMediaContent,
 } from '../../../../api/types';
-import type { ApiDraft } from '../../../../global/types';
 import type { ObserveFn } from '../../../../hooks/useIntersectionObserver';
+import type { CommunityMember } from './useCommunityMembers';
 
-import { ANIMATION_END_DELAY, CHAT_HEIGHT_PX } from '../../../../config';
+import { CHAT_HEIGHT_PX } from '../../../../config';
 import { requestMutation } from '../../../../lib/fasterdom/fasterdom';
-import {
-  getExpiredMessageDescription,
-  getMessageIsSpoiler,
-  getMessageMediaHash,
-  getMessageMediaThumbDataUri,
-  getMessageRoundVideo,
-  getMessageSenderName,
-  getMessageSticker,
-  getMessageVideo,
-  isActionMessage,
-  isChatChannel,
-  isExpiredMessage,
-} from '../../../../global/helpers';
-import { getMessageReplyInfo } from '../../../../global/helpers/replies';
-import buildClassName from '../../../../util/buildClassName';
-import { renderActionMessageText } from '../../../common/helpers/renderActionMessageText';
+import { isChatCommunity } from '../../../../global/helpers';
+import { getMessageSenderName } from '../../../../global/helpers/peers';
+import { waitStartingTransitionsEnd } from '../../../../util/animations/waitTransitionEnd';
+import { isUserId } from '../../../../util/entities/ids';
 import renderText from '../../../common/helpers/renderText';
-import { renderTextWithEntities } from '../../../common/helpers/renderTextWithEntities';
 import { ChatAnimationTypes } from './useChatAnimationType';
 
-import useEnsureMessage from '../../../../hooks/useEnsureMessage';
 import useEnsureStory from '../../../../hooks/useEnsureStory';
-import useMedia from '../../../../hooks/useMedia';
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
+import useLastCallback from '../../../../hooks/useLastCallback';
 
+import Avatar from '../../../common/Avatar';
 import ChatForumLastMessage from '../../../common/ChatForumLastMessage';
-import MessageSummary from '../../../common/MessageSummary';
+import ChatGroupedLastMessage from '../../../common/ChatGroupedLastMessage';
+import Icon from '../../../common/icons/Icon';
+import MessagePreview from '../../../common/MessagePreview';
 import TypingStatus from '../../../common/TypingStatus';
 
-const ANIMATION_DURATION = 200;
+import styles from '../../../common/ChatGroupedLastMessage.module.scss';
+
+function getLatestTypingStatusTimestamp(typingStatusByPeerId?: Record<string, ApiTypingStatus>) {
+  if (!typingStatusByPeerId) {
+    return undefined;
+  }
+
+  const timestamps = Object.values(typingStatusByPeerId).map(({ timestamp }) => timestamp);
+
+  return timestamps.length ? Math.max(...timestamps) : undefined;
+}
 
 export default function useChatListEntry({
   chat,
-  topics,
+  topicIds,
   lastMessage,
+  communityMembers,
   statefulMediaContent,
   chatId,
-  typingStatus,
+  typingStatusByPeerId,
   draft,
-  actionTargetMessage,
-  actionTargetUserIds,
   lastMessageTopic,
   lastMessageSender,
-  actionTargetChatId,
   observeIntersection,
   animationType,
   orderDiff,
+  shiftDiff,
   withInterfaceAnimations,
   isTopic,
   isSavedDialog,
   isPreview,
+  hasTags,
+  shouldForceNonForumView,
+  onReorderAnimationEnd,
 }: {
   chat?: ApiChat;
-  topics?: Record<number, ApiTopic>;
+  topicIds?: number[];
   lastMessage?: ApiMessage;
+  communityMembers?: CommunityMember[];
   statefulMediaContent: StatefulMediaContent | undefined;
   chatId: string;
-  typingStatus?: ApiTypingStatus;
+  typingStatusByPeerId?: Record<string, ApiTypingStatus>;
   draft?: ApiDraft;
-  actionTargetMessage?: ApiMessage;
-  actionTargetUserIds?: string[];
   lastMessageTopic?: ApiTopic;
   lastMessageSender?: ApiPeer;
-  actionTargetChatId?: string;
   observeIntersection?: ObserveFn;
   isTopic?: boolean;
   isSavedDialog?: boolean;
   isPreview?: boolean;
+  hasTags?: boolean;
 
   animationType: ChatAnimationTypes;
   orderDiff: number;
+  shiftDiff: number;
   withInterfaceAnimations?: boolean;
+  shouldForceNonForumView?: boolean;
+  onReorderAnimationEnd?: NoneToVoidFunction;
 }) {
-  const oldLang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const { openChat } = getActions();
 
-  const isAction = lastMessage && isActionMessage(lastMessage);
+  const lang = useLang();
+  const ref = useRef<HTMLDivElement>();
 
-  const replyToMessageId = lastMessage && getMessageReplyInfo(lastMessage)?.replyToMsgId;
-  useEnsureMessage(chatId, isAction ? replyToMessageId : undefined, actionTargetMessage);
+  const communityItems = useMemo(() => (
+    communityMembers?.map(({ id, title, peer, isUnread }) => ({
+      key: id,
+      title,
+      isUnread,
+      icon: (
+        <Avatar
+          peer={peer}
+          size="micro"
+          className={styles.avatar}
+        />
+      ),
+    }))
+  ), [communityMembers]);
+
+  // Mirrors a forum opening its unread topic
+  const handleCommunityMemberClick = useLastCallback(() => {
+    const mainCommunityMember = communityItems?.[0];
+    if (!mainCommunityMember?.isUnread) return false;
+
+    openChat({ id: mainCommunityMember.key, shouldReplaceHistory: true }, { forceOnHeavyAnimation: true });
+
+    return true;
+  });
 
   const storyData = lastMessage?.content.storyData;
   const shouldTryLoadingStory = statefulMediaContent && !statefulMediaContent.story;
 
   useEnsureStory(shouldTryLoadingStory ? storyData?.peerId : undefined, storyData?.id, statefulMediaContent?.story);
 
-  const mediaContent = statefulMediaContent?.story || lastMessage;
-  const mediaHasPreview = mediaContent && !getMessageSticker(mediaContent);
-
-  const mediaThumbnail = mediaHasPreview ? getMessageMediaThumbDataUri(mediaContent) : undefined;
-  const mediaBlobUrl = useMedia(mediaHasPreview ? getMessageMediaHash(mediaContent, 'micro') : undefined);
-  const isRoundVideo = Boolean(lastMessage && getMessageRoundVideo(lastMessage));
-
-  const actionTargetUsers = useMemo(() => {
-    if (!actionTargetUserIds) {
-      return undefined;
-    }
-
-    // No need for expensive global updates on users, so we avoid them
-    const usersById = getGlobal().users.byId;
-    return actionTargetUserIds.map((userId) => usersById[userId]).filter(Boolean);
-  }, [actionTargetUserIds]);
+  const draftContainer = useMemo<MediaContainer | undefined>(() => (
+    (draft?.text?.text || draft?.richMessage?.blocks.length)
+      ? { content: { text: draft.text, richMessage: draft.richMessage } } : undefined
+  ), [draft]);
 
   const renderLastMessageOrTyping = useCallback(() => {
+    const latestTypingStatusTimestamp = getLatestTypingStatusTimestamp(typingStatusByPeerId);
+
     if (!isSavedDialog && !isPreview
-        && typingStatus && lastMessage && typingStatus.timestamp > lastMessage.date * 1000) {
-      return <TypingStatus typingStatus={typingStatus} />;
+      && typingStatusByPeerId && lastMessage
+      && latestTypingStatusTimestamp && latestTypingStatusTimestamp > lastMessage.date) {
+      return (
+        <TypingStatus typingStatusByPeerId={typingStatusByPeerId} isPrivate={isUserId(chatId)} />
+      );
     }
 
     const isDraftReplyToTopic = draft && draft.replyInfo?.replyToMsgId === lastMessageTopic?.id;
@@ -130,14 +147,17 @@ export default function useChatListEntry({
 
     if (canDisplayDraft) {
       return (
-        <p className="last-message" dir={oldLang.isRtl ? 'auto' : 'ltr'}>
-          <span className="draft">{oldLang('Draft')}</span>
-          {renderTextWithEntities({
-            text: draft.text?.text || '',
-            entities: draft.text?.entities,
-            isSimple: true,
-            withTranslucentThumbs: true,
-          })}
+        <p className="last-message" dir={lang.isRtl ? 'auto' : 'ltr'}>
+          <span className="draft">{lang('ChatDraftPrefix')}</span>
+          <span className="last-message-summary shared-canvas-container" dir="auto">
+            {draftContainer && (
+              <MessagePreview
+                message={draftContainer}
+                observeIntersectionForLoading={observeIntersection}
+                withTranslucentThumbs
+              />
+            )}
+          </span>
         </p>
       );
     }
@@ -146,65 +166,58 @@ export default function useChatListEntry({
       return undefined;
     }
 
-    if (isExpiredMessage(lastMessage)) {
-      return (
-        <p className="last-message shared-canvas-container" dir={oldLang.isRtl ? 'auto' : 'ltr'}>
-          {getExpiredMessageDescription(oldLang, lastMessage)}
-        </p>
-      );
-    }
-
-    if (isAction) {
-      const isChat = chat && (isChatChannel(chat) || lastMessage.senderId === lastMessage.chatId);
-
-      return (
-        <p className="last-message shared-canvas-container" dir={oldLang.isRtl ? 'auto' : 'ltr'}>
-          {renderActionMessageText(
-            oldLang,
-            lastMessage,
-            !isChat ? lastMessageSender as ApiUser : undefined,
-            isChat ? chat : undefined,
-            actionTargetUsers,
-            actionTargetMessage,
-            actionTargetChatId,
-            lastMessageTopic,
-            { isEmbedded: true },
-            undefined,
-            undefined,
-          )}
-        </p>
-      );
-    }
-
-    const senderName = getMessageSenderName(oldLang, chatId, lastMessageSender);
+    // A community previews a message from its member chat
+    const senderChatId = chat && isChatCommunity(chat) ? lastMessage.chatId : chatId;
+    const senderName = lastMessageSender
+      ? getMessageSenderName(lang, senderChatId, lastMessageSender)
+      : undefined;
 
     return (
-      <p className="last-message shared-canvas-container" dir={oldLang.isRtl ? 'auto' : 'ltr'}>
+      <p className="last-message" dir={lang.isRtl ? 'auto' : 'ltr'}>
         {senderName && (
           <>
             <span className="sender-name">{renderText(senderName)}</span>
             <span className="colon">:</span>
           </>
         )}
-        {!isSavedDialog && lastMessage.forwardInfo && (<i className="icon icon-share-filled chat-prefix-icon" />)}
-        {lastMessage.replyInfo?.type === 'story' && (<i className="icon icon-story-reply chat-prefix-icon" />)}
-        {renderSummary(lastMessage, observeIntersection, mediaBlobUrl || mediaThumbnail, isRoundVideo)}
+        {!isSavedDialog && lastMessage.forwardInfo && (<Icon name="share-filled" className="chat-prefix-icon" />)}
+        {lastMessage.replyInfo?.type === 'story' && (<Icon name="story-reply" className="chat-prefix-icon" />)}
+        <span className="last-message-summary shared-canvas-container" dir="auto">
+          <MessagePreview
+            message={lastMessage}
+            thumbs="inline"
+            withAlbum
+            observeIntersectionForLoading={observeIntersection}
+          />
+        </span>
       </p>
     );
   }, [
-    actionTargetChatId, actionTargetMessage, actionTargetUsers, chat, chatId, draft, isAction,
-    isRoundVideo, isTopic, oldLang, lastMessage, lastMessageSender, lastMessageTopic, mediaBlobUrl, mediaThumbnail,
-    observeIntersection, typingStatus, isSavedDialog, isPreview,
+    chat, chatId, draft, draftContainer, isTopic, lang, lastMessage, lastMessageSender, lastMessageTopic,
+    observeIntersection, typingStatusByPeerId, isSavedDialog, isPreview,
   ]);
 
   function renderSubtitle() {
-    if (chat?.isForum && !isTopic) {
+    if (chat && isChatCommunity(chat)) {
+      return (
+        <ChatGroupedLastMessage
+          items={communityItems}
+          hasTags={hasTags}
+          renderLastMessage={renderLastMessageOrTyping}
+          onMainItemClick={handleCommunityMemberClick}
+        />
+      );
+    }
+
+    const shouldRenderAsForum = chat?.isForum && !isTopic && !shouldForceNonForumView;
+    if (shouldRenderAsForum) {
       return (
         <ChatForumLastMessage
           chat={chat}
           renderLastMessage={renderLastMessageOrTyping}
           observeIntersection={observeIntersection}
-          topics={topics}
+          topicIds={topicIds}
+          hasTags={hasTags}
         />
       );
     }
@@ -220,70 +233,72 @@ export default function useChatListEntry({
       return;
     }
 
+    let isCancelled = false;
+
+    // Clear stale transitions before setting the compensating transform
+    element.classList.remove('animate-opacity', 'animate-transform');
+    element.style.opacity = '';
+    element.style.transform = '';
+
+    const notifyAnimationEnd = () => {
+      if (isCancelled) return;
+      requestMutation(() => {
+        if (isCancelled) return;
+        element.classList.remove('animate-opacity', 'animate-transform');
+        element.style.opacity = '';
+        element.style.transform = '';
+      });
+      onReorderAnimationEnd?.();
+    };
+
     // TODO Refactor animation: create `useListAnimation` that owns `orderDiff` and `animationType`
     if (animationType === ChatAnimationTypes.Opacity) {
       element.style.opacity = '0';
 
       requestMutation(() => {
+        if (isCancelled) return;
         element.classList.add('animate-opacity');
         element.style.opacity = '1';
+
+        waitStartingTransitionsEnd(element).then(notifyAnimationEnd);
       });
-    } else if (animationType === ChatAnimationTypes.Move) {
-      element.style.transform = `translate3d(0, ${-orderDiff * CHAT_HEIGHT_PX}px, 0)`;
+    }
+
+    if (animationType === ChatAnimationTypes.Move) {
+      element.style.transform = `translate3d(0, ${-orderDiff * CHAT_HEIGHT_PX - shiftDiff}px, 0)`;
 
       requestMutation(() => {
+        if (isCancelled) return;
         element.classList.add('animate-transform');
         element.style.transform = '';
+
+        waitStartingTransitionsEnd(element).then(notifyAnimationEnd);
       });
-    } else {
+    }
+
+    if (animationType === ChatAnimationTypes.Shift) {
+      element.style.transform = `translate3d(0, ${-shiftDiff}px, 0)`;
+
+      requestMutation(() => {
+        if (isCancelled) return;
+        element.classList.add('animate-transform');
+        element.style.transform = '';
+
+        waitStartingTransitionsEnd(element).then(notifyAnimationEnd);
+      });
+    }
+
+    if (animationType === ChatAnimationTypes.None) {
       return;
     }
 
-    setTimeout(() => {
-      requestMutation(() => {
-        element.classList.remove('animate-opacity', 'animate-transform');
-        element.style.opacity = '';
-        element.style.transform = '';
-      });
-    }, ANIMATION_DURATION + ANIMATION_END_DELAY);
-  }, [withInterfaceAnimations, orderDiff, animationType]);
+    return () => {
+      isCancelled = true;
+    };
+  }, [withInterfaceAnimations, orderDiff, shiftDiff, animationType, onReorderAnimationEnd]);
 
   return {
     renderSubtitle,
     ref,
   };
-}
-
-function renderSummary(
-  message: ApiMessage, observeIntersection?: ObserveFn, blobUrl?: string, isRoundVideo?: boolean,
-) {
-  const messageSummary = (
-    <MessageSummary
-      message={message}
-      noEmoji={Boolean(blobUrl)}
-      observeIntersectionForLoading={observeIntersection}
-      inChatList
-    />
-  );
-
-  if (!blobUrl) {
-    return messageSummary;
-  }
-
-  const isSpoiler = getMessageIsSpoiler(message);
-
-  return (
-    <span className="media-preview">
-      <img
-        src={blobUrl}
-        alt=""
-        className={
-          buildClassName('media-preview--image', isRoundVideo && 'round', isSpoiler && 'media-preview-spoiler')
-        }
-        draggable={false}
-      />
-      {getMessageVideo(message) && <i className="icon icon-play" />}
-      {messageSummary}
-    </span>
-  );
 }

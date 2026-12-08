@@ -1,120 +1,167 @@
-import BigInt from 'big-integer';
 import { Api as GramJs } from '../../../lib/gramjs';
+import { RPCError } from '../../../lib/gramjs/errors';
+import { generateRandomBigInt } from '../../../lib/gramjs/Helpers';
 
-import type { WebPageMediaSize } from '../../../global/types';
-import type { ThreadId } from '../../../types';
 import type {
+  ForwardMessagesParams,
+  SendMessageParams,
+  ThreadId,
+  TranslationTone,
+} from '../../../types';
+import type {
+  ApiAiComposeStyle,
   ApiAttachment,
+  ApiAudio,
   ApiChat,
-  ApiClickSponsoredMessage,
-  ApiContact,
-  ApiError,
+  ApiComposedMessageWithAI,
   ApiFormattedText,
   ApiGlobalMessageSearchType,
+  ApiInputAiComposeTone,
   ApiInputReplyInfo,
+  ApiInputRichMessage,
+  ApiInputSuggestedPostInfo,
   ApiMessage,
   ApiMessageEntity,
+  ApiMessagePoll,
+  ApiMessageReadMetric,
+  ApiMessageSearchContext,
   ApiMessageSearchType,
-  ApiNewPoll,
+  ApiNewMediaTodo,
   ApiOnProgress,
   ApiPeer,
-  ApiPoll,
   ApiReaction,
+  ApiRichMessage,
+  ApiSearchPostsFlood,
   ApiSendMessageAction,
   ApiSticker,
-  ApiStory,
-  ApiStorySkipped,
+  ApiTodoItem,
+  ApiTopicWithState,
+  ApiUser,
   ApiUserStatus,
   ApiVideo,
+  ApiWebPage,
   MediaContent,
 } from '../../types';
-import { MAIN_THREAD_ID, MESSAGE_DELETED } from '../../types';
+import {
+  MAIN_THREAD_ID,
+  MESSAGE_DELETED,
+} from '../../types';
 
 import {
-  API_GENERAL_ID_LIMIT,
   DEBUG,
-  GIF_MIME_TYPE,
   MAX_INT_32,
   MENTION_UNREAD_SLICE,
   MESSAGE_ID_REQUIRED_ERROR,
-  PINNED_MESSAGES_LIMIT,
+  POLL_UNREAD_SLICE,
   REACTION_UNREAD_SLICE,
-  SUPPORTED_PHOTO_CONTENT_TYPES,
-  SUPPORTED_VIDEO_CONTENT_TYPES,
 } from '../../../config';
-import { getEmojiOnlyCountForMessage } from '../../../global/helpers/getEmojiOnlyCountForMessage';
-import { fetchFile } from '../../../util/files';
-import { compact, split } from '../../../util/iteratees';
-import { getMessageKey } from '../../../util/keys/messageKey';
-import { getServerTimeOffset } from '../../../util/serverTime';
-import { interpolateArray } from '../../../util/waveform';
+import buildUploadingMedia from '../../../util/buildUploadingMedia';
+import { omit, split } from '../../../util/iteratees';
+import { getMessageKey, getMtpEphemeralMessageId } from '../../../util/keys/messageKey';
+import { getServerTime } from '../../../util/serverTime';
+import { API_GENERAL_ID_LIMIT, PINNED_MESSAGES_LIMIT } from '../../../limits';
 import {
   buildApiChatFromPreview,
   buildApiSendAsPeerId,
+  buildApiSponsoredMessageReportResult,
+  buildThreadReadState,
 } from '../apiBuilders/chats';
-import { buildApiFormattedText } from '../apiBuilders/common';
 import {
-  buildMessageMediaContent, buildMessageTextContent, buildPollFromMedia, buildWebPage,
+  buildApiAiComposeTone,
+  buildApiAiComposeToneExample,
+  buildApiComposedMessageWithAI,
+  buildApiFormattedText,
+} from '../apiBuilders/common';
+import { buildApiTopicWithState } from '../apiBuilders/forums';
+import { buildApiDocument } from '../apiBuilders/media';
+import {
+  buildApiRichMessage,
+  buildMessageMediaContent,
+  buildMessagePollFromMedia,
+  buildMessageTextContent,
+  buildWebPage,
+  buildWebPageFromMedia,
+  buildWebPagesFromMedia,
 } from '../apiBuilders/messageContent';
 import {
+  buildApiEphemeralMessage,
   buildApiFactCheck,
   buildApiMessage,
   buildApiQuickReply,
   buildApiReportResult,
+  buildApiSearchPostsFlood,
   buildApiSponsoredMessage,
   buildApiThreadInfo,
+  buildApiThreadInfoFromMessage,
   buildLocalForwardedMessage,
   buildLocalMessage,
-  buildUploadingMedia,
+  buildPreparedInlineMessage,
+  incrementLocalMessageCounter,
 } from '../apiBuilders/messages';
 import { getApiChatIdFromMtpPeer } from '../apiBuilders/peers';
 import { buildApiUser, buildApiUserStatuses } from '../apiBuilders/users';
 import {
-  buildInputEntity,
+  buildInputAiComposeStyle,
+  buildInputAiComposeTone,
+  buildInputChannel,
+  buildInputDocument,
   buildInputMediaDocument,
   buildInputPeer,
+  buildInputPhoto,
   buildInputPoll,
   buildInputPollFromExisting,
   buildInputReaction,
   buildInputReplyTo,
+  buildInputRichMessage,
   buildInputStory,
+  buildInputSuggestedPost,
   buildInputTextWithEntities,
+  buildInputTodo,
+  buildInputUser,
   buildMessageFromUpdate,
   buildMtpMessageEntity,
   buildPeer,
   buildSendMessageAction,
-  generateRandomBigInt,
+  DEFAULT_PRIMITIVES,
   getEntityTypeById,
 } from '../gramjsBuilders';
 import {
+  buildApiError,
   deserializeBytes,
   resolveMessageApiChatId,
-} from '../helpers';
+} from '../helpers/misc';
+import { buildInputPhotoFromPhoto, uploadAttachment, uploadVideoCover } from '../helpers/uploadMedia';
+import localDb from '../localDb';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
 import { processMessageAndUpdateThreadInfo } from '../updates/entityProcessor';
 import { processAffectedHistory, updateChannelState } from '../updates/updateManager';
 import { requestChatUpdate } from './chats';
-import { handleGramJsUpdate, invokeRequest, uploadFile } from './client';
+import {
+  dispatchErrorUpdate, handleGramJsUpdate, invokeRequest, invokeRequestBeacon, repairFileReference,
+} from './client';
 
 const FAST_SEND_TIMEOUT = 1000;
-const INPUT_WAVEFORM_LENGTH = 63;
 
 type TranslateTextParams = ({
   text: ApiFormattedText[];
 } | {
   chat: ApiChat;
   messageIds: number[];
+  requestId: string;
 }) & {
   toLanguageCode: string;
+  tone?: TranslationTone;
 };
 
 type SearchResults = {
   messages: ApiMessage[];
+  topics: ApiTopicWithState[];
   userStatusesById: Record<number, ApiUserStatus>;
   totalCount: number;
   nextOffsetRate?: number;
   nextOffsetPeerId?: string;
   nextOffsetId?: number;
+  searchFlood?: ApiSearchPostsFlood;
 };
 
 export async function fetchMessages({
@@ -122,7 +169,8 @@ export async function fetchMessages({
   threadId,
   offsetId,
   isSavedDialog,
-  ...pagination
+  addOffset,
+  limit,
 }: {
   chat: ApiChat;
   threadId?: ThreadId;
@@ -134,26 +182,30 @@ export async function fetchMessages({
   const RequestClass = threadId === MAIN_THREAD_ID
     ? GramJs.messages.GetHistory : isSavedDialog
       ? GramJs.messages.GetSavedHistory : GramJs.messages.GetReplies;
+  const isChannel = getEntityTypeById(chat.id) === 'channel';
   let result;
 
   try {
     result = await invokeRequest(new RequestClass({
+      hash: DEFAULT_PRIMITIVES.BIGINT,
+      maxId: DEFAULT_PRIMITIVES.INT,
+      minId: DEFAULT_PRIMITIVES.INT,
+      offsetDate: DEFAULT_PRIMITIVES.INT,
       peer: buildInputPeer(chat.id, chat.accessHash),
       ...(threadId !== MAIN_THREAD_ID && !isSavedDialog && {
         msgId: Number(threadId),
       }),
-      ...(offsetId && {
-        // Workaround for local message IDs overflowing some internal `Buffer` range check
-        offsetId: Math.min(offsetId, MAX_INT_32),
-      }),
-      ...pagination,
+      // Workaround for local message IDs overflowing some internal range check
+      offsetId: offsetId ? Math.min(offsetId, MAX_INT_32) : DEFAULT_PRIMITIVES.INT,
+      addOffset: addOffset ?? DEFAULT_PRIMITIVES.INT,
+      limit,
     }), {
       shouldThrow: true,
       abortControllerChatId: chat.id,
       abortControllerThreadId: threadId,
     });
   } catch (err: any) {
-    if (err.message === 'CHANNEL_PRIVATE') {
+    if (err.errorMessage === 'CHANNEL_PRIVATE') {
       sendApiUpdate({
         '@type': 'updateChat',
         id: chat.id,
@@ -172,16 +224,22 @@ export async function fetchMessages({
     return undefined;
   }
 
+  if (isChannel && 'pts' in result) {
+    updateChannelState(chat.id, result.pts);
+  }
+
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
   const users = result.users.map(buildApiUser).filter(Boolean);
   const chats = result.chats.map((c) => buildApiChatFromPreview(c)).filter(Boolean);
-  const count = !(result instanceof GramJs.messages.Messages) && result.count;
+  const count = 'count' in result ? result.count : messages.length;
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
   return {
     messages,
     users,
     chats,
     count,
+    topics,
   };
 }
 
@@ -193,7 +251,7 @@ export async function fetchMessage({ chat, messageId }: { chat: ApiChat; message
     result = await invokeRequest(
       isChannel
         ? new GramJs.channels.GetMessages({
-          channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+          channel: buildInputChannel(chat.id, chat.accessHash),
           id: [new GramJs.InputMessageID({ id: messageId })],
         })
         : new GramJs.messages.GetMessages({
@@ -205,7 +263,7 @@ export async function fetchMessage({ chat, messageId }: { chat: ApiChat; message
       },
     );
   } catch (err: any) {
-    const { message } = err;
+    const { message, code } = buildApiError(err);
 
     // When fetching messages for the bot @replies, there may be situations when the user was banned
     // in the comment group or this group was deleted
@@ -214,6 +272,7 @@ export async function fetchMessage({ chat, messageId }: { chat: ApiChat; message
         '@type': 'error',
         error: {
           message,
+          code,
           isSlowMode: false,
           hasErrorKey: true,
         },
@@ -225,7 +284,7 @@ export async function fetchMessage({ chat, messageId }: { chat: ApiChat; message
     return undefined;
   }
 
-  if ('pts' in result) {
+  if (isChannel && 'pts' in result) {
     updateChannelState(chat.id, result.pts);
   }
 
@@ -248,79 +307,109 @@ export async function fetchMessage({ chat, messageId }: { chat: ApiChat; message
   return { message };
 }
 
+export async function fetchRichMessage({ chat, messageId }: { chat: ApiChat; messageId: number }) {
+  const isChannel = getEntityTypeById(chat.id) === 'channel';
+
+  const result = await invokeRequest(
+    new GramJs.messages.GetRichMessage({
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      id: messageId,
+    }),
+    {
+      abortControllerChatId: chat.id,
+    },
+  );
+
+  if (!result || result instanceof GramJs.messages.MessagesNotModified) {
+    return undefined;
+  }
+
+  if (isChannel && 'pts' in result) {
+    updateChannelState(chat.id, result.pts);
+  }
+
+  const mtpMessage = result.messages[0];
+  if (!mtpMessage || mtpMessage instanceof GramJs.MessageEmpty) {
+    return undefined;
+  }
+
+  processMessageAndUpdateThreadInfo(mtpMessage);
+  const message = buildApiMessage(mtpMessage);
+
+  if (!message) {
+    return undefined;
+  }
+
+  return { message };
+}
+
+export async function fetchMessagesById({ chat, messageIds }: { chat: ApiChat; messageIds: number[] }) {
+  const isChannel = getEntityTypeById(chat.id) === 'channel';
+
+  const result = await invokeRequest(
+    isChannel
+      ? new GramJs.channels.GetMessages({
+        channel: buildInputChannel(chat.id, chat.accessHash),
+        id: messageIds.map((id) => new GramJs.InputMessageID({ id })),
+      })
+      : new GramJs.messages.GetMessages({
+        id: messageIds.map((id) => new GramJs.InputMessageID({ id })),
+      }),
+    {
+      shouldThrow: true,
+    },
+  );
+
+  if (!result || result instanceof GramJs.messages.MessagesNotModified) {
+    return undefined;
+  }
+
+  return result.messages.map(buildApiMessage).filter(Boolean);
+}
+
 let mediaQueue = Promise.resolve();
 
-export function sendMessage(
-  {
-    chat,
-    lastMessageId,
-    text,
-    entities,
-    replyInfo,
-    attachment,
-    sticker,
-    story,
-    gif,
-    poll,
-    contact,
-    isSilent,
-    scheduledAt,
-    groupedId,
-    noWebPage,
-    sendAs,
-    shouldUpdateStickerSetOrder,
-    wasDrafted,
-    isInvertedMedia,
-    effectId,
-    webPageMediaSize,
-    webPageUrl,
-  }: {
-    chat: ApiChat;
-    lastMessageId?: number;
-    text?: string;
-    entities?: ApiMessageEntity[];
-    replyInfo?: ApiInputReplyInfo;
-    attachment?: ApiAttachment;
-    sticker?: ApiSticker;
-    story?: ApiStory | ApiStorySkipped;
-    gif?: ApiVideo;
-    poll?: ApiNewPoll;
-    contact?: ApiContact;
-    isSilent?: boolean;
-    scheduledAt?: number;
-    groupedId?: string;
-    noWebPage?: boolean;
-    sendAs?: ApiPeer;
-    shouldUpdateStickerSetOrder?: boolean;
-    wasDrafted?: boolean;
-    isInvertedMedia?: true;
-    effectId?: string;
-    webPageMediaSize?: WebPageMediaSize;
-    webPageUrl?: string;
-  },
-  onProgress?: ApiOnProgress,
+export function sendMessageLocal(
+  params: SendMessageParams,
 ) {
+  const {
+    chat, lastMessageId, text, entities, richMessage, replyInfo, suggestedPostInfo,
+    attachment, sticker, story, gif, audio, poll, todo,
+    contact, scheduledAt, scheduleRepeatPeriod, groupedId, sendAs, wasDrafted, isInvertedMedia, effectId, isPending,
+    messagePriceInStars, dice,
+  } = params;
+
+  if (!chat) return undefined;
+
   const {
     message: localMessage,
     poll: localPoll,
-  } = buildLocalMessage(
+  } = buildLocalMessage({
     chat,
     lastMessageId,
     text,
     entities,
+    richMessage,
     replyInfo,
+    suggestedPostInfo,
     attachment,
     sticker,
     gif,
+    audio,
     poll,
+    todo,
     contact,
     groupedId,
     scheduledAt,
+    scheduleRepeatPeriod,
     sendAs,
     story,
     isInvertedMedia,
     effectId,
-  );
+    isPending,
+    messagePriceInStars,
+    dice,
+  });
 
   sendApiUpdate({
     '@type': localMessage.isScheduled ? 'newScheduledMessage' : 'newMessage',
@@ -331,9 +420,28 @@ export function sendMessage(
     wasDrafted,
   });
 
-  // This is expected to arrive after `updateMessageSendSucceeded` which replaces the local ID,
-  // so in most cases this will be simply ignored
+  return Promise.resolve(localMessage);
+}
+
+export function sendApiMessage(
+  params: SendMessageParams,
+  localMessage: ApiMessage,
+  onProgress?: ApiOnProgress,
+) {
+  const {
+    chat, text, entities, richMessage, replyInfo, suggestedPostInfo, suggestedMedia,
+    attachment, sticker, story, gif, audio, poll, todo, contact, dice,
+
+    isSilent, scheduledAt, scheduleRepeatPeriod, groupedId, noWebPage, sendAs, shouldUpdateStickerSetOrder,
+    isInvertedMedia, effectId, webPageMediaSize, webPageUrl, messagePriceInStars,
+  } = params;
+
+  if (!chat) return undefined;
+
+  let isSendCompleted = false;
   const timeout = setTimeout(() => {
+    if (isSendCompleted) return;
+
     sendApiUpdate({
       '@type': localMessage.isScheduled ? 'updateScheduledMessage' : 'updateMessage',
       id: localMessage.id,
@@ -341,8 +449,13 @@ export function sendMessage(
       message: {
         sendingState: 'messageSendingStatePending',
       },
+      isFull: false,
     });
   }, FAST_SEND_TIMEOUT);
+  const cancelSendingStatusTimeout = () => {
+    isSendCompleted = true;
+    clearTimeout(timeout);
+  };
 
   const randomId = generateRandomBigInt();
 
@@ -352,25 +465,68 @@ export function sendMessage(
       text,
       entities,
       replyInfo,
+      suggestedPostInfo,
       attachment: attachment!,
       groupedId,
       isSilent,
       scheduledAt,
-    }, randomId, localMessage, onProgress);
+      scheduleRepeatPeriod,
+      messagePriceInStars,
+    }, randomId, localMessage, onProgress, cancelSendingStatusTimeout);
   }
 
   const messagePromise = (async () => {
     let media: GramJs.TypeInputMedia | undefined;
-    if (attachment) {
+
+    if (suggestedPostInfo && suggestedMedia && !attachment) {
+      if (suggestedMedia.photo) {
+        const inputPhoto = buildInputPhoto(suggestedMedia.photo);
+        if (inputPhoto) {
+          media = new GramJs.InputMediaPhoto({
+            id: inputPhoto,
+            spoiler: suggestedMedia.photo.isSpoiler || undefined,
+          });
+        }
+      } else if (suggestedMedia.video) {
+        const inputDocument = buildInputDocument(suggestedMedia.video);
+        if (inputDocument) {
+          media = new GramJs.InputMediaDocument({
+            id: inputDocument,
+            spoiler: suggestedMedia.video.isSpoiler || undefined,
+          });
+        }
+      } else if (suggestedMedia.document) {
+        const document = suggestedMedia.document;
+        if (document.id) {
+          const localDocument = localDb.documents[document.id];
+          if (localDocument) {
+            const inputDocument = new GramJs.InputDocument({
+              id: localDocument.id,
+              accessHash: localDocument.accessHash,
+              fileReference: localDocument.fileReference,
+            });
+            media = new GramJs.InputMediaDocument({
+              id: inputDocument,
+            });
+          }
+        }
+      }
+    }
+
+    if (!media && attachment?.gif) {
+      media = buildInputMediaDocument(attachment.gif, attachment.shouldSendAsSpoiler);
+    }
+    if (!media && attachment) {
       try {
-        media = await uploadMedia(localMessage, attachment, onProgress!);
+        media = await uploadMedia(chat, localMessage, attachment, onProgress!);
       } catch (err) {
         if (DEBUG) {
           // eslint-disable-next-line no-console
           console.warn(err);
         }
 
-        await mediaQueue;
+        cancelSendingStatusTimeout();
+        if (!onProgress?.isCanceled) markMessageAsFailed(localMessage, err as Error);
 
         return;
       }
@@ -378,8 +534,34 @@ export function sendMessage(
       media = buildInputMediaDocument(sticker);
     } else if (gif) {
       media = buildInputMediaDocument(gif);
+    } else if (audio) {
+      media = buildInputMediaDocument(audio);
     } else if (poll) {
-      media = buildInputPoll(poll, randomId);
+      try {
+        const attachedMedia = poll.attachedMedia
+          ? await uploadMedia(chat, localMessage, poll.attachedMedia, onProgress!)
+          : undefined;
+        const solutionMedia = poll.solutionMedia
+          ? await uploadMedia(chat, localMessage, poll.solutionMedia, onProgress!)
+          : undefined;
+
+        media = buildInputPoll(poll, randomId, {
+          attachedMedia,
+          solutionMedia,
+        });
+      } catch (err) {
+        if (DEBUG) {
+          // eslint-disable-next-line no-console
+          console.warn(err);
+        }
+
+        cancelSendingStatusTimeout();
+        if (!onProgress?.isCanceled) markMessageAsFailed(localMessage, err as Error);
+
+        return;
+      }
+    } else if (todo) {
+      media = buildInputTodo(todo);
     } else if (story) {
       media = buildInputStory(story);
     } else if (webPageUrl && webPageMediaSize) {
@@ -393,82 +575,353 @@ export function sendMessage(
         phoneNumber: contact.phoneNumber,
         firstName: contact.firstName,
         lastName: contact.lastName,
-        vcard: '',
+        vcard: DEFAULT_PRIMITIVES.STRING,
+      });
+    } else if (dice) {
+      media = new GramJs.InputMediaDice({
+        emoticon: dice,
       });
     }
 
-    const RequestClass = media ? GramJs.messages.SendMedia : GramJs.messages.SendMessage;
+    type SharedKeys<T, U> = {
+      [K in keyof T & keyof U]:
+      T[K] extends U[K] ? (U[K] extends T[K] ? K : never) : never
+    }[keyof T & keyof U];
+    type SharedRecord<T, U> = Pick<T, SharedKeys<T, U>>;
+
+    type SendMediaArgs = ConstructorParameters<typeof GramJs.messages.SendMedia>[0];
+    type SendMessageArgs = ConstructorParameters<typeof GramJs.messages.SendMessage>[0];
+
+    type SharedArgs = SharedRecord<SendMediaArgs, SendMessageArgs>;
+
+    const inputRichMessage = richMessage && buildInputRichMessage(richMessage);
+
+    const args: SharedArgs = {
+      clearDraft: true,
+      message: richMessage ? DEFAULT_PRIMITIVES.STRING : text || DEFAULT_PRIMITIVES.STRING,
+      entities: richMessage ? undefined : entities ? entities.map(buildMtpMessageEntity) : undefined,
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      randomId,
+      replyTo: replyInfo && buildInputReplyTo(replyInfo),
+      silent: isSilent || undefined,
+      scheduleDate: scheduledAt,
+      scheduleRepeatPeriod,
+      sendAs: sendAs && buildInputPeer(sendAs.id, sendAs.accessHash),
+      updateStickersetsOrder: shouldUpdateStickerSetOrder || undefined,
+      invertMedia: isInvertedMedia || undefined,
+      effect: effectId ? BigInt(effectId) : undefined,
+      allowPaidStars: messagePriceInStars ? BigInt(messagePriceInStars) : undefined,
+      suggestedPost: suggestedPostInfo && buildInputSuggestedPost(suggestedPostInfo),
+    };
+
+    const sendMedia = (inputMedia: GramJs.TypeInputMedia) => invokeRequest(new GramJs.messages.SendMedia({
+      ...args,
+      media: inputMedia,
+    }), {
+      shouldThrow: true,
+      shouldIgnoreUpdates: true,
+    });
 
     try {
-      const update = await invokeRequest(new RequestClass({
-        clearDraft: true,
-        message: text || '',
-        entities: entities ? entities.map(buildMtpMessageEntity) : undefined,
-        peer: buildInputPeer(chat.id, chat.accessHash),
-        randomId,
-        replyTo: replyInfo && buildInputReplyTo(replyInfo),
-        ...(isSilent && { silent: isSilent }),
-        ...(scheduledAt && { scheduleDate: scheduledAt }),
-        ...(media && { media }),
-        ...(noWebPage && { noWebpage: noWebPage }),
-        ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
-        ...(shouldUpdateStickerSetOrder && { updateStickersetsOrder: shouldUpdateStickerSetOrder }),
-        ...(isInvertedMedia && { invertMedia: isInvertedMedia }),
-        ...(effectId && { effect: BigInt(effectId) }),
-      }), {
-        shouldThrow: true,
-        shouldIgnoreUpdates: true,
-      });
+      let update;
+      if (media) {
+        try {
+          update = await sendMedia(media);
+        } catch (error: any) {
+          if (!audio || !error.errorMessage?.startsWith('FILE_REFERENCE')) throw error;
+          if (!await repairFileReference({ url: `document${audio.id}` })) throw error;
+          const repairedMedia = buildInputMediaDocument(audio);
+          if (!repairedMedia) throw error;
+          update = await sendMedia(repairedMedia);
+        }
+      } else {
+        update = await invokeRequest(new GramJs.messages.SendMessage({
+          ...args,
+          noWebpage: noWebPage || undefined,
+          richMessage: inputRichMessage,
+        }), {
+          shouldThrow: true,
+          shouldIgnoreUpdates: true,
+        });
+      }
+
+      cancelSendingStatusTimeout();
       if (update) handleLocalMessageUpdate(localMessage, update);
     } catch (error: any) {
-      if (error.message === 'PRIVACY_PREMIUM_REQUIRED') {
+      cancelSendingStatusTimeout();
+
+      if (error.errorMessage === 'PRIVACY_PREMIUM_REQUIRED') {
         sendApiUpdate({ '@type': 'updateRequestUserUpdate', id: chat.id });
       }
 
-      sendApiUpdate({
-        '@type': 'updateMessageSendFailed',
-        chatId: chat.id,
-        localId: localMessage.id,
-        error: error.message,
-      });
-      clearTimeout(timeout);
+      markMessageAsFailed(localMessage, error);
     }
   })();
 
   return messagePromise;
 }
 
+function markMessageAsFailed(message: ApiMessage, error: Error) {
+  sendApiUpdate({
+    '@type': message.isScheduled ? 'updateScheduledMessageSendFailed' : 'updateMessageSendFailed',
+    chatId: message.chatId,
+    localId: message.id,
+    error: buildApiError(error).message,
+  });
+}
+
+export async function sendMessage(
+  params: SendMessageParams,
+  onProgress?: ApiOnProgress,
+) {
+  if (params.richMessage && !canSendRichMessage(params)) {
+    return undefined;
+  }
+
+  const localMessage = params.localMessage || await sendMessageLocal(params);
+  return localMessage ? sendApiMessage(params, localMessage, onProgress) : undefined;
+}
+
+type EphemeralMessageParams = {
+  chat: ApiChat;
+  receiver: ApiUser;
+  text?: string;
+  entities?: ApiMessageEntity[];
+  richMessage?: ApiInputRichMessage;
+  replyInfo?: ApiInputReplyInfo;
+  attachment?: ApiAttachment;
+  sticker?: ApiSticker;
+  gif?: ApiVideo;
+  topMsgId?: number;
+};
+
+export function sendEphemeralMessageLocal({
+  chat,
+  receiver,
+  text,
+  entities,
+  richMessage,
+  replyInfo,
+  attachment,
+  sticker,
+  gif,
+  topMsgId,
+}: EphemeralMessageParams) {
+  const { message: baseLocalMessage } = buildLocalMessage({
+    chat,
+    text,
+    entities,
+    richMessage,
+    replyInfo,
+    attachment,
+    sticker,
+    gif,
+    isPending: true,
+  });
+  const localMessage: ApiMessage = {
+    ...baseLocalMessage,
+    ephemeralBotId: receiver.id,
+    ephemeralRandomId: generateRandomBigInt().toString(),
+    ephemeralTopMsgId: topMsgId,
+    isEphemeral: true,
+    isForwardingAllowed: false,
+  };
+  sendApiUpdate({
+    '@type': 'newEphemeralMessage',
+    message: localMessage,
+  });
+
+  return localMessage;
+}
+
+export async function sendEphemeralMessage(
+  params: EphemeralMessageParams & { localMessage?: ApiMessage },
+  onProgress?: ApiOnProgress,
+) {
+  const {
+    chat, receiver, text, entities, richMessage, replyInfo, attachment, sticker, gif, topMsgId,
+  } = params;
+  const localMessage = params.localMessage ?? sendEphemeralMessageLocal(params);
+  const randomId = BigInt(localMessage.ephemeralRandomId!);
+  if (attachment) onProgress!(0, getMessageKey(localMessage));
+
+  const requestReplyInfo: ApiInputReplyInfo | undefined = replyInfo || (topMsgId ? {
+    type: 'message',
+    replyToMsgId: topMsgId,
+    replyToTopId: topMsgId,
+  } : undefined);
+
+  try {
+    let media: GramJs.TypeInputMedia | undefined;
+    if (sticker) {
+      media = buildInputMediaDocument(sticker);
+    } else if (gif) {
+      media = buildInputMediaDocument(gif, gif.isSpoiler || undefined);
+    } else if (attachment) {
+      media = await uploadMedia(chat, localMessage, attachment, onProgress!);
+    }
+    if (onProgress?.isCanceled) return undefined;
+
+    if ((attachment || sticker || gif) && !media) {
+      markEphemeralMessageAsFailed(localMessage);
+      return undefined;
+    }
+
+    const inputRichMessage = richMessage && buildInputRichMessage(richMessage);
+    if (richMessage && !inputRichMessage) {
+      markEphemeralMessageAsFailed(localMessage);
+      return undefined;
+    }
+    const result = await invokeRequest(new GramJs.ephemeral.SendMessage({
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      receiverId: buildInputUser(receiver.id, receiver.accessHash),
+      message: richMessage ? DEFAULT_PRIMITIVES.STRING : text || DEFAULT_PRIMITIVES.STRING,
+      entities: richMessage ? undefined : entities?.map(buildMtpMessageEntity),
+      media,
+      richMessage: inputRichMessage,
+      randomId,
+      replyTo: requestReplyInfo && buildInputReplyTo(requestReplyInfo),
+    }), {
+      shouldThrow: true,
+      shouldIgnoreUpdates: true,
+    });
+
+    if (!result) {
+      markEphemeralMessageAsFailed(localMessage);
+      return undefined;
+    }
+
+    const updates = result instanceof GramJs.UpdateShort
+      ? [result.update]
+      : 'updates' in result ? result.updates : undefined;
+    if (!updates) {
+      markEphemeralMessageAsFailed(localMessage);
+      return undefined;
+    }
+
+    const messageUpdate = updates.find(
+      (update): update is GramJs.UpdateNewEphemeralMessage => (
+        update instanceof GramJs.UpdateNewEphemeralMessage && Boolean(update.message.out)
+      ),
+    );
+    if (!messageUpdate) {
+      handleGramJsUpdate(result);
+      markEphemeralMessageAsFailed(localMessage);
+      return undefined;
+    }
+
+    if ('updates' in result) {
+      result.updates = result.updates.filter((update) => update !== messageUpdate);
+    }
+    const message = {
+      ...buildApiEphemeralMessage(messageUpdate.message),
+      previousLocalId: localMessage.id,
+    };
+    const ephemeralMedia = messageUpdate.message.media;
+    const webPages = ephemeralMedia ? buildWebPagesFromMedia(ephemeralMedia) : undefined;
+    sendApiUpdate({
+      '@type': 'newEphemeralMessage',
+      message,
+      webPages,
+    });
+    if ('updates' in result) {
+      handleGramJsUpdate(result);
+    }
+    return message;
+  } catch {
+    if (onProgress?.isCanceled) return undefined;
+
+    markEphemeralMessageAsFailed(localMessage);
+    return undefined;
+  }
+}
+
+function markEphemeralMessageAsFailed(message: ApiMessage) {
+  sendApiUpdate({
+    '@type': 'updateEphemeralMessage',
+    message: {
+      ...message,
+      sendingState: 'messageSendingStateFailed',
+    },
+  });
+}
+
+export async function deleteEphemeralMessage({
+  chat,
+  receiver,
+  messageId,
+}: {
+  chat: ApiChat;
+  receiver: ApiUser;
+  messageId: number;
+}) {
+  return invokeRequest(new GramJs.ephemeral.DeleteMessage({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    receiverId: buildInputUser(receiver.id, receiver.accessHash),
+    id: getMtpEphemeralMessageId(messageId),
+  }), { shouldThrow: true });
+}
+
+export async function reportEphemeralMessage({
+  chat,
+  messageId,
+  option,
+  description,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  option: string;
+  description: string;
+}) {
+  const result = await invokeRequest(new GramJs.ephemeral.ReportMessage({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    id: getMtpEphemeralMessageId(messageId),
+    option: deserializeBytes(option),
+    message: description,
+  }), { shouldThrow: true });
+
+  return result ? buildApiReportResult(result) : undefined;
+}
+
 const groupedUploads: Record<string, {
   counter: number;
   singleMediaByIndex: Record<number, GramJs.InputSingleMedia>;
   localMessages: Record<string, ApiMessage>;
+  cancelSendingStatusTimeouts: Record<string, NoneToVoidFunction>;
 }> = {};
 
 function sendGroupedMedia(
   {
     chat,
-    text,
+    text = DEFAULT_PRIMITIVES.STRING,
     entities,
     replyInfo,
+    suggestedPostInfo,
     attachment,
     groupedId,
     isSilent,
     scheduledAt,
+    scheduleRepeatPeriod,
     sendAs,
+    messagePriceInStars,
   }: {
     chat: ApiChat;
     text?: string;
     entities?: ApiMessageEntity[];
     replyInfo?: ApiInputReplyInfo;
+    suggestedPostInfo?: ApiInputSuggestedPostInfo;
     attachment: ApiAttachment;
     groupedId: string;
     isSilent?: boolean;
     scheduledAt?: number;
+    scheduleRepeatPeriod?: number;
     sendAs?: ApiPeer;
+    messagePriceInStars?: number;
   },
   randomId: GramJs.long,
   localMessage: ApiMessage,
-  onProgress?: ApiOnProgress,
+  onProgress: ApiOnProgress | undefined,
+  cancelSendingStatusTimeout: NoneToVoidFunction,
 ) {
   let groupIndex = -1;
   if (!groupedUploads[groupedId]) {
@@ -476,6 +929,7 @@ function sendGroupedMedia(
       counter: 0,
       singleMediaByIndex: {},
       localMessages: {},
+      cancelSendingStatusTimeouts: {},
     };
   }
 
@@ -483,26 +937,32 @@ function sendGroupedMedia(
 
   const prevMediaQueue = mediaQueue;
   mediaQueue = (async () => {
-    let media;
-    try {
-      media = await uploadMedia(localMessage, attachment, onProgress!);
-    } catch (err) {
-      if (DEBUG) {
-        // eslint-disable-next-line no-console
-        console.warn(err);
+    let inputMedia: GramJs.TypeInputMedia | undefined;
+
+    if (attachment.gif) {
+      inputMedia = buildInputMediaDocument(attachment.gif, attachment.shouldSendAsSpoiler);
+    } else {
+      let media;
+      try {
+        media = await uploadMedia(chat, localMessage, attachment, onProgress!);
+      } catch (err) {
+        if (DEBUG) {
+          // eslint-disable-next-line no-console
+          console.warn(err);
+        }
+
+        groupedUploads[groupedId].counter--;
+
+        await prevMediaQueue;
+
+        return;
       }
 
-      groupedUploads[groupedId].counter--;
-
-      await prevMediaQueue;
-
-      return;
+      inputMedia = await fetchInputMedia(
+        buildInputPeer(chat.id, chat.accessHash),
+        media,
+      );
     }
-
-    const inputMedia = await fetchInputMedia(
-      buildInputPeer(chat.id, chat.accessHash),
-      media as GramJs.InputMediaUploadedPhoto | GramJs.InputMediaUploadedDocument,
-    );
 
     await prevMediaQueue;
 
@@ -520,31 +980,51 @@ function sendGroupedMedia(
     groupedUploads[groupedId].singleMediaByIndex[groupIndex] = new GramJs.InputSingleMedia({
       media: inputMedia,
       randomId,
-      message: text || '',
+      message: text,
       entities: entities ? entities.map(buildMtpMessageEntity) : undefined,
     });
     groupedUploads[groupedId].localMessages[randomId.toString()] = localMessage;
+    groupedUploads[groupedId].cancelSendingStatusTimeouts[randomId.toString()] = cancelSendingStatusTimeout;
 
     if (Object.keys(groupedUploads[groupedId].singleMediaByIndex).length < groupedUploads[groupedId].counter) {
       return;
     }
 
-    const { singleMediaByIndex, localMessages } = groupedUploads[groupedId];
+    const { singleMediaByIndex, localMessages, cancelSendingStatusTimeouts } = groupedUploads[groupedId];
     delete groupedUploads[groupedId];
+    const count = Object.values(singleMediaByIndex).length;
 
-    const update = await invokeRequest(new GramJs.messages.SendMultiMedia({
+    const request = new GramJs.messages.SendMultiMedia({
       clearDraft: true,
       peer: buildInputPeer(chat.id, chat.accessHash),
       multiMedia: Object.values(singleMediaByIndex), // Object keys are usually ordered
       replyTo: replyInfo && buildInputReplyTo(replyInfo),
       ...(isSilent && { silent: isSilent }),
       ...(scheduledAt && { scheduleDate: scheduledAt }),
+      ...(scheduleRepeatPeriod && { scheduleRepeatPeriod }),
       ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
-    }), {
-      shouldIgnoreUpdates: true,
+      ...(messagePriceInStars && { allowPaidStars: BigInt(messagePriceInStars * count) }),
+      ...(suggestedPostInfo && { suggestedPost: buildInputSuggestedPost(suggestedPostInfo) }),
     });
 
-    if (update) handleMultipleLocalMessagesUpdate(localMessages, update);
+    try {
+      const update = await invokeRequest(request, {
+        shouldThrow: true,
+        shouldIgnoreUpdates: true,
+      });
+
+      Object.values(cancelSendingStatusTimeouts).forEach((cancel) => cancel());
+      if (update) handleMultipleLocalMessagesUpdate(localMessages, update);
+    } catch (error: any) {
+      Object.values(cancelSendingStatusTimeouts).forEach((cancel) => cancel());
+      dispatchErrorUpdate(error, request);
+
+      if (error.errorMessage === 'PRIVACY_PREMIUM_REQUIRED') {
+        sendApiUpdate({ '@type': 'updateRequestUserUpdate', id: chat.id });
+      }
+
+      Object.values(localMessages).forEach((message) => markMessageAsFailed(message, error));
+    }
   })();
 
   return mediaQueue;
@@ -578,11 +1058,12 @@ async function fetchInputMedia(
     && messageMedia.document
     && messageMedia.document instanceof GramJs.Document)
   ) {
-    const { document: { id, accessHash, fileReference } } = messageMedia;
+    const { document: { id, accessHash, fileReference }, videoCover } = messageMedia;
 
     return new GramJs.InputMediaDocument({
       id: new GramJs.InputDocument({ id, accessHash, fileReference }),
       spoiler: isSpoiler,
+      videoCover: videoCover instanceof GramJs.Photo ? buildInputPhotoFromPhoto(videoCover) : undefined,
     });
   }
 
@@ -594,36 +1075,61 @@ export async function editMessage({
   message,
   text,
   entities,
+  richMessage,
   attachment,
   noWebPage,
+  isAppliedLocally,
 }: {
   chat: ApiChat;
   message: ApiMessage;
   text: string;
   entities?: ApiMessageEntity[];
+  richMessage?: ApiInputRichMessage;
   attachment?: ApiAttachment;
   noWebPage?: boolean;
+  // The caller already showed this content, so a failed build reverts it and NOT_MODIFIED is expected
+  isAppliedLocally?: boolean;
 }, onProgress?: ApiOnProgress) {
-  const isScheduled = message.date * 1000 > Date.now() + getServerTimeOffset() * 1000;
+  const isScheduled = message.date * 1000 > getServerTime() * 1000;
+  const { video } = message.content;
+  const isCoverOnlyEdit = Boolean(
+    attachment?.isFromMessageMedia && attachment.editState && !attachment.videoProcessing
+    && !attachment.shouldSendAsFile && video,
+  );
 
-  const media = attachment && buildUploadingMedia(attachment);
+  const media = attachment && !isCoverOnlyEdit ? buildUploadingMedia(attachment) : undefined;
+  const inputRichMessage = richMessage && buildInputRichMessage(richMessage);
+  if (richMessage && (!inputRichMessage || media)) {
+    if (isAppliedLocally) {
+      sendApiUpdate({
+        '@type': isScheduled ? 'updateScheduledMessage' : 'updateMessage',
+        id: message.id,
+        chatId: chat.id,
+        message,
+        isFull: true,
+      });
+    }
+    return;
+  }
 
   const isInvertedMedia = text && !attachment?.shouldSendAsFile ? message.isInvertedMedia : undefined;
+  const messageContent = isCoverOnlyEdit
+    ? { ...message.content, video: { ...video!, isSpoiler: attachment!.shouldSendAsSpoiler } }
+    : message.content;
+  const baseContent = richMessage ? omit(messageContent, ['webPage']) : messageContent;
 
   const newContent = {
-    ...(media || message.content),
-    ...(text && {
-      text: {
-        text,
-        entities,
-      },
-    }),
+    ...(media || baseContent),
+    text: richMessage || !text ? undefined : {
+      text,
+      entities,
+    },
+    richMessage,
   };
 
-  const messageUpdate: Partial<ApiMessage> = {
+  const messageUpdate: ApiMessage = {
     ...message,
     content: newContent,
-    emojiOnlyCount: getEmojiOnlyCountForMessage(newContent, message.groupedId),
     isInvertedMedia,
   };
 
@@ -632,38 +1138,45 @@ export async function editMessage({
     id: message.id,
     chatId: chat.id,
     message: messageUpdate,
+    isFull: true,
   });
 
   try {
     let mediaUpdate: GramJs.TypeInputMedia | undefined;
     if (attachment) {
-      mediaUpdate = await uploadMedia(message, attachment, onProgress!);
+      mediaUpdate = isCoverOnlyEdit
+        ? await buildVideoCoverEdit(chat, video!, attachment)
+        : await uploadMedia(chat, message, attachment, onProgress!);
     }
 
     const mtpEntities = entities && entities.map(buildMtpMessageEntity);
 
     await invokeRequest(new GramJs.messages.EditMessage({
-      message: text || '',
-      entities: mtpEntities,
+      message: richMessage ? undefined : text,
+      entities: richMessage ? undefined : mtpEntities,
+      richMessage: inputRichMessage,
       media: mediaUpdate,
       peer: buildInputPeer(chat.id, chat.accessHash),
       id: message.id,
       ...(isScheduled && { scheduleDate: message.date }),
+      ...(message.scheduleRepeatPeriod && { scheduleRepeatPeriod: message.scheduleRepeatPeriod }),
       ...(noWebPage && { noWebpage: noWebPage }),
       ...(isInvertedMedia && { invertMedia: isInvertedMedia }),
     }), { shouldThrow: true });
   } catch (err) {
+    if (isAppliedLocally && err instanceof RPCError && err.errorMessage === 'MESSAGE_NOT_MODIFIED') return;
+
     if (DEBUG) {
       // eslint-disable-next-line no-console
       console.warn(err);
     }
 
-    const { message: messageErr } = err as Error;
+    const apiError = buildApiError(err as Error);
 
     sendApiUpdate({
       '@type': 'error',
       error: {
-        message: messageErr,
+        ...apiError,
         hasErrorKey: true,
       },
     });
@@ -674,6 +1187,132 @@ export async function editMessage({
       id: message.id,
       chatId: chat.id,
       message,
+      isFull: true,
+    });
+  }
+}
+
+function canSendRichMessage(params: SendMessageParams) {
+  return Boolean(
+    params.richMessage
+    && buildInputRichMessage(params.richMessage)
+    && !params.attachment
+    && !params.attachments?.length
+    && !params.sticker
+    && !params.story
+    && !params.gif
+    && !params.audio
+    && !params.poll
+    && !params.todo
+    && !params.contact
+    && !params.dice
+    && !(params.suggestedPostInfo && params.suggestedMedia)
+    && !(params.webPageUrl && params.webPageMediaSize),
+  );
+}
+
+export async function editTodo({
+  chat,
+  message,
+  todo,
+}: {
+  chat: ApiChat;
+  message: ApiMessage;
+  todo: ApiNewMediaTodo;
+}) {
+  const media = buildInputTodo(todo);
+  const isScheduled = message.date * 1000 > getServerTime() * 1000;
+
+  const newContent: MediaContent = {
+    ...message.content,
+    todo: {
+      mediaType: 'todo',
+      todo: todo.todo,
+    },
+  };
+
+  const messageUpdate: ApiMessage = {
+    ...message,
+    content: newContent,
+  };
+
+  sendApiUpdate({
+    '@type': isScheduled ? 'updateScheduledMessage' : 'updateMessage',
+    id: message.id,
+    chatId: chat.id,
+    message: messageUpdate,
+    isFull: true,
+  });
+
+  try {
+    await invokeRequest(new GramJs.messages.EditMessage({
+      media,
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      id: message.id,
+    }), { shouldThrow: true });
+  } catch (err) {
+    if (DEBUG) {
+      // eslint-disable-next-line no-console
+      console.warn(err);
+    }
+
+    const apiError = buildApiError(err as Error);
+
+    sendApiUpdate({
+      '@type': 'error',
+      error: {
+        ...apiError,
+        hasErrorKey: true,
+      },
+    });
+
+    // Rollback changes
+    sendApiUpdate({
+      '@type': 'updateMessage',
+      id: message.id,
+      chatId: chat.id,
+      message,
+      isFull: true,
+    });
+  }
+}
+
+export async function appendTodoList({
+  chat,
+  message,
+  items,
+}: {
+  chat: ApiChat;
+  message: ApiMessage;
+  items: ApiTodoItem[];
+}) {
+  const todoItems = items.map((item) => {
+    return new GramJs.TodoItem({
+      id: item.id,
+      title: buildInputTextWithEntities(item.title),
+    });
+  });
+
+  try {
+    await invokeRequest(new GramJs.messages.AppendTodoList({
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      msgId: message.id,
+      list: todoItems,
+    }), { shouldThrow: true });
+  } catch (err) {
+    if (DEBUG) {
+      // eslint-disable-next-line no-console
+      console.warn(err);
+    }
+
+    const apiError = buildApiError(err as Error);
+
+    sendApiUpdate({
+      '@type': 'error',
+      error: {
+        ...apiError,
+        hasErrorKey: true,
+      },
     });
   }
 }
@@ -682,23 +1321,54 @@ export async function rescheduleMessage({
   chat,
   message,
   scheduledAt,
+  scheduleRepeatPeriod,
 }: {
   chat: ApiChat;
   message: ApiMessage;
   scheduledAt: number;
+  scheduleRepeatPeriod?: number;
 }) {
   await invokeRequest(new GramJs.messages.EditMessage({
     peer: buildInputPeer(chat.id, chat.accessHash),
     id: message.id,
     scheduleDate: scheduledAt,
+    scheduleRepeatPeriod,
   }));
 }
 
-async function uploadMedia(message: ApiMessage, attachment: ApiAttachment, onProgress: ApiOnProgress) {
-  const {
-    filename, blobUrl, mimeType, quick, voice, audio, previewBlobUrl, shouldSendAsFile, shouldSendAsSpoiler, ttlSeconds,
-  } = attachment;
+export async function uploadRichMedia({
+  chat,
+  attachment,
+}: {
+  chat: ApiChat;
+  attachment: ApiAttachment;
+}, onProgress: ApiOnProgress) {
+  const uploadedMedia = await uploadAttachment(chat, {
+    ...attachment,
+    shouldSendAsSpoiler: undefined,
+  }, onProgress);
+  if (onProgress.isCanceled) {
+    return undefined;
+  }
 
+  const messageMedia = await invokeRequest(new GramJs.messages.UploadMedia({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    media: uploadedMedia,
+  }), { shouldThrow: true });
+  if (!messageMedia) {
+    return undefined;
+  }
+
+  const content = buildMessageMediaContent(messageMedia);
+  if (attachment.shouldSendAsFile && messageMedia instanceof GramJs.MessageMediaDocument && messageMedia.document) {
+    return buildApiDocument(messageMedia.document);
+  }
+  return content?.photo || content?.video || content?.audio || content?.document;
+}
+
+async function uploadMedia(
+  chat: ApiChat, message: ApiMessage, attachment: ApiAttachment, onProgress: ApiOnProgress,
+) {
   const patchedOnProgress: ApiOnProgress = (progress) => {
     if (onProgress.isCanceled) {
       patchedOnProgress.isCanceled = true;
@@ -706,71 +1376,22 @@ async function uploadMedia(message: ApiMessage, attachment: ApiAttachment, onPro
       onProgress(progress, getMessageKey(message));
     }
   };
+  patchedOnProgress.abortController = onProgress.abortController;
 
-  const fetchAndUpload = async (url: string, progressCallback?: (progress: number) => void) => {
-    const file = await fetchFile(url, filename);
-    return uploadFile(file, progressCallback);
-  };
+  const media = await uploadAttachment(chat, attachment, patchedOnProgress);
+  // A concurrent upload, such as a video cover, can outlast the cancellation of the main one
+  if (onProgress.isCanceled) throw new Error('USER_CANCELED');
 
-  const isVideo = SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType);
-  const shouldUploadThumb = audio || isVideo || shouldSendAsFile;
+  return media;
+}
 
-  const [inputFile, thumb] = await Promise.all(compact([
-    fetchAndUpload(blobUrl, patchedOnProgress),
-    shouldUploadThumb && previewBlobUrl && fetchAndUpload(previewBlobUrl),
-  ]));
-
-  const attributes: GramJs.TypeDocumentAttribute[] = [new GramJs.DocumentAttributeFilename({ fileName: filename })];
-  if (!shouldSendAsFile) {
-    if (quick) {
-      if (SUPPORTED_PHOTO_CONTENT_TYPES.has(mimeType) && mimeType !== GIF_MIME_TYPE) {
-        return new GramJs.InputMediaUploadedPhoto({
-          file: inputFile,
-          spoiler: shouldSendAsSpoiler,
-        });
-      }
-
-      if (isVideo) {
-        const { width, height, duration } = quick;
-        if (duration !== undefined) {
-          attributes.push(new GramJs.DocumentAttributeVideo({
-            duration,
-            w: width,
-            h: height,
-            supportsStreaming: true,
-          }));
-        }
-      }
-    }
-
-    if (audio) {
-      const { duration, title, performer } = audio;
-      attributes.push(new GramJs.DocumentAttributeAudio({
-        duration,
-        title,
-        performer,
-      }));
-    }
-
-    if (voice) {
-      const { duration, waveform } = voice;
-      const { data: inputWaveform } = interpolateArray(waveform, INPUT_WAVEFORM_LENGTH);
-      attributes.push(new GramJs.DocumentAttributeAudio({
-        voice: true,
-        duration,
-        waveform: Buffer.from(inputWaveform),
-      }));
-    }
-  }
-
-  return new GramJs.InputMediaUploadedDocument({
-    file: inputFile,
-    mimeType,
-    attributes,
-    thumb,
-    forceFile: shouldSendAsFile,
+async function buildVideoCoverEdit(chat: ApiChat, video: ApiVideo, attachment: ApiAttachment) {
+  const { videoCover, shouldSendAsSpoiler } = attachment;
+  return new GramJs.InputMediaDocument({
+    id: buildInputDocument(video)!,
+    videoCover: videoCover ? await uploadVideoCover(chat, videoCover.blobUrl) : undefined,
+    videoTimestamp: video.timestamp,
     spoiler: shouldSendAsSpoiler,
-    ttlSeconds,
   });
 }
 
@@ -811,7 +1432,7 @@ export async function deleteMessages({
   const result = await invokeRequest(
     isChannel
       ? new GramJs.channels.DeleteMessages({
-        channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+        channel: buildInputChannel(chat.id, chat.accessHash),
         id: messageIds,
       })
       : new GramJs.messages.DeleteMessages({
@@ -833,6 +1454,55 @@ export async function deleteMessages({
   });
 }
 
+export async function deleteParticipantHistory({
+  chat, peer, isRepeat = false,
+}: {
+  chat: ApiChat; peer: ApiPeer; isRepeat?: boolean;
+}) {
+  const result = await invokeRequest(
+    new GramJs.channels.DeleteParticipantHistory({
+      channel: buildInputChannel(chat.id, chat.accessHash),
+      participant: buildInputPeer(peer.id, peer.accessHash),
+    }),
+  );
+
+  if (!result) {
+    return;
+  }
+
+  processAffectedHistory(chat, result);
+
+  if (!isRepeat) {
+    sendApiUpdate({
+      '@type': 'deleteParticipantHistory',
+      chatId: chat.id,
+      peerId: peer.id,
+    });
+  }
+
+  if (result.offset) {
+    await deleteParticipantHistory({ chat, peer, isRepeat: true });
+  }
+}
+
+export function editChatParticipantRank({
+  chat, peer, rank,
+}: {
+  chat: ApiChat;
+  peer: ApiPeer;
+  rank: string;
+}) {
+  const participant = buildInputPeer(peer.id, peer.accessHash);
+
+  return invokeRequest(new GramJs.messages.EditChatParticipantRank({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    participant,
+    rank,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
 export function deleteScheduledMessages({
   chat, messageIds,
 }: {
@@ -845,7 +1515,7 @@ export function deleteScheduledMessages({
 }
 
 export async function deleteHistory({
-  chat, shouldDeleteForAll,
+  chat, shouldDeleteForAll, maxId,
 }: {
   chat: ApiChat; shouldDeleteForAll?: boolean; maxId?: number;
 }) {
@@ -853,10 +1523,12 @@ export async function deleteHistory({
   const result = await invokeRequest(
     isChannel
       ? new GramJs.channels.DeleteHistory({
-        channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+        channel: buildInputChannel(chat.id, chat.accessHash),
+        maxId: maxId ?? DEFAULT_PRIMITIVES.INT,
       })
       : new GramJs.messages.DeleteHistory({
         peer: buildInputPeer(chat.id, chat.accessHash),
+        maxId: maxId ?? DEFAULT_PRIMITIVES.INT,
         ...(shouldDeleteForAll && { revoke: true }),
         ...(!shouldDeleteForAll && { just_clear: true }),
       }),
@@ -888,6 +1560,7 @@ export async function deleteSavedHistory({
 }) {
   const result = await invokeRequest(new GramJs.messages.DeleteSavedHistory({
     peer: buildInputPeer(chat.id, chat.accessHash),
+    maxId: DEFAULT_PRIMITIVES.INT,
   }));
 
   if (!result) {
@@ -907,6 +1580,30 @@ export async function deleteSavedHistory({
   });
 }
 
+export async function toggleSuggestedPostApproval({
+  chat,
+  messageId,
+  reject,
+  scheduleDate,
+  rejectComment,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  reject?: boolean;
+  scheduleDate?: number;
+  rejectComment?: string;
+}) {
+  const result = await invokeRequest(new GramJs.messages.ToggleSuggestedPostApproval({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    msgId: messageId,
+    reject: reject || undefined,
+    scheduleDate,
+    rejectComment,
+  }));
+
+  return result;
+}
+
 export async function reportMessages({
   peer, messageIds, description, option,
 }: {
@@ -924,12 +1621,10 @@ export async function reportMessages({
 
     return { result: buildApiReportResult(result), error: undefined };
   } catch (err: any) {
-    const errorMessage = (err as ApiError).message;
-
-    if (errorMessage === MESSAGE_ID_REQUIRED_ERROR) {
+    if (err instanceof RPCError && err.errorMessage === MESSAGE_ID_REQUIRED_ERROR) {
       return {
         result: undefined,
-        error: errorMessage,
+        error: err.errorMessage,
       };
     }
 
@@ -944,7 +1639,7 @@ export function reportChannelSpam({
 }) {
   return invokeRequest(new GramJs.channels.ReportSpam({
     participant: buildInputPeer(peer.id, peer.accessHash),
-    channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+    channel: buildInputChannel(chat.id, chat.accessHash),
     id: messageIds,
   }));
 }
@@ -954,8 +1649,8 @@ export async function sendMessageAction({
 }: {
   peer: ApiPeer; threadId?: ThreadId; action: ApiSendMessageAction;
 }) {
-  const gramAction = buildSendMessageAction(action);
-  if (!gramAction) {
+  const mtpAction = buildSendMessageAction(action);
+  if (!mtpAction) {
     if (DEBUG) {
       // eslint-disable-next-line no-console
       console.warn('Unsupported message action', action);
@@ -967,7 +1662,7 @@ export async function sendMessageAction({
     const result = await invokeRequest(new GramJs.messages.SetTyping({
       peer: buildInputPeer(peer.id, peer.accessHash),
       topMsgId: Number(threadId),
-      action: gramAction,
+      action: mtpAction,
     }), {
       shouldThrow: true,
       abortControllerChatId: peer.id,
@@ -987,23 +1682,21 @@ export async function markMessageListRead({
 }) {
   const isChannel = getEntityTypeById(chat.id) === 'channel';
 
-  // Workaround for local message IDs overflowing some internal `Buffer` range check
-  const fixedMaxId = Math.min(maxId, MAX_INT_32);
   if (isChannel && threadId === MAIN_THREAD_ID) {
     await invokeRequest(new GramJs.channels.ReadHistory({
-      channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
-      maxId: fixedMaxId,
+      channel: buildInputChannel(chat.id, chat.accessHash),
+      maxId,
     }));
-  } else if (isChannel) {
+  } else if (threadId !== MAIN_THREAD_ID) {
     await invokeRequest(new GramJs.messages.ReadDiscussion({
       peer: buildInputPeer(chat.id, chat.accessHash),
       msgId: Number(threadId),
-      readMaxId: fixedMaxId,
+      readMaxId: maxId,
     }));
   } else {
     const result = await invokeRequest(new GramJs.messages.ReadHistory({
       peer: buildInputPeer(chat.id, chat.accessHash),
-      maxId: fixedMaxId,
+      maxId,
     }));
 
     if (result) {
@@ -1019,6 +1712,12 @@ export async function markMessageListRead({
       chatId: chat.id,
       topicId: Number(threadId),
     });
+  } else {
+    sendApiUpdate({
+      '@type': 'updateDiscussion',
+      chatId: chat.id,
+      threadId: Number(threadId),
+    });
   }
 }
 
@@ -1032,7 +1731,7 @@ export async function markMessagesRead({
   const result = await invokeRequest(
     isChannel
       ? new GramJs.channels.ReadMessageContents({
-        channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+        channel: buildInputChannel(chat.id, chat.accessHash),
         id: messageIds,
       })
       : new GramJs.messages.ReadMessageContents({
@@ -1075,7 +1774,7 @@ export async function fetchMessageViews({
     invokeRequest(new GramJs.messages.GetMessagesViews({
       peer: buildInputPeer(chat.id, chat.accessHash),
       id: chunkIds,
-      increment: shouldIncrement,
+      increment: Boolean(shouldIncrement),
     }))
   )));
 
@@ -1089,13 +1788,43 @@ export async function fetchMessageViews({
       id,
       views,
       forwards,
-      threadInfo: replies ? buildApiThreadInfo(replies, id, chat.id) : undefined,
+      threadInfo: replies ? buildApiThreadInfo(chat.id, id, replies) : undefined,
     };
   });
 
   return {
     viewsInfo,
   };
+}
+
+export async function reportMessageReadMetrics({
+  chat, metrics,
+}: {
+  chat: ApiChat;
+  metrics: ApiMessageReadMetric[];
+}) {
+  const chunks = split(metrics, API_GENERAL_ID_LIMIT);
+  const results = await Promise.all(chunks.map((chunkMetrics) => (
+    invokeRequest(new GramJs.messages.ReportReadMetrics({
+      peer: buildInputPeer(chat.id, chat.accessHash),
+      metrics: chunkMetrics.map(buildInputMessageReadMetric),
+    }))
+  )));
+
+  if (results.some((result) => !result)) return undefined;
+
+  return true;
+}
+
+function buildInputMessageReadMetric(metric: ApiMessageReadMetric) {
+  return new GramJs.InputMessageReadMetric({
+    msgId: metric.messageId,
+    viewId: BigInt(metric.viewId),
+    timeInViewMs: metric.timeInViewMs,
+    activeTimeInViewMs: metric.activeTimeInViewMs,
+    heightToViewportRatioPermille: metric.heightToViewportRatioPermille,
+    seenRangeRatioPermille: metric.seenRangeRatioPermille,
+  });
 }
 
 export async function fetchFactChecks({
@@ -1119,6 +1848,18 @@ export async function fetchFactChecks({
 
 export function fetchPaidReactionPrivacy() {
   return invokeRequest(new GramJs.messages.GetPaidReactionPrivacy(), { shouldReturnTrue: true });
+}
+
+export function reportMessagesDelivery({
+  chat, messageIds,
+}: {
+  chat: ApiChat;
+  messageIds: number[];
+}) {
+  return invokeRequest(new GramJs.messages.ReportMessagesDelivery({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    id: messageIds,
+  }));
 }
 
 export async function fetchDiscussionMessage({
@@ -1150,19 +1891,23 @@ export async function fetchDiscussionMessage({
   const messages = topMessages.concat(replies.messages);
   const threadId = result.messages[result.messages.length - 1]?.id;
 
-  if (!threadId) return undefined;
+  const chatId = topMessages[0]?.chatId;
+  if (!chatId || !threadId) return undefined;
 
-  const {
-    unreadCount, maxId, readInboxMaxId, readOutboxMaxId,
-  } = result;
+  const { maxId } = result;
+  const threadReadState = buildThreadReadState(result);
+
+  const topMessageWithReplies = result.messages.find((message): message is GramJs.Message => (
+    message instanceof GramJs.Message && Boolean(message.replies)
+  ))!;
+  const threadInfo = buildApiThreadInfoFromMessage(topMessageWithReplies);
 
   return {
     messages,
     topMessages,
-    unreadCount,
     threadId,
-    lastReadInboxMessageId: readInboxMaxId,
-    lastReadOutboxMessageId: readOutboxMaxId,
+    threadReadState,
+    threadInfo,
     lastMessageId: maxId,
     chatId: topMessages[0]?.chatId,
     firstMessageId: replies.messages[0]?.id,
@@ -1170,7 +1915,18 @@ export async function fetchDiscussionMessage({
 }
 
 export async function searchMessagesInChat({
-  peer, isSavedDialog, savedTag, type, query = '', threadId, minDate, maxDate, ...pagination
+  peer,
+  isSavedDialog,
+  savedTag,
+  type,
+  query = DEFAULT_PRIMITIVES.STRING,
+  threadId,
+  minDate,
+  maxDate,
+  offsetId,
+  addOffset,
+  limit,
+  fromPeer,
 }: {
   peer: ApiPeer;
   isSavedDialog?: boolean;
@@ -1183,6 +1939,7 @@ export async function searchMessagesInChat({
   limit: number;
   minDate?: number;
   maxDate?: number;
+  fromPeer?: ApiPeer;
 }): Promise<SearchResults | undefined> {
   let filter;
   switch (type) {
@@ -1204,6 +1961,12 @@ export async function searchMessagesInChat({
     case 'profilePhoto':
       filter = new GramJs.InputMessagesFilterChatPhotos();
       break;
+    case 'gif':
+      filter = new GramJs.InputMessagesFilterGif();
+      break;
+    case 'polls':
+      filter = new GramJs.InputMessagesFilterPoll();
+      break;
     case 'text':
     default: {
       filter = new GramJs.InputMessagesFilterEmpty();
@@ -1211,6 +1974,7 @@ export async function searchMessagesInChat({
   }
 
   const inputPeer = buildInputPeer(peer.id, peer.accessHash);
+  const inputFromPeer = fromPeer ? buildInputPeer(fromPeer.id, fromPeer.accessHash) : undefined;
 
   const result = await invokeRequest(new GramJs.messages.Search({
     peer: isSavedDialog ? new GramJs.InputPeerSelf() : inputPeer,
@@ -1219,9 +1983,15 @@ export async function searchMessagesInChat({
     topMsgId: threadId !== MAIN_THREAD_ID && !isSavedDialog ? Number(threadId) : undefined,
     filter,
     q: query,
-    minDate,
-    maxDate,
-    ...pagination,
+    fromId: inputFromPeer,
+    minDate: minDate ?? DEFAULT_PRIMITIVES.INT,
+    maxDate: maxDate ?? DEFAULT_PRIMITIVES.INT,
+    maxId: DEFAULT_PRIMITIVES.INT,
+    minId: DEFAULT_PRIMITIVES.INT,
+    hash: DEFAULT_PRIMITIVES.BIGINT,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
+    addOffset: addOffset ?? DEFAULT_PRIMITIVES.INT,
+    limit,
   }), {
     abortControllerChatId: peer.id,
     abortControllerThreadId: threadId,
@@ -1237,6 +2007,7 @@ export async function searchMessagesInChat({
 
   const userStatusesById = buildApiUserStatuses(result.users);
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
   let totalCount = messages.length;
   let nextOffsetId: number | undefined;
@@ -1251,13 +2022,14 @@ export async function searchMessagesInChat({
   return {
     userStatusesById,
     messages,
+    topics,
     totalCount,
     nextOffsetId,
   };
 }
 
 export async function searchMessagesGlobal({
-  query, offsetRate = 0, offsetPeer, offsetId, limit, type = 'text', minDate, maxDate,
+  query, offsetRate = 0, offsetPeer, offsetId, limit, type = 'text', minDate, maxDate, context = 'all',
 }: {
   query: string;
   offsetRate?: number;
@@ -1265,9 +2037,20 @@ export async function searchMessagesGlobal({
   offsetId?: number;
   limit: number;
   type?: ApiGlobalMessageSearchType;
+  context?: ApiMessageSearchContext;
   minDate?: number;
   maxDate?: number;
 }): Promise<SearchResults | undefined> {
+  if (type === 'publicPosts') {
+    return searchPublicPosts({
+      query,
+      offsetRate,
+      offsetPeer,
+      offsetId,
+      limit,
+    });
+  }
+
   let filter;
   switch (type) {
     case 'media':
@@ -1301,12 +2084,14 @@ export async function searchMessagesGlobal({
     q: query,
     offsetRate,
     offsetPeer: peer,
-    offsetId,
-    broadcastsOnly: type === 'channels' || undefined,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
+    broadcastsOnly: type === 'channels' || context === 'channels' || undefined,
+    groupsOnly: context === 'groups' || undefined,
+    usersOnly: context === 'users' || undefined,
     limit,
     filter,
-    minDate,
-    maxDate,
+    minDate: minDate ?? DEFAULT_PRIMITIVES.INT,
+    maxDate: maxDate ?? DEFAULT_PRIMITIVES.INT,
   }));
 
   if (
@@ -1319,8 +2104,9 @@ export async function searchMessagesGlobal({
 
   const userStatusesById = buildApiUserStatuses(result.users);
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
-  let totalCount = messages.length;
+  let totalCount;
   if (result instanceof GramJs.messages.MessagesSlice || result instanceof GramJs.messages.ChannelMessages) {
     totalCount = result.count;
   } else {
@@ -1334,6 +2120,7 @@ export async function searchMessagesGlobal({
 
   return {
     messages,
+    topics,
     userStatusesById,
     totalCount,
     nextOffsetRate,
@@ -1342,22 +2129,32 @@ export async function searchMessagesGlobal({
   };
 }
 
-export async function searchHashtagPosts({
-  hashtag, offsetRate, offsetPeer, offsetId, limit,
+export async function searchPublicPosts({
+  hashtag, query, offsetRate, offsetPeer, offsetId, limit,
 }: {
-  hashtag: string;
+  hashtag?: string;
+  query?: string;
   offsetRate?: number;
   offsetPeer?: ApiPeer;
   offsetId?: number;
   limit?: number;
 }): Promise<SearchResults | undefined> {
   const peer = (offsetPeer && buildInputPeer(offsetPeer.id, offsetPeer.accessHash)) || new GramJs.InputPeerEmpty();
+
+  const resultFlood = await checkSearchPostsFlood(query);
+
+  if (!resultFlood) {
+    return undefined;
+  }
+
   const result = await invokeRequest(new GramJs.channels.SearchPosts({
     hashtag,
-    offsetRate,
-    offsetId,
+    query,
+    offsetRate: offsetRate ?? DEFAULT_PRIMITIVES.INT,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
     offsetPeer: peer,
-    limit,
+    limit: limit ?? DEFAULT_PRIMITIVES.INT,
+    allowPaidStars: BigInt(resultFlood.starsAmount),
   }));
 
   if (!result || result instanceof GramJs.messages.MessagesNotModified) {
@@ -1366,8 +2163,9 @@ export async function searchHashtagPosts({
 
   const userStatusesById = buildApiUserStatuses(result.users);
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
-  let totalCount = messages.length;
+  let totalCount;
   if (result instanceof GramJs.messages.MessagesSlice || result instanceof GramJs.messages.ChannelMessages) {
     totalCount = result.count;
   } else {
@@ -1379,14 +2177,30 @@ export async function searchHashtagPosts({
   const nextOffsetRate = 'nextRate' in result && result.nextRate ? result.nextRate : undefined;
   const nextOffsetId = lastMessage?.id;
 
+  const searchFlood = result instanceof GramJs.messages.MessagesSlice && result.searchFlood
+    ? buildApiSearchPostsFlood(result.searchFlood, query)
+    : undefined;
+
   return {
     messages,
+    topics,
     userStatusesById,
     totalCount,
     nextOffsetRate,
     nextOffsetPeerId,
     nextOffsetId,
+    searchFlood,
   };
+}
+
+export async function checkSearchPostsFlood(query?: string) {
+  const result = await invokeRequest(new GramJs.channels.CheckSearchPostsFlood({ query }));
+
+  if (!result) {
+    return undefined;
+  }
+
+  return buildApiSearchPostsFlood(result, query);
 }
 
 export async function fetchWebPagePreview({
@@ -1400,7 +2214,28 @@ export async function fetchWebPagePreview({
     entities: textWithEntities.entities,
   }));
 
-  return preview && buildWebPage(preview);
+  if (!preview) return undefined;
+
+  return buildWebPageFromMedia(preview.media);
+}
+
+export async function fetchWebPage({
+  url,
+  hash = DEFAULT_PRIMITIVES.INT,
+}: {
+  url: string;
+  hash?: number;
+}) {
+  const result = await invokeRequest(new GramJs.messages.GetWebPage({
+    url,
+    hash,
+  }), {
+    shouldIgnoreErrors: true,
+  });
+
+  if (!result?.webpage) return undefined;
+
+  return buildWebPage(result.webpage);
 }
 
 export async function sendPollVote({
@@ -1419,12 +2254,48 @@ export async function sendPollVote({
   }));
 }
 
+export async function appendPollAnswer({
+  chat, messageId, text,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  text: string;
+}) {
+  const { id, accessHash } = chat;
+
+  await invokeRequest(new GramJs.messages.AddPollAnswer({
+    peer: buildInputPeer(id, accessHash),
+    msgId: messageId,
+    answer: new GramJs.InputPollAnswer({
+      text: buildInputTextWithEntities({ text }),
+    }),
+  }));
+}
+
+export async function toggleTodoCompleted({
+  chat, messageId, completedIds, incompletedIds,
+}: {
+  chat: ApiChat;
+  messageId: number;
+  completedIds: number[];
+  incompletedIds: number[];
+}) {
+  const { id, accessHash } = chat;
+
+  await invokeRequest(new GramJs.messages.ToggleTodoCompleted({
+    peer: buildInputPeer(id, accessHash),
+    msgId: messageId,
+    completed: completedIds,
+    incompleted: incompletedIds,
+  }));
+}
+
 export async function closePoll({
   chat, messageId, poll,
 }: {
   chat: ApiChat;
   messageId: number;
-  poll: ApiPoll;
+  poll: ApiMessagePoll;
 }) {
   const { id, accessHash } = chat;
 
@@ -1450,9 +2321,9 @@ export async function loadPollOptionResults({
   const result = await invokeRequest(new GramJs.messages.GetPollVotes({
     peer: buildInputPeer(id, accessHash),
     id: messageId,
-    ...(option && { option: deserializeBytes(option) }),
-    ...(offset && { offset }),
-    ...(limit && { limit }),
+    limit: limit ?? DEFAULT_PRIMITIVES.INT,
+    option: option ? deserializeBytes(option) : undefined,
+    offset,
   }));
 
   if (!result) {
@@ -1484,38 +2355,15 @@ export async function fetchExtendedMedia({
   }));
 }
 
-export async function forwardMessages({
-  fromChat,
-  toChat,
-  toThreadId,
-  messages,
-  isSilent,
-  scheduledAt,
-  sendAs,
-  withMyScore,
-  noAuthors,
-  noCaptions,
-  isCurrentUserPremium,
-  wasDrafted,
-  lastMessageId,
-}: {
-  fromChat: ApiChat;
-  toChat: ApiChat;
-  toThreadId?: ThreadId;
-  messages: ApiMessage[];
-  isSilent?: boolean;
-  scheduledAt?: number;
-  sendAs?: ApiPeer;
-  withMyScore?: boolean;
-  noAuthors?: boolean;
-  noCaptions?: boolean;
-  isCurrentUserPremium?: boolean;
-  wasDrafted?: boolean;
-  lastMessageId?: number;
-}) {
+export function forwardMessagesLocal(params: ForwardMessagesParams) {
+  const {
+    toChat, toThreadId, messages,
+    scheduledAt, scheduleRepeatPeriod, sendAs, noAuthors, noCaptions,
+    privateForwardName, isCurrentUserPremium, wasDrafted, lastMessageId, effectId,
+  } = params;
+
   const messageIds = messages.map(({ id }) => id);
-  const randomIds = messages.map(generateRandomBigInt);
-  const localMessages: Record<string, ApiMessage> = {};
+  const localMessages: ApiMessage[] = [];
 
   messages.forEach((message, index) => {
     const localMessage = buildLocalForwardedMessage({
@@ -1523,12 +2371,16 @@ export async function forwardMessages({
       toThreadId: Number(toThreadId),
       message,
       scheduledAt,
+      scheduleRepeatPeriod,
       noAuthors,
       noCaptions,
+      privateForwardName,
       isCurrentUserPremium,
       lastMessageId,
+      sendAs,
+      effectId: index === 0 ? effectId : undefined,
     });
-    localMessages[randomIds[index].toString()] = localMessage;
+    localMessages.push(localMessage);
 
     sendApiUpdate({
       '@type': localMessage.isScheduled ? 'newScheduledMessage' : 'newMessage',
@@ -1538,34 +2390,74 @@ export async function forwardMessages({
       wasDrafted,
     });
   });
+  return Promise.resolve({ messageIds, localMessages });
+}
 
+export async function forwardApiMessages(params: ForwardMessagesParams) {
+  const {
+    fromChat, toChat, toThreadId, messages, isSilent,
+    scheduledAt, scheduleRepeatPeriod, sendAs, withMyScore, noAuthors, noCaptions,
+    forwardedLocalMessagesSlice, messagePriceInStars, effectId,
+  } = params;
+
+  if (!forwardedLocalMessagesSlice) return;
+
+  const {
+    messageIds, localMessages,
+  } = forwardedLocalMessagesSlice;
+
+  const priceInStars = messagePriceInStars ? messagePriceInStars * messageIds.length : undefined;
+  const isFromEphemeral = messages[0]?.isEphemeral;
+  const apiMessageIds = isFromEphemeral ? messageIds.map(getMtpEphemeralMessageId) : messageIds;
+
+  const randomIds = messageIds.map(() => generateRandomBigInt());
   try {
     const update = await invokeRequest(new GramJs.messages.ForwardMessages({
       fromPeer: buildInputPeer(fromChat.id, fromChat.accessHash),
       toPeer: buildInputPeer(toChat.id, toChat.accessHash),
       randomId: randomIds,
-      id: messageIds,
+      id: apiMessageIds,
+      fromEphemeral: isFromEphemeral || undefined,
       withMyScore: withMyScore || undefined,
       silent: isSilent || undefined,
       dropAuthor: noAuthors || undefined,
       dropMediaCaptions: noCaptions || undefined,
       ...(toThreadId && { topMsgId: Number(toThreadId) }),
       ...(scheduledAt && { scheduleDate: scheduledAt }),
+      ...(scheduleRepeatPeriod && { scheduleRepeatPeriod }),
       ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
+      ...(priceInStars && { allowPaidStars: BigInt(priceInStars) }),
+      effect: effectId ? BigInt(effectId) : undefined,
     }), {
       shouldThrow: true,
       shouldIgnoreUpdates: true,
     });
-    if (update) handleMultipleLocalMessagesUpdate(localMessages, update);
+    const messagesForUpdate: Record<string, ApiMessage> = {};
+    localMessages.forEach((message, index) => {
+      messagesForUpdate[randomIds[index].toString()] = message;
+    });
+    if (update) handleMultipleLocalMessagesUpdate(messagesForUpdate, update);
   } catch (error: any) {
     Object.values(localMessages).forEach((localMessage) => {
       sendApiUpdate({
-        '@type': 'updateMessageSendFailed',
+        '@type': localMessage.isScheduled ? 'updateScheduledMessageSendFailed' : 'updateMessageSendFailed',
         chatId: toChat.id,
         localId: localMessage.id,
-        error: error.message,
+        error: buildApiError(error).message,
       });
     });
+  }
+}
+
+export async function forwardMessages(params: ForwardMessagesParams) {
+  if (params.forwardedLocalMessagesSlice) {
+    await forwardApiMessages(params);
+  } else {
+    const newParams = {
+      ...params,
+      forwardedLocalMessagesSlice: await forwardMessagesLocal(params),
+    };
+    await forwardApiMessages(newParams);
   }
 }
 
@@ -1581,6 +2473,10 @@ export async function findFirstMessageIdAfterDate({
     offsetDate: timestamp,
     addOffset: -1,
     limit: 1,
+    offsetId: DEFAULT_PRIMITIVES.INT,
+    maxId: DEFAULT_PRIMITIVES.INT,
+    minId: DEFAULT_PRIMITIVES.INT,
+    hash: DEFAULT_PRIMITIVES.BIGINT,
   }));
 
   if (
@@ -1599,6 +2495,7 @@ export async function fetchScheduledHistory({ chat }: { chat: ApiChat }) {
 
   const result = await invokeRequest(new GramJs.messages.GetScheduledHistory({
     peer: buildInputPeer(id, accessHash),
+    hash: DEFAULT_PRIMITIVES.BIGINT,
   }), {
     abortControllerChatId: id,
   });
@@ -1632,9 +2529,16 @@ export async function fetchPinnedMessages({ chat, threadId }: { chat: ApiChat; t
     {
       peer: buildInputPeer(chat.id, chat.accessHash),
       filter: new GramJs.InputMessagesFilterPinned(),
-      q: '',
+      q: DEFAULT_PRIMITIVES.STRING,
       limit: PINNED_MESSAGES_LIMIT,
       topMsgId: Number(threadId),
+      minDate: DEFAULT_PRIMITIVES.INT,
+      maxDate: DEFAULT_PRIMITIVES.INT,
+      offsetId: DEFAULT_PRIMITIVES.INT,
+      addOffset: DEFAULT_PRIMITIVES.INT,
+      maxId: DEFAULT_PRIMITIVES.INT,
+      minId: DEFAULT_PRIMITIVES.INT,
+      hash: DEFAULT_PRIMITIVES.BIGINT,
     },
   ), {
     abortControllerChatId: chat.id,
@@ -1673,10 +2577,13 @@ export async function fetchSeenBy({ chat, messageId }: { chat: ApiChat; messageI
 
 export async function fetchSendAs({
   chat,
+  isForPaidReactions,
 }: {
+  isForPaidReactions?: true;
   chat: ApiChat;
 }) {
   const result = await invokeRequest(new GramJs.channels.GetSendAs({
+    forPaidReactions: isForPaidReactions,
     peer: buildInputPeer(chat.id, chat.accessHash),
   }), {
     shouldIgnoreErrors: true,
@@ -1687,9 +2594,7 @@ export async function fetchSendAs({
     return undefined;
   }
 
-  return {
-    sendAs: result.peers.map(buildApiSendAsPeerId),
-  };
+  return result.peers.map(buildApiSendAsPeerId);
 }
 
 export function saveDefaultSendAs({
@@ -1703,47 +2608,86 @@ export function saveDefaultSendAs({
   }));
 }
 
-export async function fetchSponsoredMessages({ chat }: { chat: ApiChat }) {
-  const result = await invokeRequest(new GramJs.channels.GetSponsoredMessages({
-    channel: buildInputPeer(chat.id, chat.accessHash),
+export async function fetchSponsoredMessages({ peer }: { peer: ApiPeer }) {
+  const result = await invokeRequest(new GramJs.messages.GetSponsoredMessages({
+    peer: buildInputPeer(peer.id, peer.accessHash),
   }));
 
   if (!result || result instanceof GramJs.messages.SponsoredMessagesEmpty || !result.messages.length) {
     return undefined;
   }
 
-  const messages = result.messages.map((message) => buildApiSponsoredMessage(message, chat.id)).filter(Boolean);
+  const messages = result.messages
+    .map((message) => buildApiSponsoredMessage(message, peer.id))
+    .filter(Boolean);
 
   return {
     messages,
   };
 }
 
-export async function viewSponsoredMessage({ chat, random }: { chat: ApiChat; random: string }) {
-  await invokeRequest(new GramJs.channels.ViewSponsoredMessage({
-    channel: buildInputPeer(chat.id, chat.accessHash),
+export async function viewSponsoredMessage({ random }: { random: string }) {
+  await invokeRequest(new GramJs.messages.ViewSponsoredMessage({
     randomId: deserializeBytes(random),
   }));
 }
 
 export function clickSponsoredMessage({
-  chat, random, isMedia, isFullscreen,
-}: ApiClickSponsoredMessage) {
-  return invokeRequest(new GramJs.channels.ClickSponsoredMessage({
+  random,
+  isMedia,
+  isFullscreen,
+}: {
+  random: string;
+  isMedia?: boolean;
+  isFullscreen?: boolean;
+}) {
+  return invokeRequest(new GramJs.messages.ClickSponsoredMessage({
     media: isMedia || undefined,
     fullscreen: isFullscreen || undefined,
-    channel: buildInputPeer(chat.id, chat.accessHash),
     randomId: deserializeBytes(random),
   }));
 }
 
+export async function reportSponsoredMessage({
+  randomId,
+  option,
+}: {
+  randomId: string;
+  option: string;
+}) {
+  try {
+    const result = await invokeRequest(new GramJs.messages.ReportSponsoredMessage({
+      randomId: deserializeBytes(randomId),
+      option: deserializeBytes(option),
+    }), {
+      shouldThrow: true,
+    });
+
+    if (!result) {
+      return undefined;
+    }
+
+    return buildApiSponsoredMessageReportResult(result);
+  } catch (err: unknown) {
+    if (err instanceof RPCError && err.errorMessage === 'PREMIUM_ACCOUNT_REQUIRED') {
+      return {
+        type: 'premiumRequired' as const,
+      };
+    }
+    return undefined;
+  }
+}
+
 export async function readAllMentions({
   chat,
+  threadId,
 }: {
   chat: ApiChat;
+  threadId?: ThreadId;
 }) {
   const result = await invokeRequest(new GramJs.messages.ReadMentions({
     peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
   }));
 
   if (!result) return;
@@ -1751,17 +2695,20 @@ export async function readAllMentions({
   processAffectedHistory(chat, result);
 
   if (result.offset) {
-    await readAllMentions({ chat });
+    await readAllMentions({ chat, threadId });
   }
 }
 
 export async function readAllReactions({
   chat,
+  threadId,
 }: {
   chat: ApiChat;
+  threadId?: ThreadId;
 }) {
   const result = await invokeRequest(new GramJs.messages.ReadReactions({
     peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
   }));
 
   if (!result) return;
@@ -1769,14 +2716,36 @@ export async function readAllReactions({
   processAffectedHistory(chat, result);
 
   if (result.offset) {
-    await readAllReactions({ chat });
+    await readAllReactions({ chat, threadId });
+  }
+}
+
+export async function readAllPollVotes({
+  chat,
+  threadId,
+}: {
+  chat: ApiChat;
+  threadId?: ThreadId;
+}) {
+  const result = await invokeRequest(new GramJs.messages.ReadPollVotes({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
+  }));
+
+  if (!result) return;
+
+  processAffectedHistory(chat, result);
+
+  if (result.offset) {
+    await readAllPollVotes({ chat, threadId });
   }
 }
 
 export async function fetchUnreadMentions({
-  chat, ...pagination
+  chat, threadId, offsetId, addOffset, maxId, minId,
 }: {
   chat: ApiChat;
+  threadId?: ThreadId;
   offsetId?: number;
   addOffset?: number;
   maxId?: number;
@@ -1784,8 +2753,12 @@ export async function fetchUnreadMentions({
 }) {
   const result = await invokeRequest(new GramJs.messages.GetUnreadMentions({
     peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
     limit: MENTION_UNREAD_SLICE,
-    ...pagination,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
+    addOffset: addOffset ?? DEFAULT_PRIMITIVES.INT,
+    maxId: maxId ?? DEFAULT_PRIMITIVES.INT,
+    minId: minId ?? DEFAULT_PRIMITIVES.INT,
   }));
 
   if (
@@ -1796,17 +2769,22 @@ export async function fetchUnreadMentions({
     return undefined;
   }
 
+  const totalCount = 'count' in result ? result.count : result.messages.length;
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
   return {
+    totalCount,
     messages,
+    topics,
   };
 }
 
 export async function fetchUnreadReactions({
-  chat, ...pagination
+  chat, threadId, offsetId, addOffset, maxId, minId,
 }: {
   chat: ApiChat;
+  threadId?: ThreadId;
   offsetId?: number;
   addOffset?: number;
   maxId?: number;
@@ -1814,8 +2792,12 @@ export async function fetchUnreadReactions({
 }) {
   const result = await invokeRequest(new GramJs.messages.GetUnreadReactions({
     peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
     limit: REACTION_UNREAD_SLICE,
-    ...pagination,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
+    addOffset: addOffset ?? DEFAULT_PRIMITIVES.INT,
+    maxId: maxId ?? DEFAULT_PRIMITIVES.INT,
+    minId: minId ?? DEFAULT_PRIMITIVES.INT,
   }));
 
   if (
@@ -1826,10 +2808,53 @@ export async function fetchUnreadReactions({
     return undefined;
   }
 
+  const totalCount = 'count' in result ? result.count : result.messages.length;
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
 
   return {
+    totalCount,
     messages,
+    topics,
+  };
+}
+
+export async function fetchUnreadPollVotes({
+  chat, threadId, offsetId, addOffset, maxId, minId,
+}: {
+  chat: ApiChat;
+  threadId?: ThreadId;
+  offsetId?: number;
+  addOffset?: number;
+  maxId?: number;
+  minId?: number;
+}) {
+  const result = await invokeRequest(new GramJs.messages.GetUnreadPollVotes({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    topMsgId: threadId ? Number(threadId) : undefined,
+    limit: POLL_UNREAD_SLICE,
+    offsetId: offsetId ?? DEFAULT_PRIMITIVES.INT,
+    addOffset: addOffset ?? DEFAULT_PRIMITIVES.INT,
+    maxId: maxId ?? DEFAULT_PRIMITIVES.INT,
+    minId: minId ?? DEFAULT_PRIMITIVES.INT,
+  }));
+
+  if (
+    !result
+    || result instanceof GramJs.messages.MessagesNotModified
+    || !result.messages
+  ) {
+    return undefined;
+  }
+
+  const totalCount = 'count' in result ? result.count : result.messages.length;
+  const messages = result.messages.map(buildApiMessage).filter(Boolean);
+  const topics = result.topics.map(buildApiTopicWithState).filter(Boolean);
+
+  return {
+    totalCount,
+    messages,
+    topics,
   };
 }
 
@@ -1858,36 +2883,118 @@ export async function transcribeAudio({
 export async function translateText(params: TranslateTextParams) {
   let result;
   const isMessageTranslation = 'chat' in params;
+  const { toLanguageCode, tone } = params;
+  const apiTone = tone === 'neutral' ? undefined : tone;
+
   if (isMessageTranslation) {
-    const { chat, messageIds, toLanguageCode } = params;
+    const { chat, messageIds } = params;
+
     result = await invokeRequest(new GramJs.messages.TranslateText({
       peer: buildInputPeer(chat.id, chat.accessHash),
       id: messageIds,
       toLang: toLanguageCode,
+      tone: apiTone,
     }));
   } else {
-    const { text, toLanguageCode } = params;
+    const { text } = params;
     result = await invokeRequest(new GramJs.messages.TranslateText({
       text: text.map((t) => buildInputTextWithEntities(t)),
       toLang: toLanguageCode,
+      tone: apiTone,
     }));
   }
 
-  if (!result) return undefined;
+  if (!result) {
+    if (isMessageTranslation) {
+      sendApiUpdate({
+        '@type': 'failedMessageTranslations',
+        requestId: params.requestId,
+        chatId: params.chat.id,
+        messageIds: params.messageIds,
+        toLanguageCode: params.toLanguageCode,
+        tone,
+      });
+    }
+    return undefined;
+  }
 
   const formattedText = result.result.map((r) => buildApiFormattedText(r));
 
   if (isMessageTranslation) {
     sendApiUpdate({
       '@type': 'updateMessageTranslations',
+      requestId: params.requestId,
       chatId: params.chat.id,
       messageIds: params.messageIds,
-      translations: formattedText,
+      translations: formattedText.map((text) => ({ text })),
       toLanguageCode: params.toLanguageCode,
+      tone,
     });
   }
 
   return formattedText;
+}
+
+export async function translateRichMessage({
+  chat, messageIds, requestId, toLanguageCode, tone,
+}: {
+  chat: ApiChat;
+  messageIds: number[];
+  requestId: string;
+  toLanguageCode: string;
+  tone?: TranslationTone;
+}) {
+  const result = await invokeRequest(new GramJs.messages.TranslateRichMessage({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    id: messageIds,
+    toLang: toLanguageCode,
+    tone: tone === 'neutral' ? undefined : tone,
+  }));
+
+  if (!result) {
+    sendApiUpdate({
+      '@type': 'failedMessageTranslations',
+      requestId,
+      chatId: chat.id,
+      messageIds,
+      toLanguageCode,
+      tone,
+    });
+    return undefined;
+  }
+
+  const peerId = buildPeer(chat.id);
+  const translations = result.result.map((richMessage, index) => ({
+    richMessage: buildApiRichMessage(richMessage, { peerId, id: messageIds[index] }),
+  }));
+  sendApiUpdate({
+    '@type': 'updateMessageTranslations',
+    requestId,
+    chatId: chat.id,
+    messageIds,
+    translations,
+    toLanguageCode,
+    tone,
+  });
+
+  return translations;
+}
+
+export async function fetchMessageSummary({
+  chat, id, toLanguageCode, tone,
+}: {
+  chat: ApiChat; id: number; toLanguageCode?: string; tone?: string;
+}) {
+  const result = await invokeRequest(new GramJs.messages.SummarizeText({
+    peer: buildInputPeer(chat.id, chat.accessHash),
+    id,
+    toLang: toLanguageCode,
+    tone,
+  }));
+
+  if (!result) return undefined;
+
+  return buildApiFormattedText(result);
 }
 
 function handleMultipleLocalMessagesUpdate(
@@ -1898,22 +3005,47 @@ function handleMultipleLocalMessagesUpdate(
     return;
   }
 
-  update.updates.forEach((u) => {
-    if (u instanceof GramJs.UpdateMessageID) {
-      const localMessage = localMessages[u.randomId.toString()];
-      handleLocalMessageUpdate(localMessage, u);
-    } else {
-      handleGramJsUpdate(u);
-    }
+  const updateMessageIds = update.updates.filter((u): u is GramJs.UpdateMessageID => (
+    u instanceof GramJs.UpdateMessageID
+  ));
+
+  // Server can return `UpdateNewScheduledMessage` that we currently process as video that requires processing
+  updateMessageIds.forEach((updateMessageId) => {
+    const updateNewScheduledMessage = update.updates
+      .find((scheduledUpdate): scheduledUpdate is GramJs.UpdateNewScheduledMessage => {
+        if (!(scheduledUpdate instanceof GramJs.UpdateNewScheduledMessage)) return false;
+        return scheduledUpdate.message.id === updateMessageId.id;
+      });
+
+    const localMessage = localMessages[updateMessageId.randomId.toString()];
+    handleLocalMessageUpdate(localMessage, updateMessageId, updateNewScheduledMessage);
   });
+
+  const otherUpdates = update.updates.filter((u) => {
+    if (u instanceof GramJs.UpdateMessageID) return false;
+    if (u instanceof GramJs.UpdateNewScheduledMessage) return false;
+    return true;
+  });
+
+  // Illegal monkey patching. Easier than creating mock update object
+  update.updates = otherUpdates;
+
+  handleGramJsUpdate(update);
 }
 
-function handleLocalMessageUpdate(localMessage: ApiMessage, update: GramJs.TypeUpdates) {
+export function handleLocalMessageUpdate(
+  localMessage: ApiMessage,
+  update: GramJs.TypeUpdates | GramJs.UpdateMessageID,
+  scheduledMessageUpdate?: GramJs.UpdateNewScheduledMessage,
+) {
   let messageUpdate;
   if (update instanceof GramJs.UpdateShortSentMessage || update instanceof GramJs.UpdateMessageID) {
     messageUpdate = update;
   } else if ('updates' in update) {
     messageUpdate = update.updates.find((u): u is GramJs.UpdateMessageID => u instanceof GramJs.UpdateMessageID);
+    scheduledMessageUpdate = update.updates.find((u): u is GramJs.UpdateNewScheduledMessage => (
+      u instanceof GramJs.UpdateNewScheduledMessage
+    ));
   }
 
   if (!messageUpdate) {
@@ -1922,7 +3054,8 @@ function handleLocalMessageUpdate(localMessage: ApiMessage, update: GramJs.TypeU
   }
 
   let newContent: MediaContent | undefined;
-  let poll: ApiPoll | undefined;
+  let poll: ApiMessagePoll | undefined;
+  let webPages: ApiWebPage[] | undefined;
   if (messageUpdate instanceof GramJs.UpdateShortSentMessage) {
     if (localMessage.content.text && messageUpdate.entities) {
       newContent = {
@@ -1936,23 +3069,28 @@ function handleLocalMessageUpdate(localMessage: ApiMessage, update: GramJs.TypeU
           peerId: buildPeer(localMessage.chatId), id: messageUpdate.id,
         }),
       };
-      poll = buildPollFromMedia(messageUpdate.media);
+      poll = buildMessagePollFromMedia(messageUpdate.media);
+      webPages = buildWebPagesFromMedia(messageUpdate.media);
     }
 
     const mtpMessage = buildMessageFromUpdate(messageUpdate.id, localMessage.chatId, messageUpdate);
     processMessageAndUpdateThreadInfo(mtpMessage);
   }
 
-  // Edge case for "Send When Online"
-  const isSentBefore = 'date' in messageUpdate && messageUpdate.date * 1000 < Date.now() + getServerTimeOffset() * 1000;
+  const newScheduledMessage = scheduledMessageUpdate?.message && buildApiMessage(scheduledMessageUpdate.message);
 
-  sendApiUpdate({
-    '@type': localMessage.isScheduled && !isSentBefore
-      ? 'updateScheduledMessageSendSucceeded'
-      : 'updateMessageSendSucceeded',
-    chatId: localMessage.chatId,
-    localId: localMessage.id,
-    message: {
+  // Edge case for "Send When Online"
+  const isSentBefore = 'date' in messageUpdate && messageUpdate.date < getServerTime();
+
+  if (newScheduledMessage?.isVideoProcessingPending) {
+    sendApiUpdate({
+      '@type': 'updateVideoProcessingPending',
+      chatId: localMessage.chatId,
+      localId: localMessage.id,
+      newScheduledMessageId: newScheduledMessage?.id,
+    });
+  } else {
+    const updatedMessage: ApiMessage = {
       ...localMessage,
       ...(newContent && {
         content: {
@@ -1963,9 +3101,22 @@ function handleLocalMessageUpdate(localMessage: ApiMessage, update: GramJs.TypeU
       id: messageUpdate.id,
       sendingState: undefined,
       ...('date' in messageUpdate && { date: messageUpdate.date }),
-    },
-    poll,
-  });
+      ttlPeriod: messageUpdate instanceof GramJs.UpdateShortSentMessage
+        ? messageUpdate.ttlPeriod
+        : localMessage.ttlPeriod,
+    };
+
+    sendApiUpdate({
+      '@type': localMessage.isScheduled && !isSentBefore
+        ? 'updateScheduledMessageSendSucceeded'
+        : 'updateMessageSendSucceeded',
+      chatId: localMessage.chatId,
+      localId: localMessage.id,
+      message: updatedMessage,
+      poll,
+      webPages,
+    });
+  }
 
   handleGramJsUpdate(update);
 }
@@ -1975,7 +3126,7 @@ export async function fetchOutboxReadDate({ chat, messageId }: { chat: ApiChat; 
   const peer = buildInputPeer(id, accessHash);
 
   const result = await invokeRequest(new GramJs.messages.GetOutboxReadDate({
-    peer: peer as GramJs.TypeInputPeer,
+    peer,
     msgId: messageId,
   }), { shouldThrow: true });
 
@@ -1985,7 +3136,9 @@ export async function fetchOutboxReadDate({ chat, messageId }: { chat: ApiChat; 
 }
 
 export async function fetchQuickReplies() {
-  const result = await invokeRequest(new GramJs.messages.GetQuickReplies({}));
+  const result = await invokeRequest(new GramJs.messages.GetQuickReplies({
+    hash: DEFAULT_PRIMITIVES.BIGINT,
+  }));
   if (!result || result instanceof GramJs.messages.QuickRepliesNotModified) return undefined;
 
   const messages = result.messages.map(buildApiMessage).filter(Boolean);
@@ -2008,11 +3161,12 @@ export async function sendQuickReply({
   // Remove this request when the client fully supports quick replies and caches them
   const messages = await invokeRequest(new GramJs.messages.GetQuickReplyMessages({
     shortcutId,
+    hash: DEFAULT_PRIMITIVES.BIGINT,
   }));
   if (!messages || messages instanceof GramJs.messages.MessagesNotModified) return;
 
   const ids = messages.messages.map((m) => m.id);
-  const randomIds = ids.map(generateRandomBigInt);
+  const randomIds = ids.map(() => generateRandomBigInt());
 
   const result = await invokeRequest(new GramJs.messages.SendQuickReplyMessages({
     peer: buildInputPeer(chat.id, chat.accessHash),
@@ -2044,11 +3198,271 @@ export async function exportMessageLink({
   shouldIncludeGrouped?: boolean;
 }) {
   const result = await invokeRequest(new GramJs.channels.ExportMessageLink({
-    channel: buildInputEntity(chat.id, chat.accessHash) as GramJs.InputChannel,
+    channel: buildInputChannel(chat.id, chat.accessHash),
     id,
     thread: shouldIncludeThread || undefined,
     grouped: shouldIncludeGrouped || undefined,
   }));
 
   return result?.link;
+}
+
+export async function fetchPreparedInlineMessage({
+  bot, id,
+}: {
+  bot: ApiUser;
+  id: string;
+}) {
+  const result = await invokeRequest(new GramJs.messages.GetPreparedInlineMessage({
+    bot: buildInputUser(bot.id, bot.accessHash),
+    id,
+  }));
+  if (!result) return undefined;
+
+  return buildPreparedInlineMessage(result);
+}
+
+export function incrementLocalMessagesCounter() {
+  incrementLocalMessageCounter();
+}
+
+export async function composeMessageWithAI({
+  text,
+  shouldProofread,
+  isEmojify,
+  translateToLang,
+  tone,
+}: {
+  text: ApiFormattedText;
+  shouldProofread?: boolean;
+  isEmojify?: boolean;
+  translateToLang?: string;
+  tone?: ApiInputAiComposeTone;
+}): Promise<{ result?: ApiComposedMessageWithAI; error?: 'floodPremium' | 'aiError' | 'toneInvalid' | 'generic' }> {
+  try {
+    const result = await invokeRequest(new GramJs.messages.ComposeMessageWithAI({
+      text: buildInputTextWithEntities(text),
+      proofread: shouldProofread || undefined,
+      emojify: isEmojify || undefined,
+      translateToLang,
+      tone: tone ? buildInputAiComposeTone(tone) : undefined,
+    }), { shouldThrow: true });
+
+    if (!result) return { error: 'generic' };
+
+    return { result: buildApiComposedMessageWithAI(result) };
+  } catch (err) {
+    if (err instanceof RPCError) {
+      if (err.errorMessage === 'AICOMPOSE_FLOOD_PREMIUM') {
+        return { error: 'floodPremium' };
+      }
+      if (err.errorMessage === 'AICOMPOSE_ERROR_OCCURED') {
+        return { error: 'aiError' };
+      }
+      if (err.errorMessage === 'AICOMPOSE_TONE_INVALID' || err.errorMessage === 'AICOMPOSE_TONE_SLUG_INVALID') {
+        return { error: 'toneInvalid' };
+      }
+    }
+    return { error: 'generic' };
+  }
+}
+
+export async function composeRichMessageWithAI({
+  text,
+  shouldProofread,
+  isEmojify,
+  translateToLang,
+  tone,
+}: {
+  text?: ApiInputRichMessage;
+  shouldProofread?: boolean;
+  isEmojify?: boolean;
+  translateToLang?: string;
+  tone?: ApiInputAiComposeTone;
+}): Promise<{ result?: ApiRichMessage; error?: 'floodPremium' | 'aiError' | 'generic' } | undefined> {
+  const inputText = text && buildInputRichMessage(text);
+  if (text && !inputText) return { error: 'generic' };
+
+  try {
+    const result = await invokeRequest(new GramJs.messages.ComposeRichMessageWithAI({
+      text: inputText,
+      proofread: shouldProofread || undefined,
+      emojify: isEmojify || undefined,
+      translateToLang,
+      tone: tone ? buildInputAiComposeTone(tone) : undefined,
+    }), { shouldThrow: true });
+
+    if (!result) return undefined;
+    const richMessage = buildApiRichMessage(result.result);
+    if (!richMessage) return { error: 'generic' };
+
+    return { result: richMessage };
+  } catch (err) {
+    if (err instanceof RPCError) {
+      if (err.errorMessage === 'AICOMPOSE_FLOOD_PREMIUM') return { error: 'floodPremium' };
+      if (err.errorMessage === 'AICOMPOSE_ERROR_OCCURED') return { error: 'aiError' };
+    }
+    return { error: 'generic' };
+  }
+}
+
+export async function fetchAiComposeTones({
+  hash,
+}: {
+  hash?: string;
+}) {
+  const result = await invokeRequest(new GramJs.aicompose.GetTones({
+    hash: hash ? BigInt(hash) : DEFAULT_PRIMITIVES.BIGINT,
+  }));
+
+  if (!result || result instanceof GramJs.aicompose.TonesNotModified) {
+    return undefined;
+  }
+
+  return {
+    tones: result.tones.map(buildApiAiComposeTone),
+    hash: result.hash.toString(),
+  };
+}
+
+export async function createAiTone({
+  title,
+  emojiId,
+  prompt,
+  shouldDisplayAuthor,
+}: {
+  title: string;
+  emojiId: string;
+  prompt: string;
+  shouldDisplayAuthor?: boolean;
+}) {
+  const result = await invokeRequest(new GramJs.aicompose.CreateTone({
+    title,
+    prompt,
+    emojiId: BigInt(emojiId),
+    displayAuthor: shouldDisplayAuthor || undefined,
+  }));
+
+  if (!result) return undefined;
+
+  return buildApiAiComposeTone(result);
+}
+
+export async function deleteAiTone({
+  tone,
+}: {
+  tone: ApiInputAiComposeTone;
+}) {
+  return invokeRequest(new GramJs.aicompose.DeleteTone({
+    tone: buildInputAiComposeTone(tone),
+  }));
+}
+
+export async function updateAiTone({
+  tone,
+  title,
+  emojiId,
+  prompt,
+  shouldDisplayAuthor,
+}: {
+  tone: ApiInputAiComposeTone;
+  title?: string;
+  emojiId?: string;
+  prompt?: string;
+  shouldDisplayAuthor?: boolean;
+}) {
+  const result = await invokeRequest(new GramJs.aicompose.UpdateTone({
+    tone: buildInputAiComposeTone(tone),
+    title,
+    prompt,
+    emojiId: emojiId ? BigInt(emojiId) : undefined,
+    displayAuthor: shouldDisplayAuthor,
+  }));
+
+  if (!result) return undefined;
+
+  return buildApiAiComposeTone(result);
+}
+
+export async function fetchAiTone({
+  tone,
+}: {
+  tone: ApiInputAiComposeTone;
+}) {
+  const result = await invokeRequest(new GramJs.aicompose.GetTone({
+    tone: buildInputAiComposeTone(tone),
+  }));
+
+  if (!result || !('tones' in result)) {
+    return undefined;
+  }
+
+  return {
+    tones: result.tones.map(buildApiAiComposeTone),
+  };
+}
+
+export async function fetchAiToneExample({
+  tone,
+  num,
+}: {
+  tone: ApiInputAiComposeTone;
+  num: number;
+}) {
+  const result = await invokeRequest(new GramJs.aicompose.GetToneExample({
+    tone: buildInputAiComposeTone(tone),
+    num,
+  }));
+
+  if (!result) return undefined;
+
+  return buildApiAiComposeToneExample(result);
+}
+
+export async function saveAiTone({
+  tone,
+  unsave,
+}: {
+  tone: ApiInputAiComposeTone;
+  unsave?: boolean;
+}) {
+  return invokeRequest(new GramJs.aicompose.SaveTone({
+    tone: buildInputAiComposeTone(tone),
+    unsave: Boolean(unsave),
+  }));
+}
+
+export async function setAiChatStyle({
+  peer,
+  style,
+}: {
+  peer: ApiPeer;
+  style?: ApiAiComposeStyle;
+}) {
+  return invokeRequest(new GramJs.aicompose.SetChatStyle({
+    peer: buildInputPeer(peer.id, peer.accessHash),
+    style: style ? buildInputAiComposeStyle(style) : undefined,
+  }), {
+    shouldReturnTrue: true,
+    shouldIgnoreErrors: true,
+  });
+}
+
+export function reportMusicListen({ audio, listenedDuration, isPageUnload }: {
+  audio: ApiAudio; listenedDuration: number; isPageUnload?: boolean;
+}) {
+  const id = buildInputDocument(audio);
+  if (!id) return undefined;
+
+  const request = new GramJs.messages.ReportMusicListen({ id, listenedDuration });
+
+  if (isPageUnload) {
+    invokeRequestBeacon(request);
+    return undefined;
+  }
+
+  return invokeRequest(request, {
+    shouldReturnTrue: true,
+    shouldIgnoreErrors: true,
+  });
 }

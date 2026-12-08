@@ -1,5 +1,3 @@
-/* eslint-disable no-bitwise */
-
 // Ref: https://github.com/telegramdesktop/tdesktop/blob/0743e71ab6b928d2ee5bae1aed991849b1e2b291/Telegram/SourceFiles/data/data_document.cpp#L1018
 export function decodeWaveform(encoded5bit: Uint8Array) {
   const bitsCount = encoded5bit.length * 8;
@@ -34,7 +32,7 @@ export function decodeWaveform(encoded5bit: Uint8Array) {
 
 export function interpolateArray(data: number[], fitCount: number) {
   let peak = 0;
-  const newData = new Array(fitCount);
+  const newData = new Array<number>(fitCount);
   const springFactor = data.length / fitCount;
   const leftFiller = data[0];
   const rightFiller = data[data.length - 1];

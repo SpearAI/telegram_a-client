@@ -1,46 +1,38 @@
-import React, {
-  memo, useMemo, useRef, useState,
-} from '../../../lib/teact/teact';
+import { memo, useMemo, useRef, useState } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiBoost, ApiBoostStatistics, ApiTypePrepaidGiveaway } from '../../../api/types';
 import type { TabState } from '../../../global/types';
-import type { CustomPeer } from '../../../types';
+import type { AnimationLevel, CustomPeer } from '../../../types';
+import type { IconBackdropColor } from '../../gili/primitives/IconBackdrop';
 
-import {
-  GIVEAWAY_BOOST_PER_PREMIUM,
-} from '../../../config';
+import { GIVEAWAY_BOOST_PER_PREMIUM } from '../../../config';
 import { isChatChannel } from '../../../global/helpers';
-import {
-  selectChat,
-  selectIsGiveawayGiftsPurchaseAvailable,
-  selectTabState,
-} from '../../../global/selectors';
+import { selectChat, selectIsGiveawayGiftsPurchaseAvailable, selectTabState } from '../../../global/selectors';
+import { selectSharedSettings } from '../../../global/selectors/sharedState.ts';
 import buildClassName from '../../../util/buildClassName';
-import { formatDateAtTime } from '../../../util/dates/dateFormat';
-import { formatInteger } from '../../../util/textFormat';
+import { formatCalendarDate, secondsToDate } from '../../../util/localization/dateFormat';
+import { resolveTransitionName } from '../../../util/resolveTransitionName.ts';
+import { formatInteger } from '../../../util/text/textFormat';
 import { getBoostProgressInfo } from '../../common/helpers/boostInfo';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
+import BadgeButton from '../../common/BadgeButton';
 import Icon from '../../common/icons/Icon';
 import LinkField from '../../common/LinkField';
 import PremiumProgress from '../../common/PremiumProgress';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
 import ListItem from '../../ui/ListItem';
 import Loading from '../../ui/Loading';
 import Spinner from '../../ui/Spinner';
-import TabList from '../../ui/TabList';
+import SquareTabList from '../../ui/SquareTabList';
 import Transition from '../../ui/Transition';
 import StatisticsOverview from './StatisticsOverview';
 
 import styles from './BoostStatistics.module.scss';
-
-import GiftBlueRound from '../../../assets/premium/GiftBlueRound.svg';
-import GiftGreenRound from '../../../assets/premium/GiftGreenRound.svg';
-import GiftRedRound from '../../../assets/premium/GiftRedRound.svg';
-import GiftStar from '../../../assets/premium/GiftStar.svg';
 
 type StateProps = {
   boostStatistics: TabState['boostStatistics'];
@@ -48,12 +40,13 @@ type StateProps = {
   chatId: string;
   giveawayBoostsPerPremium?: number;
   isChannel?: boolean;
+  animationLevel: AnimationLevel;
 };
 
-const GIVEAWAY_IMG_LIST: { [key: number]: string } = {
-  3: GiftGreenRound,
-  6: GiftBlueRound,
-  12: GiftRedRound,
+const GIVEAWAY_COLOR_BY_MONTH: Partial<Record<number, IconBackdropColor>> = {
+  3: 'green',
+  6: 'blue',
+  12: 'red',
 };
 
 const CUSTOM_PEER_STAR_TEMPLATE: Omit<CustomPeer, 'title' | 'titleKey'> = {
@@ -75,13 +68,13 @@ const BoostStatistics = ({
   chatId,
   giveawayBoostsPerPremium,
   isChannel,
+  animationLevel,
 }: StateProps) => {
   const {
     openChat, loadMoreBoosters, closeBoostStatistics, openGiveawayModal, showNotification,
   } = getActions();
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const transitionRef = useRef<HTMLDivElement>(null);
+  const lang = useLang();
+  const transitionRef = useRef<HTMLDivElement>();
 
   const isLoaded = boostStatistics?.boostStatus;
   const status = isLoaded ? boostStatistics.boostStatus : undefined;
@@ -90,6 +83,8 @@ const BoostStatistics = ({
     === boostStatistics?.giftedBoosts?.count;
   const shouldDisplayGiftList = !isGiftListEqual && boostStatistics?.giftedBoosts
     && boostStatistics?.giftedBoosts?.list?.length > 0;
+  const boostsCount = boostStatistics?.boosts?.count ?? 0;
+  const giftsCount = boostStatistics?.giftedBoosts?.count ?? 0;
 
   const {
     currentLevel,
@@ -128,16 +123,16 @@ const BoostStatistics = ({
       return [
         {
           type: 'boostList',
-          title: lang('BoostingBoostsCount', boostStatistics?.boosts?.count, 'i'),
+          title: lang('BoostingBoostsCount', { count: lang.number(boostsCount) }, { pluralValue: boostsCount }),
         },
         {
           type: 'giftedBoostList',
-          title: lang('BoostingGiftsCount', boostStatistics?.giftedBoosts?.count, 'i'),
+          title: lang('BoostingGiftsCount', { count: lang.number(giftsCount) }, { pluralValue: giftsCount }),
         },
       ];
     }
     return [];
-  }, [shouldDisplayGiftList, lang, boostStatistics?.boosts?.count, boostStatistics?.giftedBoosts?.count]);
+  }, [shouldDisplayGiftList, lang, boostsCount, giftsCount]);
 
   const initialTab = useMemo(() => {
     return boostStatistics?.boosts && boostStatistics.boosts?.list.length > 0 ? 1 : 0;
@@ -190,8 +185,8 @@ const BoostStatistics = ({
           styles.floatingBadgeButton)}
         >
           <Icon name="gift" className={styles.floatingBadgeIcon} />
-          <div className={styles.floatingBadgeValue}>{lang(boost.isFromGiveaway
-            ? 'BoostingGiveaway' : 'BoostingGift')}
+          <div className={styles.floatingBadgeValue}>
+            {lang(boost.isFromGiveaway ? 'AttachGiveaway' : 'GiftInfoTitle')}
           </div>
         </div>
       </div>
@@ -216,7 +211,7 @@ const BoostStatistics = ({
     if (hasStars) {
       customPeer = {
         ...CUSTOM_PEER_STAR_TEMPLATE,
-        title: lang('Stars', boost.stars),
+        title: lang('StarsAmountText', { amount: boost.stars }, { pluralValue: boost.stars }),
       };
     }
 
@@ -227,14 +222,15 @@ const BoostStatistics = ({
     return (
       <ListItem
         className="chat-item-clickable"
-        // eslint-disable-next-line react/jsx-no-bind
         onClick={() => handleBoosterClick(boost.userId)}
       >
         <PrivateChatInfo
           className={styles.user}
           userId={boost.userId}
           customPeer={customPeer}
-          status={lang('BoostExpireOn', formatDateAtTime(lang, boost.expires * 1000))}
+          status={lang('BoostExpireOn', { date: formatCalendarDate(lang, secondsToDate(boost.expires), {
+            variant: 'date', isShort: true, withTime: true,
+          }) })}
           noEmojiStatus
           forceShowSelf
           noFake
@@ -259,6 +255,25 @@ const BoostStatistics = ({
     openGiveawayModal({ chatId, prepaidGiveaway });
   });
 
+  function renderLoadMore() {
+    if (!boostersToLoadCount) return undefined;
+    return (
+      <ListItem
+        key="load-more"
+        className={styles.showMore}
+        disabled={boostStatistics?.isLoadingBoosters}
+        onClick={handleLoadMore}
+      >
+        {boostStatistics?.isLoadingBoosters ? (
+          <Spinner className={styles.loadMoreSpinner} />
+        ) : (
+          <Icon name="down" className={styles.down} />
+        )}
+        {lang('ShowVotes', { count: lang.number(boostersToLoadCount) }, { pluralValue: boostersToLoadCount })}
+      </ListItem>
+    );
+  }
+
   function renderContent() {
     let listToRender;
     if (tabType === 'boostList') {
@@ -272,150 +287,129 @@ const BoostStatistics = ({
     }
 
     return (
-      <div className={styles.section}>
+      <Island>
         {listToRender?.map((boost) => renderBoostList(boost))}
-      </div>
+        {renderLoadMore()}
+      </Island>
     );
   }
 
   return (
-    <div className={buildClassName(styles.root, 'custom-scroll')}>
+    <div className={buildClassName(styles.root, 'panel-content custom-scroll')}>
       {!isLoaded && <Loading />}
       {isLoaded && statsOverview && (
         <>
-          <div className={styles.section}>
+          <Island>
             <PremiumProgress
-              leftText={lang('BoostsLevel', currentLevel!)}
-              rightText={hasNextLevel ? lang('BoostsLevel', currentLevel! + 1) : undefined}
+              leftText={lang('BoostsLevel', { level: currentLevel })}
+              rightText={hasNextLevel ? lang('BoostsLevel', { level: currentLevel + 1 }) : undefined}
               progress={levelProgress}
               floatingBadgeText={formatInteger(boosts)}
               floatingBadgeIcon="boost"
             />
             <StatisticsOverview className={styles.stats} statistics={statsOverview} type="boost" />
-          </div>
+          </Island>
           {statsOverview.prepaidGiveaways && (
-            <div className={styles.section}>
-              <h4 className={styles.sectionHeader} dir={lang.isRtl ? 'rtl' : undefined}>
+            <>
+              <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
                 {lang('BoostingPreparedGiveaways')}
-              </h4>
-              {statsOverview?.prepaidGiveaways?.map((prepaidGiveaway) => {
-                const isStarsGiveaway = 'stars' in prepaidGiveaway;
+              </IslandTitle>
+              <Island>
+                {statsOverview?.prepaidGiveaways?.map((prepaidGiveaway) => {
+                  const isStarsGiveaway = 'stars' in prepaidGiveaway;
 
-                return (
-                  <ListItem
-                    key={prepaidGiveaway.id}
-                    className="chat-item-clickable"
-                    // eslint-disable-next-line react/jsx-no-bind
-                    onClick={() => launchPrepaidGiveawayHandler(prepaidGiveaway)}
-                  >
-                    <div className={buildClassName(styles.status, 'status-clickable')}>
-                      <div>
+                  return (
+                    <ListItem
+                      key={prepaidGiveaway.id}
+                      icon={isStarsGiveaway ? 'star' : 'gift-filled'}
+                      iconClassName={styles.prepaidIcon}
+                      iconBg={isStarsGiveaway ? 'orange'
+                        : GIVEAWAY_COLOR_BY_MONTH[prepaidGiveaway.months] || 'green'}
+                      multiline
+                      rightElement={(
+                        <BadgeButton className={styles.boostBadge}>
+                          <Icon name="boost" className="in-text-icon" />
+                          {isStarsGiveaway ? prepaidGiveaway.boosts
+                            : prepaidGiveaway.quantity * (giveawayBoostsPerPremium ?? GIVEAWAY_BOOST_PER_PREMIUM)}
+                        </BadgeButton>
+                      )}
+                      onClick={() => launchPrepaidGiveawayHandler(prepaidGiveaway)}
+                    >
+                      <span className="title list-item-ellipsis">
                         {isStarsGiveaway
-                          ? (
-                            <img
-                              src={GiftStar}
-                              className={styles.giveawayIcon}
-                              alt={lang('GiftStar')}
-                            />
-                          ) : (
-                            <img
-                              src={GIVEAWAY_IMG_LIST[prepaidGiveaway.months]}
-                              className={styles.giveawayIcon}
-                              alt={lang('Giveaway')}
-                            />
-                          )}
-                      </div>
-                      <div className={styles.info}>
-                        <h3>
-                          {isStarsGiveaway
-                            ? lang('Giveaway.Stars.Prepaid.Title', prepaidGiveaway.stars)
-                            : lang('BoostingTelegramPremiumCountPlural', prepaidGiveaway.quantity)}
-                        </h3>
-                        <p className={styles.month}>{
-                          isStarsGiveaway ? lang('Giveaway.Stars.Prepaid.Desc', prepaidGiveaway.quantity)
-                            : lang('PrepaidGiveawayMonths', prepaidGiveaway.months)
-                        }
-                        </p>
-                      </div>
-                      <div className={styles.quantity}>
-                        <div className={buildClassName(styles.floatingBadge,
-                          styles.floatingBadgeButtonColor,
-                          styles.floatingBadgeButton)}
-                        >
-                          <Icon name="boost" className={styles.floatingBadgeIcon} />
-                          <div className={styles.floatingBadgeValue} dir={lang.isRtl ? 'rtl' : undefined}>
-                            {isStarsGiveaway ? prepaidGiveaway.boosts
-                              : prepaidGiveaway.quantity * (giveawayBoostsPerPremium ?? GIVEAWAY_BOOST_PER_PREMIUM)}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </ListItem>
-                );
-              })}
-              <p className="text-muted hint" key="links-hint">{lang('BoostingSelectPaidGiveaway')}</p>
-            </div>
+                          ? lang('GiveawayStarsPrepaidTitle', { count: prepaidGiveaway.stars })
+                          : lang('BoostingTelegramPremiumCountPlural', {
+                            count: prepaidGiveaway.quantity,
+                          }, { pluralValue: prepaidGiveaway.quantity })}
+                      </span>
+                      <span className="subtitle">
+                        {isStarsGiveaway ? lang('GiveawayStarsPrepaidDesc', {
+                          count: prepaidGiveaway.quantity,
+                        }, { pluralValue: prepaidGiveaway.quantity })
+                          : lang('PrepaidGiveawayMonths', {
+                            count: prepaidGiveaway.months,
+                          }, { pluralValue: prepaidGiveaway.months })}
+                      </span>
+                    </ListItem>
+                  );
+                })}
+              </Island>
+              <IslandDescription>{lang('BoostingSelectPaidGiveaway')}</IslandDescription>
+            </>
           )}
-          <div className={styles.section}>
-            {shouldDisplayGiftList ? (
+          {shouldDisplayGiftList ? (
+            <Island>
               <div
                 className={buildClassName(styles.boostSection, styles.content)}
               >
                 <Transition
                   ref={transitionRef}
-                  name={lang.isRtl ? 'slideOptimizedRtl' : 'slideOptimized'}
+                  name={resolveTransitionName('slideOptimized', animationLevel, undefined, lang.isRtl)}
                   activeKey={activeKey}
                   renderCount={tabs.length}
                   shouldRestoreHeight
                 >
                   {renderContent()}
                 </Transition>
-                <TabList activeTab={renderingActiveTab} tabs={tabs} onSwitchTab={setActiveTab} />
+                <SquareTabList activeTab={renderingActiveTab} tabs={tabs} onSwitchTab={setActiveTab} />
               </div>
-            ) : (
-              <>
-                <h4 className={styles.sectionHeader} dir={lang.isRtl ? 'rtl' : undefined}>
-                  {lang('BoostingBoostsCount', boostStatistics?.boosts?.count)}
-                </h4>
-                {!boostStatistics?.boosts?.list?.length && (
-                  <div className={styles.noResults}>{lang(isChannel ? 'NoBoostersHint' : 'NoBoostersGroupHint')}
-                  </div>
-                )}
-                {boostStatistics?.boosts?.list?.map((boost) => renderBoostList(boost))}
-              </>
-            )}
-            {Boolean(boostersToLoadCount) && (
-              <ListItem
-                key="load-more"
-                className={styles.showMore}
-                disabled={boostStatistics?.isLoadingBoosters}
-                onClick={handleLoadMore}
-              >
-                {boostStatistics?.isLoadingBoosters ? (
-                  <Spinner className={styles.loadMoreSpinner} />
-                ) : (
-                  <Icon name="down" className={styles.down} />
-                )}
-                {lang('ShowVotes', boostersToLoadCount, 'i')}
-              </ListItem>
-            )}
-          </div>
-          <LinkField className={styles.section} link={status!.boostUrl} withShare title={lang('LinkForBoosting')} />
-          {isGiveawayAvailable && (
-            <div className={styles.section}>
-              <ListItem
-                key="load-more"
-                icon="gift"
-                onClick={handleGiveawayClick}
-                className={styles.giveawayButton}
-              >
-                {lang('BoostingGetBoostsViaGifts')}
-              </ListItem>
-              <p className="text-muted hint" key="links-hint">{lang(
-                isChannel ? 'BoostingGetMoreBoosts' : 'BoostingGetMoreBoostsGroup',
+            </Island>
+          ) : (
+            <>
+              <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+                {lang('BoostingBoostsCount', { count: boostsCount }, { pluralValue: boostsCount })}
+              </IslandTitle>
+              {!boostStatistics?.boosts?.list?.length ? (
+                <IslandDescription>
+                  {lang(isChannel ? 'NoBoostersHint' : 'NoBoostersGroupHint')}
+                </IslandDescription>
+              ) : (
+                <Island>
+                  {boostStatistics?.boosts?.list?.map((boost) => renderBoostList(boost))}
+                  {renderLoadMore()}
+                </Island>
               )}
-              </p>
-            </div>
+            </>
+          )}
+          <IslandTitle>{lang('LinkForBoosting')}</IslandTitle>
+          <Island>
+            <LinkField link={status!.boostUrl} withShare noTitle />
+          </Island>
+          {isGiveawayAvailable && (
+            <>
+              <Island>
+                <ListItem
+                  key="load-more"
+                  icon="gift"
+                  onClick={handleGiveawayClick}
+                >
+                  {lang('BoostingGetBoostsViaGifts')}
+                </ListItem>
+              </Island>
+              <IslandDescription>
+                {lang(isChannel ? 'BoostingGetMoreBoosts' : 'BoostingGetMoreBoostsGroup')}
+              </IslandDescription>
+            </>
           )}
         </>
       )}
@@ -424,14 +418,15 @@ const BoostStatistics = ({
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const tabState = selectTabState(global);
     const boostStatistics = tabState.boostStatistics;
     const isGiveawayAvailable = selectIsGiveawayGiftsPurchaseAvailable(global);
     const chatId = boostStatistics && boostStatistics.chatId;
     const chat = chatId ? selectChat(global, chatId) : undefined;
     const isChannel = chat && isChatChannel(chat);
-    const giveawayBoostsPerPremium = global.appConfig?.giveawayBoostsPerPremium;
+    const giveawayBoostsPerPremium = global.appConfig.giveawayBoostsPerPremium;
+    const { animationLevel } = selectSharedSettings(global);
 
     return {
       boostStatistics,
@@ -439,6 +434,7 @@ export default memo(withGlobal(
       chatId: chatId!,
       giveawayBoostsPerPremium,
       isChannel,
+      animationLevel,
     };
   },
 )(BoostStatistics));

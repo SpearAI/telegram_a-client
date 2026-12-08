@@ -1,29 +1,45 @@
 import type {
   ApiChat,
+  ApiInputDraftReplyInfo,
   ApiInputMessageReplyInfo,
   ApiMessage,
-  ApiMessageEntityCustomEmoji,
   ApiMessageForwardInfo,
   ApiMessageOutgoingStatus,
+  ApiMessageReplyInfo,
   ApiPeer, ApiSponsoredMessage,
-  ApiStickerSetInfo,
+  MediaContainer,
 } from '../../api/types';
-import type { ThreadId } from '../../types';
+import type { ChatType } from '../../lib/widget-sandbox';
+import type {
+  ChatTranslatedMessages,
+  MessageListType,
+  TextSummary,
+  ThreadId,
+  TranslatedMessage,
+  TranslationTone,
+} from '../../types';
 import type { IAllowedAttachmentOptions } from '../helpers';
 import type {
-  ChatTranslatedMessages, GlobalState, MessageListType, TabArgs, TabThread, Thread,
+  GlobalState, TabArgs,
 } from '../types';
-import { ApiMessageEntityTypes, MAIN_THREAD_ID } from '../../api/types';
+import { MAIN_THREAD_ID } from '../../api/types';
 
 import {
-  ANONYMOUS_USER_ID, GENERAL_TOPIC_ID, SERVICE_NOTIFICATIONS_USER_ID,
+  GENERAL_TOPIC_ID,
+  MAX_MEDIA_FILES_FOR_ALBUM,
+  MESSAGE_LIST_VIEWPORT_LIMIT,
+  SERVICE_NOTIFICATIONS_USER_ID,
+  TMP_CHAT_ID,
 } from '../../config';
+import { IS_TRANSLATION_SUPPORTED } from '../../util/browser/windowEnvironment';
+import { isUserId } from '../../util/entities/ids';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
-import { findLast } from '../../util/iteratees';
 import { getMessageKey, isLocalMessageId } from '../../util/keys/messageKey';
-import { MEMO_EMPTY_ARRAY } from '../../util/memo';
+import { getTranslationCacheKey, parseTranslationCacheKey } from '../../util/keys/translationKey';
+import { isIpRevealingMedia } from '../../util/media/ipRevealingMedia';
 import { getServerTime } from '../../util/serverTime';
-import { IS_TRANSLATION_SUPPORTED } from '../../util/windowEnvironment';
+import { getDocumentExtension } from '../../components/common/helpers/documentInfo';
+import { API_GENERAL_ID_LIMIT } from '../../limits';
 import {
   canSendReaction,
   getAllowedAttachmentOptions,
@@ -37,9 +53,9 @@ import {
   getMessagePhoto,
   getMessageVideo,
   getMessageVoice,
-  getMessageWebPagePhoto,
-  getMessageWebPageVideo,
   getSendingState,
+  getWebPagePhoto,
+  getWebPageVideo,
   hasMessageTtl,
   isActionMessage,
   isChatBasicGroup,
@@ -55,27 +71,43 @@ import {
   isMessageTranslatable,
   isOwnMessage,
   isServiceNotificationMessage,
-  isUserId,
+  isUserBot,
   isUserRightBanned,
+  prepareMessageReplyInfo,
 } from '../helpers';
-import { getMessageReplyInfo } from '../helpers/replies';
 import {
   selectChat,
   selectChatFullInfo,
   selectChatLastMessageId,
+  selectIsChatBotNotStarted,
+  selectIsChatRestricted,
+  selectIsChatWithBot,
   selectIsChatWithSelf,
+  selectIsMonoforumAdmin,
   selectRequestedChatTranslationLanguage,
+  selectRequestedChatTranslationTone,
 } from './chats';
-import { selectPeer } from './peers';
+import { selectCurrentLimit } from './limits';
+import { selectMessageDownloadableMedia } from './media';
+import { selectPeer, selectPeerPaidMessagesStars } from './peers';
 import { selectPeerStory } from './stories';
 import { selectIsStickerFavorite } from './symbols';
 import { selectTabState } from './tabs';
-import { selectTopic } from './topics';
 import {
-  selectBot, selectIsCurrentUserPremium, selectUser, selectUserStatus,
+  selectDraft,
+  selectEditingId,
+  selectEditingScheduledId,
+  selectTabThreadParam,
+  selectThreadByMessage,
+  selectThreadInfo,
+  selectThreadLocalState,
+  selectThreadLocalStateParam,
+  selectThreadReadState,
+} from './threads';
+import { selectTopic, selectTopicFromMessage } from './topics';
+import {
+  selectBot, selectIsCurrentUserFrozen, selectIsUserChatProtected, selectUser, selectUserFullInfo, selectUserStatus,
 } from './users';
-
-const MESSAGE_EDIT_ALLOWED_TIME = 172800; // 48 hours
 
 export function selectCurrentMessageList<T extends GlobalState>(
   global: T,
@@ -88,6 +120,22 @@ export function selectCurrentMessageList<T extends GlobalState>(
   }
 
   return undefined;
+}
+
+export function selectCanOpenMessageList<T extends GlobalState>(
+  global: T,
+  chatId: string | undefined,
+  threadId: ThreadId | undefined,
+  type: MessageListType = 'thread',
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  if (!selectTabState(global, tabId).richMediaUploadBlockingCount) return true;
+
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  return Boolean(currentMessageList
+    && currentMessageList.chatId === chatId
+    && currentMessageList.threadId === threadId
+    && currentMessageList.type === type);
 }
 
 export function selectCurrentChat<T extends GlobalState>(
@@ -103,49 +151,42 @@ export function selectChatMessages<T extends GlobalState>(global: T, chatId: str
   return global.messages.byChatId[chatId]?.byId;
 }
 
+export function selectMessageWidgetStorage(global: GlobalState, chatId: string, messageId: number) {
+  return global.messageWidgetStorage[chatId]?.[messageId]?.storage;
+}
+
+// The stored record itself, with its `height` and `resizeAnchor`: no new object for a caller that runs on every render
+export function selectMessageWidgetHeight(global: GlobalState, chatId: string, messageId: number) {
+  const record = global.messageWidgetStorage[chatId]?.[messageId];
+  return record?.height ? record : undefined;
+}
+
+export function selectStoppableTypingDraftId<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
+  const drafts = selectThreadLocalStateParam(global, chatId, threadId, 'typingDraftIdByRandomId');
+  if (!drafts) return undefined;
+
+  for (const [randomId, messageId] of Object.entries(drafts)) {
+    const message = selectChatMessage(global, chatId, messageId);
+    if (message?.isTypingDraft && message.typingDraft?.canStop) return randomId;
+  }
+
+  return undefined;
+}
+
+export function selectChatEphemeralMessages<T extends GlobalState>(global: T, chatId: string) {
+  return global.messages.byChatId[chatId]?.ephemeralById;
+}
+
+export function selectChatAnchoredMessages<T extends GlobalState>(global: T, chatId: string) {
+  return global.messages.byChatId[chatId]?.anchoredById;
+}
+
 export function selectChatScheduledMessages<T extends GlobalState>(global: T, chatId: string) {
   return global.scheduledMessages.byChatId[chatId]?.byId;
 }
 
-export function selectTabThreadParam<T extends GlobalState, K extends keyof TabThread>(
-  global: T,
-  chatId: string,
-  threadId: ThreadId,
-  key: K,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-) {
-  return selectTabState(global, tabId).tabThreads[chatId]?.[threadId]?.[key];
-}
-
-export function selectThreadParam<T extends GlobalState, K extends keyof Thread>(
-  global: T,
-  chatId: string,
-  threadId: ThreadId,
-  key: K,
-) {
-  return selectThread(global, chatId, threadId)?.[key];
-}
-
-export function selectThread<T extends GlobalState>(
-  global: T,
-  chatId: string,
-  threadId: ThreadId,
-) {
-  const messageInfo = global.messages.byChatId[chatId];
-  if (!messageInfo) {
-    return undefined;
-  }
-
-  const thread = messageInfo.threadsById[threadId];
-  if (!thread) {
-    return undefined;
-  }
-
-  return thread;
-}
-
 export function selectListedIds<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'listedIds');
+  return selectThreadLocalStateParam(global, chatId, threadId, 'listedIds');
 }
 
 export function selectOutlyingListByMessageId<T extends GlobalState>(
@@ -164,7 +205,7 @@ export function selectOutlyingListByMessageId<T extends GlobalState>(
 export function selectOutlyingLists<T extends GlobalState>(
   global: T, chatId: string, threadId: ThreadId,
 ) {
-  return selectThreadParam(global, chatId, threadId, 'outlyingLists');
+  return selectThreadLocalStateParam(global, chatId, threadId, 'outlyingLists');
 }
 
 export function selectCurrentMessageIds<T extends GlobalState>(
@@ -191,79 +232,15 @@ export function selectViewportIds<T extends GlobalState>(
 }
 
 export function selectPinnedIds<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'pinnedIds');
+  return selectThreadLocalStateParam(global, chatId, threadId, 'pinnedIds');
 }
 
 export function selectScheduledIds<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'scheduledIds');
-}
-
-export function selectScrollOffset<T extends GlobalState>(
-  global: T, chatId: string, threadId: ThreadId,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-) {
-  return selectTabThreadParam(global, chatId, threadId, 'scrollOffset', tabId);
-}
-
-export function selectLastScrollOffset<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'lastScrollOffset');
-}
-
-export function selectEditingId<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'editingId');
-}
-
-export function selectEditingDraft<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'editingDraft');
-}
-
-export function selectEditingScheduledId<T extends GlobalState>(global: T, chatId: string) {
-  return selectThreadParam(global, chatId, MAIN_THREAD_ID, 'editingScheduledId');
-}
-
-export function selectEditingScheduledDraft<T extends GlobalState>(global: T, chatId: string) {
-  return selectThreadParam(global, chatId, MAIN_THREAD_ID, 'editingScheduledDraft');
-}
-
-export function selectDraft<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'draft');
-}
-
-export function selectNoWebPage<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'noWebPage');
-}
-
-export function selectThreadInfo<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'threadInfo');
+  return selectThreadLocalStateParam(global, chatId, threadId, 'scheduledIds');
 }
 
 export function selectFirstMessageId<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  return selectThreadParam(global, chatId, threadId, 'firstMessageId');
-}
-
-export function selectReplyStack<T extends GlobalState>(
-  global: T, chatId: string, threadId: ThreadId,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-) {
-  return selectTabThreadParam(global, chatId, threadId, 'replyStack', tabId);
-}
-
-export function selectThreadMessagesCount(global: GlobalState, chatId: string, threadId: ThreadId) {
-  const chat = selectChat(global, chatId);
-  const threadInfo = selectThreadInfo(global, chatId, threadId);
-  if (!chat || !threadInfo || threadInfo.messagesCount === undefined) return undefined;
-  // In forum topics first message is ignored, but not in General
-  if (chat.isForum && threadId !== GENERAL_TOPIC_ID) return threadInfo.messagesCount - 1;
-  return threadInfo.messagesCount;
-}
-
-export function selectThreadByMessage<T extends GlobalState>(global: T, message: ApiMessage) {
-  const threadId = selectThreadIdFromMessage(global, message);
-  if (!threadId || threadId === MAIN_THREAD_ID) {
-    return undefined;
-  }
-
-  return global.messages.byChatId[message.chatId].threadsById[threadId];
+  return selectThreadLocalStateParam(global, chatId, threadId, 'firstMessageId');
 }
 
 export function selectIsMessageInCurrentMessageList<T extends GlobalState>(
@@ -335,6 +312,22 @@ export function selectChatMessage<T extends GlobalState>(global: T, chatId: stri
   return chatMessages ? chatMessages[messageId] : undefined;
 }
 
+export function selectEphemeralMessage<T extends GlobalState>(global: T, chatId: string, messageId: number) {
+  const ephemeralById = selectChatEphemeralMessages(global, chatId);
+  if (!ephemeralById) return undefined;
+  const ephemeralId = selectChatAnchoredMessages(global, chatId)?.[messageId]?.ephemeralId;
+  return ephemeralById[ephemeralId || messageId];
+}
+
+export function selectChatMessageOrEphemeral<T extends GlobalState>(
+  global: T, chatId: string, messageId: number,
+) {
+  const ephemeral = selectChatEphemeralMessages(global, chatId)?.[messageId];
+  const anchorId = ephemeral?.anchorMsgId || messageId;
+  return selectChatAnchoredMessages(global, chatId)?.[anchorId]
+    || selectChatMessage(global, chatId, anchorId) || ephemeral;
+}
+
 export function selectScheduledMessage<T extends GlobalState>(global: T, chatId: string, messageId: number) {
   const chatMessages = selectChatScheduledMessages(global, chatId);
 
@@ -377,16 +370,40 @@ export function selectIsMessageFocused<T extends GlobalState>(
   return focusedId ? focusedId === message.id || focusedId === message.previousLocalId : false;
 }
 
-export function selectIsMessageUnread<T extends GlobalState>(global: T, message: ApiMessage) {
-  const { lastReadOutboxMessageId } = selectChat(global, message.chatId) || {};
-  return isMessageLocal(message) || !lastReadOutboxMessageId || lastReadOutboxMessageId < message.id;
+export function selectIsMessageUnread<T extends GlobalState>(
+  global: T, chatId: string, threadId: ThreadId, messageId: number, messageListType: MessageListType,
+) {
+  const { lastReadOutboxMessageId } = selectThreadReadState(global, chatId, threadId) || {};
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!message) {
+    return false;
+  }
+
+  return messageListType === 'scheduled' || isMessageLocal(message)
+    || !lastReadOutboxMessageId || lastReadOutboxMessageId < message.id;
 }
 
 export function selectOutgoingStatus<T extends GlobalState>(
-  global: T, message: ApiMessage, isScheduledList = false,
+  global: T, chatId: string, threadId: ThreadId, messageId: number, messageListType: MessageListType,
 ): ApiMessageOutgoingStatus {
-  if (!selectIsMessageUnread(global, message) && !isScheduledList) {
+  if (!selectIsMessageUnread(global, chatId, threadId, messageId, messageListType)) {
     return 'read';
+  }
+
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!message) {
+    return 'failed'; // Should never happen
+  }
+
+  return getSendingState(message);
+}
+
+export function selectEphemeralOutgoingStatus<T extends GlobalState>(
+  global: T, chatId: string, messageId: number,
+): ApiMessageOutgoingStatus {
+  const message = selectEphemeralMessage(global, chatId, messageId);
+  if (!message) {
+    return 'failed'; // Should never happen
   }
 
   return getSendingState(message);
@@ -395,8 +412,9 @@ export function selectOutgoingStatus<T extends GlobalState>(
 export function selectSender<T extends GlobalState>(global: T, message: ApiMessage): ApiPeer | undefined {
   const { senderId } = message;
   const chat = selectChat(global, message.chatId);
+  const currentUser = selectUser(global, global.currentUserId!);
   if (!senderId) {
-    return chat;
+    return message.isOutgoing ? currentUser : chat;
   }
 
   if (chat && isChatChannel(chat) && !chat.areProfilesShown) return chat;
@@ -406,18 +424,13 @@ export function selectSender<T extends GlobalState>(global: T, message: ApiMessa
 
 export function getSendersFromSelectedMessages<T extends GlobalState>(
   global: T,
-  chat: ApiChat | undefined,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
+  chatId: string,
+  messageIds: number[],
 ) {
-  const { messageIds: selectedMessageIds } = selectTabState(global, tabId).selectedMessages || {};
-  if (!chat?.id || !selectedMessageIds) {
-    return undefined;
-  }
-
-  return selectedMessageIds.map((id) => {
-    const message = selectChatMessage(global, chat.id, id);
+  return messageIds.map((id) => {
+    const message = selectChatMessage(global, chatId, id);
     return message && selectSender(global, message);
-  });
+  }).filter(Boolean);
 }
 
 export function selectSenderFromMessage<T extends GlobalState>(
@@ -458,9 +471,17 @@ export function selectForwardedSender<T extends GlobalState>(
 
   if (forwardInfo.isChannelPost && forwardInfo.fromChatId) {
     return selectChat(global, forwardInfo.fromChatId);
-  } else if (forwardInfo.fromId) {
+  }
+
+  if (forwardInfo.hiddenUserName) {
+    return undefined;
+  }
+
+  if (forwardInfo.fromId) {
     return selectPeer(global, forwardInfo.fromId);
-  } else if (forwardInfo.savedFromPeerId) {
+  }
+
+  if (forwardInfo.savedFromPeerId) {
     return selectPeer(global, forwardInfo.savedFromPeerId);
   }
 
@@ -471,29 +492,60 @@ export function selectPoll<T extends GlobalState>(global: T, pollId: string) {
   return global.messages.pollById[pollId];
 }
 
-export function selectPollFromMessage<T extends GlobalState>(global: T, message: ApiMessage) {
+export function selectPollFromMessage<T extends GlobalState>(global: T, message: MediaContainer) {
   if (!message.content.pollId) return undefined;
   return selectPoll(global, message.content.pollId);
 }
 
-export function selectTopicFromMessage<T extends GlobalState>(global: T, message: ApiMessage) {
-  const { chatId } = message;
-  const chat = selectChat(global, chatId);
-  if (!chat?.isForum) return undefined;
+export function selectReplyOptionText(
+  global: GlobalState, media: MediaContainer, { todoItemId, pollOption, replyOptionText }: ApiMessageReplyInfo,
+) {
+  if (todoItemId !== undefined) {
+    return media.content.todo?.todo.items.find((item) => item.id === todoItemId)?.title;
+  }
+  if (pollOption !== undefined) {
+    const poll = selectPollFromMessage(global, media);
+    return poll?.summary.answers.find((answer) => answer.option === pollOption)?.text ?? replyOptionText;
+  }
+  return undefined;
+}
 
-  const threadId = selectThreadIdFromMessage(global, message);
-  return selectTopic(global, chatId, threadId);
+export function selectWebPage<T extends GlobalState>(global: T, webPageId: string) {
+  return global.messages.webPageById[webPageId];
+}
+
+export function selectWebPagePreview<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
+  const webPageId = selectThreadLocalStateParam(global, chatId, threadId, 'webPagePreviewId');
+  return webPageId ? selectWebPage(global, webPageId) : undefined;
+}
+
+export function selectWebPageFromMessage<T extends GlobalState>(global: T, message: MediaContainer) {
+  if (!message.content.webPage) return undefined;
+  return selectWebPage(global, message.content.webPage.id);
+}
+
+export function selectFullWebPage<T extends GlobalState>(global: T, webPageId: string) {
+  const webPage = selectWebPage(global, webPageId);
+  if (!webPage || webPage.webpageType !== 'full') return undefined;
+  return webPage;
+}
+
+export function selectFullWebPageFromMessage<T extends GlobalState>(global: T, message: MediaContainer) {
+  if (!message.content.webPage) return undefined;
+  return selectFullWebPage(global, message.content.webPage.id);
 }
 
 const MAX_MESSAGES_TO_DELETE_OWNER_TOPIC = 10;
+const MAX_ALBUM_ID_DISTANCE = MAX_MEDIA_FILES_FOR_ALBUM - 1;
+const ALBUMS_BY_CHAT_MESSAGES = new WeakMap<Record<number, ApiMessage>, Map<number, ApiMessage[]>>();
 export function selectCanDeleteOwnerTopic<T extends GlobalState>(global: T, chatId: string, topicId: number) {
   const topic = selectTopic(global, chatId, topicId);
   if (topic && !topic.isOwner) return false;
 
-  const thread = selectThread(global, chatId, topicId);
-  if (!thread) return false;
+  const localThreadState = selectThreadLocalState(global, chatId, topicId);
+  if (!localThreadState) return false;
 
-  const { listedIds } = thread;
+  const { listedIds } = localThreadState;
   if (!listedIds
     // Plus one for root message
     || listedIds.length + 1 >= MAX_MESSAGES_TO_DELETE_OWNER_TOPIC) {
@@ -514,68 +566,16 @@ export function selectCanDeleteTopic<T extends GlobalState>(global: T, chatId: s
 
   if (topicId === GENERAL_TOPIC_ID) return false;
 
-  return chat.isCreator
+  return chat.isBotForum
     || getHasAdminRight(chat, 'deleteMessages')
     || (chat.isForum
       && selectCanDeleteOwnerTopic(global, chat.id, topicId));
 }
 
-export function selectSavedDialogIdFromMessage<T extends GlobalState>(
-  global: T, message: ApiMessage,
-): string | undefined {
-  const {
-    chatId, senderId, forwardInfo, savedPeerId,
-  } = message;
-
-  if (savedPeerId) return savedPeerId;
-
-  if (chatId !== global.currentUserId) {
-    return undefined;
-  }
-
-  if (forwardInfo?.savedFromPeerId) {
-    return forwardInfo.savedFromPeerId;
-  }
-
-  if (forwardInfo?.fromId) {
-    return forwardInfo.fromId;
-  }
-
-  if (forwardInfo?.hiddenUserName) {
-    return ANONYMOUS_USER_ID;
-  }
-
-  return senderId;
-}
-
-export function selectThreadIdFromMessage<T extends GlobalState>(global: T, message: ApiMessage): ThreadId {
-  const savedDialogId = selectSavedDialogIdFromMessage(global, message);
-  if (savedDialogId) {
-    return savedDialogId;
-  }
-
-  const chat = selectChat(global, message.chatId);
-  const { content } = message;
-  const { replyToMsgId, replyToTopId, isForumTopic } = getMessageReplyInfo(message) || {};
-  if ('action' in content && content.action?.type === 'topicCreate') {
-    return message.id;
-  }
-
-  if (!chat?.isForum) {
-    if (chat && isChatBasicGroup(chat)) return MAIN_THREAD_ID;
-
-    if (chat && isChatSuperGroup(chat)) {
-      return replyToTopId || replyToMsgId || MAIN_THREAD_ID;
-    }
-    return MAIN_THREAD_ID;
-  }
-  if (!isForumTopic) return GENERAL_TOPIC_ID;
-  return replyToTopId || replyToMsgId || GENERAL_TOPIC_ID;
-}
-
 export function selectCanReplyToMessage<T extends GlobalState>(global: T, message: ApiMessage, threadId: ThreadId) {
   const chat = selectChat(global, message.chatId);
-  if (!chat || chat.isRestricted || chat.isForbidden) return false;
+  const isRestricted = selectIsChatRestricted(global, message.chatId);
+  if (!chat || isRestricted || chat.isForbidden) return false;
 
   const isLocal = isMessageLocal(message);
   const isServiceNotification = isServiceNotificationMessage(message);
@@ -593,12 +593,142 @@ export function selectCanReplyToMessage<T extends GlobalState>(global: T, messag
   return !messageTopic || !messageTopic.isClosed || messageTopic.isOwner || getHasAdminRight(chat, 'manageTopics');
 }
 
+export function selectCanPostInMessageList<T extends GlobalState>(
+  global: T, chatId: string, threadId: ThreadId, messageListType: MessageListType,
+) {
+  if (chatId === TMP_CHAT_ID || messageListType === 'pinned'
+    || getIsSavedDialog(chatId, threadId, global.currentUserId)) return false;
+  if (selectIsChatBotNotStarted(global, chatId)) return false;
+  if (selectShouldBlockSendInMonoforum(global, chatId, threadId)) return false;
+
+  const userFullInfo = selectUserFullInfo(global, chatId);
+  if (userFullInfo?.isBlocked || userFullInfo?.isContactRequirePremium) return false;
+
+  const chat = selectChat(global, chatId);
+  if (selectIsCurrentUserFrozen(global) && (!chat || chatId !== global.botFreezeAppealId)) return false;
+  if (!chat) return true;
+
+  const threadInfo = selectThreadInfo(global, chatId, threadId);
+  const isMessageThread = Boolean(!threadInfo?.isCommentsInfo && threadInfo?.fromChannelId);
+  const topic = selectTopic(global, chatId, threadId);
+  if (!getCanPostInChat(chat, topic, isMessageThread, selectChatFullInfo(global, chatId))) return false;
+  if (chat.isNotJoined && (chat.isJoinToSend || chat.isJoinRequest || (chat.isForum && !chat.isMonoforum))) {
+    return false;
+  }
+
+  return !(chat.isForum && threadId === MAIN_THREAD_ID && !selectDraft(global, chatId, threadId)?.replyInfo
+    && selectTopic(global, chatId, GENERAL_TOPIC_ID)?.isClosed);
+}
+
+export function selectShouldBlockSendInMonoforum<T extends GlobalState>(
+  global: T, chatId: string, threadId: ThreadId,
+) {
+  return Boolean(
+    selectChat(global, chatId)?.isMonoforum
+    && !selectDraft(global, chatId, threadId)?.replyInfo
+    && selectIsMonoforumAdmin(global, chatId)
+    && !selectEditingId(global, chatId, threadId),
+  );
+}
+
+export function selectCanForwardMessage<T extends GlobalState>(global: T, message: ApiMessage) {
+  if (message.anchorMsgId) return false;
+
+  const isLocal = isMessageLocal(message);
+  const isServiceNotification = isServiceNotificationMessage(message);
+  const isAction = isActionMessage(message);
+  const hasTtl = hasMessageTtl(message);
+  const { content } = message;
+
+  const webPage = selectFullWebPageFromMessage(global, message);
+
+  const story = content.storyData
+    ? selectPeerStory(global, content.storyData.peerId, content.storyData.id)
+    : (webPage?.story
+      ? selectPeerStory(global, webPage.story.peerId, webPage.story.id)
+      : undefined
+    );
+  const isChatProtected = selectIsChatProtected(global, message.chatId);
+  const isStoryForwardForbidden = story && ('isDeleted' in story || ('noForwards' in story && story.noForwards));
+  const canForward = (
+    !isLocal && !isAction && !isChatProtected && !isStoryForwardForbidden
+    && (message.isForwardingAllowed || isServiceNotification) && !hasTtl
+  );
+
+  return canForward;
+}
+
+// https://github.com/telegramdesktop/tdesktop/blob/6627de646022af1394134974477109cd1439e1bb/Telegram/SourceFiles/data/data_peer_values.cpp#L367C2-L372C3
+function selectCanPinMessagesInChat<T extends GlobalState>(global: T, chat: ApiChat) {
+  if (isUserId(chat.id)) return true;
+
+  if (isChatChannel(chat)) {
+    return getHasAdminRight(chat, 'editMessages');
+  }
+
+  const hasPinMessageRight = getHasAdminRight(chat, 'pinMessages');
+  const isPinMessageRightBanned = isUserRightBanned(chat, 'pinMessages', selectChatFullInfo(global, chat.id));
+
+  if (isChatSuperGroup(chat)) {
+    const hasUsernameOrGeo = chat.hasUsername || chat.hasGeo;
+    return hasPinMessageRight || (!hasUsernameOrGeo && !isPinMessageRightBanned);
+  }
+
+  if (isChatBasicGroup(chat)) {
+    return !chat.isForbidden && !chat.isNotJoined
+      && (hasPinMessageRight || !isPinMessageRightBanned);
+  }
+
+  return hasPinMessageRight;
+}
+
+export function selectCanEditMessage<T extends GlobalState>(global: T, message: ApiMessage) {
+  const chat = selectChat(global, message.chatId);
+  if (!chat || selectIsChatRestricted(global, message.chatId)) {
+    return false;
+  }
+
+  const isChannel = isChatChannel(chat);
+  const { content } = message;
+
+  // https://github.com/telegramdesktop/tdesktop/blob/335095a332607c41a8d20b47e61f5bbd66366d4b/Telegram/SourceFiles/data/data_peer.cpp#L653
+  const canEditMessagesIndefinitely = (() => {
+    if (content.todo) return true;
+    if (isUserId(chat.id)) return selectIsChatWithSelf(global, message.chatId);
+    if (isChatBasicGroup(chat)) return false;
+    if (isChatSuperGroup(chat)) return selectCanPinMessagesInChat(global, chat);
+    if (isChannel) return getHasAdminRight(chat, 'editMessages');
+    return false;
+  })();
+
+  const isMessageEditable = (
+    (
+      canEditMessagesIndefinitely
+      || getServerTime() - message.date < (global.config?.editTimeLimit || Infinity)
+    ) && !(
+      content.sticker || content.contact || content.pollId || content.action
+      || (content.video?.isRound) || content.location || content.invoice || content.giveaway || content.giveawayResults
+      || isMessageDocumentSticker(message) || content.dice || content.widget
+    )
+    && !isForwardedMessage(message)
+    && !message.viaBotId
+    && !chat.isForbidden
+  );
+
+  const hasMessageEditRight = isOwnMessage(message) || (isChannel && getHasAdminRight(chat, 'editMessages'));
+  const isUploading = selectUploadProgress(global, message) !== undefined;
+
+  return !isMessageLocal(message) && !isActionMessage(message) && !isUploading
+    && isMessageEditable && hasMessageEditRight;
+}
+
 // This selector is slow and not to be used within lists (e.g. Message component)
 export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   global: T, message: ApiMessage, threadId: ThreadId,
 ) {
   const chat = selectChat(global, message.chatId);
-  if (!chat || chat.isRestricted) {
+  const isRestricted = selectIsChatRestricted(global, message.chatId);
+  if (!chat || isRestricted) {
     return {};
   }
 
@@ -616,37 +746,10 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   const isAction = isActionMessage(message);
   const hasTtl = hasMessageTtl(message);
   const { content } = message;
-  const isDocumentSticker = isMessageDocumentSticker(message);
-  const isBoostMessage = message.content.action?.type === 'chatBoost';
+  const isBoostMessage = message.content.action?.type === 'boostApply';
+  const isMonoforum = chat.isMonoforum;
 
-  const hasChatPinPermission = (chat.isCreator
-    || (!isChannel && !isUserRightBanned(chat, 'pinMessages'))
-    || getHasAdminRight(chat, 'pinMessages'));
-
-  const hasPinPermission = isPrivate || hasChatPinPermission;
-
-  // https://github.com/telegramdesktop/tdesktop/blob/335095a332607c41a8d20b47e61f5bbd66366d4b/Telegram/SourceFiles/data/data_peer.cpp#L653
-  const canEditMessagesIndefinitely = (() => {
-    if (isPrivate) return isChatWithSelf;
-    if (isBasicGroup) return false;
-    if (isSuperGroup) return hasChatPinPermission;
-    if (isChannel) return chat.isCreator || getHasAdminRight(chat, 'editMessages');
-    return false;
-  })();
-
-  const isMessageEditable = (
-    (
-      canEditMessagesIndefinitely
-      || getServerTime() - message.date < MESSAGE_EDIT_ALLOWED_TIME
-    ) && !(
-      content.sticker || content.contact || content.pollId || content.action
-      || (content.video?.isRound) || content.location || content.invoice || content.giveaway || content.giveawayResults
-      || isDocumentSticker
-    )
-    && !isForwarded
-    && !message.viaBotId
-    && !chat.isForbidden
-  );
+  const canPinMessage = selectCanPinMessagesInChat(global, chat);
 
   const isSavedDialog = getIsSavedDialog(chat.id, threadId, global.currentUserId);
 
@@ -654,7 +757,7 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   const canReplyGlobally = canReply || (!isSavedDialog && !isLocal && !isServiceNotification
     && (isSuperGroup || isBasicGroup || isChatChannel(chat)));
 
-  let canPin = !isLocal && !isServiceNotification && !isAction && hasPinPermission && !isSavedDialog;
+  let canPin = !isLocal && !isServiceNotification && !isAction && canPinMessage && !isSavedDialog;
   let canUnpin = false;
 
   const pinnedMessageIds = selectPinnedIds(global, chat.id, threadId);
@@ -665,60 +768,46 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   }
 
   const canNotDeleteBoostMessage = isBoostMessage && isOwn
-    && !chat.isCreator && !getHasAdminRight(chat, 'deleteMessages');
+    && !getHasAdminRight(chat, 'deleteMessages');
 
   const canDelete = (!isLocal || isFailed) && !isServiceNotification && !canNotDeleteBoostMessage && (
     isPrivate
     || isOwn
     || isBasicGroup
-    || chat.isCreator
     || getHasAdminRight(chat, 'deleteMessages')
   );
 
   const canReport = !isPrivate && !isOwn;
 
   const canDeleteForAll = canDelete && !chat.isForbidden && (
-    (isPrivate && !isChatWithSelf && !isBotChat)
+    (isPrivate && !isChatWithSelf && !isBotChat && !content.dice)
     || (isBasicGroup && (
-      isOwn || getHasAdminRight(chat, 'deleteMessages') || chat.isCreator
+      isOwn || getHasAdminRight(chat, 'deleteMessages')
     ))
   );
 
-  const hasMessageEditRight = isOwn || (isChannel && (chat.isCreator || getHasAdminRight(chat, 'editMessages')));
-
-  const canEdit = !isLocal && !isAction && isMessageEditable && hasMessageEditRight;
-
-  const story = content.storyData
-    ? selectPeerStory(global, content.storyData.peerId, content.storyData.id)
-    : (content.webPage?.story
-      ? selectPeerStory(global, content.webPage.story.peerId, content.webPage.story.id)
-      : undefined
-    );
-
-  const isChatProtected = selectIsChatProtected(global, message.chatId);
-  const isStoryForwardForbidden = story && ('isDeleted' in story || ('noForwards' in story && story.noForwards));
-  const canForward = (
-    !isLocal && !isAction && !isChatProtected && !isStoryForwardForbidden
-    && (message.isForwardingAllowed || isServiceNotification) && !hasTtl
-  );
+  const hasMessageEditRight = isOwn || (isChannel && getHasAdminRight(chat, 'editMessages'));
+  const canEdit = selectCanEditMessage(global, message);
 
   const hasSticker = Boolean(message.content.sticker);
   const hasFavoriteSticker = hasSticker && selectIsStickerFavorite(global, message.content.sticker!);
   const canFaveSticker = !isAction && hasSticker && !hasFavoriteSticker;
   const canUnfaveSticker = !isAction && hasFavoriteSticker;
   const canCopy = !isAction;
-  const canCopyLink = !isLocal && !isAction && (isChannel || isSuperGroup);
+  const canCopyLink = !isLocal && !isAction && (isChannel || isSuperGroup) && !isMonoforum;
   const canSelect = !isLocal && !isAction;
 
-  const canDownload = Boolean(content.webPage?.document || content.webPage?.video || content.webPage?.photo
-      || content.audio || content.voice || content.photo || content.video || content.document || content.sticker)
-    && !hasTtl;
+  const canDownload = selectMessageDownloadableMedia(global, message) && !hasTtl;
 
   const canSaveGif = message.content.video?.isGif;
 
   const poll = content.pollId ? selectPoll(global, content.pollId) : undefined;
-  const canRevote = !poll?.summary.closed && !poll?.summary.quiz && poll?.results.results?.some((r) => r.isChosen);
-  const canClosePoll = hasMessageEditRight && poll && !poll.summary.closed && !isForwarded;
+  const hasChosenPollAnswer = Boolean(
+    poll && Object.values(poll.results.resultByOption || {}).some((result) => result.isChosen),
+  );
+  const canRevote = poll && !poll.summary.isClosed && !poll.summary.isRevoteDisabled
+    && hasChosenPollAnswer;
+  const canClosePoll = hasMessageEditRight && poll && !poll.summary.isClosed && !isForwarded;
 
   const noOptions = [
     canReply,
@@ -729,7 +818,6 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
     canReport,
     canDelete,
     canDeleteForAll,
-    canForward,
     canFaveSticker,
     canUnfaveSticker,
     canCopy,
@@ -751,7 +839,6 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
     canReport,
     canDelete,
     canDeleteForAll,
-    canForward,
     canFaveSticker,
     canUnfaveSticker,
     canCopy,
@@ -764,19 +851,33 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   };
 }
 
-// This selector always returns a new object which can not be safely used in shallow-equal checks
-export function selectCanDeleteSelectedMessages<T extends GlobalState>(
-  global: T,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
+export function selectCanCopyMessageLink<T extends GlobalState>(
+  global: T, message: ApiMessage,
 ) {
-  const { messageIds: selectedMessageIds } = selectTabState(global, tabId).selectedMessages || {};
-  const { chatId, threadId } = selectCurrentMessageList(global, tabId) || {};
-  const chatMessages = chatId && selectChatMessages(global, chatId);
-  if (!chatMessages || !selectedMessageIds || !threadId) {
+  const chat = selectChat(global, message.chatId);
+  if (!chat || selectIsChatRestricted(global, message.chatId)) return false;
+
+  const isLocal = isMessageLocal(message);
+  const isAction = isActionMessage(message);
+  const isChannel = isChatChannel(chat);
+  const isSuperGroup = isChatSuperGroup(chat);
+
+  return !isLocal && !isAction && (isChannel || isSuperGroup) && !chat.isMonoforum;
+}
+
+export function selectCanDeleteMessages<T extends GlobalState>(
+  global: T,
+  chatId: string,
+  threadId: ThreadId,
+  messageIds: number[],
+) {
+  const chatMessages = selectChatMessages(global, chatId);
+
+  if (messageIds.length > API_GENERAL_ID_LIMIT) {
     return {};
   }
 
-  const messageActions = selectedMessageIds
+  const messageActions = messageIds
     .map((id) => chatMessages[id] && selectAllowedMessageActionsSlow(global, chatMessages[id], threadId))
     .filter(Boolean);
 
@@ -784,6 +885,21 @@ export function selectCanDeleteSelectedMessages<T extends GlobalState>(
     canDelete: messageActions.every((actions) => actions.canDelete),
     canDeleteForAll: messageActions.every((actions) => actions.canDeleteForAll),
   };
+}
+
+export function selectCanDeleteSelectedMessages<T extends GlobalState>(
+  global: T,
+  messageIds?: number[],
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  const { messageIds: selectedMessageIds } = selectTabState(global, tabId).selectedMessages || {};
+  const { chatId, threadId } = selectCurrentMessageList(global, tabId) || {};
+  const messageIdList = messageIds?.length ? messageIds : selectedMessageIds;
+  if (!chatId || !threadId || !messageIdList) {
+    return {};
+  }
+
+  return selectCanDeleteMessages(global, chatId, threadId, messageIdList);
 }
 
 export function selectCanReportSelectedMessages<T extends GlobalState>(
@@ -834,37 +950,28 @@ export function selectUploadProgress<T extends GlobalState>(global: T, message: 
 }
 
 export function selectRealLastReadId<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
-  if (threadId === MAIN_THREAD_ID) {
-    const chat = selectChat(global, chatId);
-    if (!chat) {
-      return undefined;
-    }
-
-    // `lastReadInboxMessageId` is empty for new chats
-    if (!chat.lastReadInboxMessageId) {
-      return undefined;
-    }
-
-    const lastMessageId = selectChatLastMessageId(global, chatId);
-
-    if (!lastMessageId || chat.unreadCount) {
-      return chat.lastReadInboxMessageId;
-    }
-
-    return lastMessageId;
-  } else {
-    const threadInfo = selectThreadInfo(global, chatId, threadId);
-    if (!threadInfo) {
-      return undefined;
-    }
-
-    if (!threadInfo.lastReadInboxMessageId) {
-      return Number(threadInfo.threadId);
-    }
-
-    // Some previously read messages may be deleted
-    return Math.min(threadInfo.lastReadInboxMessageId, threadInfo.lastMessageId || Infinity);
+  const readState = selectThreadReadState(global, chatId, threadId);
+  if (!readState) {
+    return undefined;
   }
+
+  // `lastReadInboxMessageId` is empty for new chats
+  if (!readState.lastReadInboxMessageId) {
+    // For new comments, mark thread start as the last read
+    if (threadId !== MAIN_THREAD_ID && readState.unreadCount && typeof threadId === 'number') {
+      return threadId;
+    }
+
+    return undefined;
+  }
+
+  const lastMessageId = selectChatLastMessageId(global, chatId);
+
+  if (!lastMessageId || readState.unreadCount) {
+    return readState.lastReadInboxMessageId;
+  }
+
+  return lastMessageId;
 }
 
 export function selectFirstUnreadId<T extends GlobalState>(
@@ -878,8 +985,9 @@ export function selectFirstUnreadId<T extends GlobalState>(
     }
   } else {
     const threadInfo = selectThreadInfo(global, chatId, threadId);
-    if (!threadInfo
-      || (threadInfo.lastMessageId !== undefined && threadInfo.lastMessageId === threadInfo.lastReadInboxMessageId)) {
+    const readState = selectThreadReadState(global, chatId, threadId);
+    if (!threadInfo || !readState
+      || (threadInfo.lastMessageId !== undefined && threadInfo.lastMessageId === readState.lastReadInboxMessageId)) {
       return undefined;
     }
   }
@@ -907,9 +1015,8 @@ export function selectFirstUnreadId<T extends GlobalState>(
       return (
         (!lastReadId || id > lastReadId)
         && byId[id]
-        // For some reason outgoing topic actions are not marked as read, thus we need to mark them as read
-        // when the edit message hits the viewport
-        && ((!byId[id].isOutgoing || byId[id].content.action?.isTopicAction) || byId[id].isFromScheduled)
+        && !byId[id].isTypingDraft
+        && (!byId[id].isOutgoing || byId[id].isFromScheduled)
         && id > lastReadServiceNotificationId
       );
     });
@@ -1000,6 +1107,45 @@ export function selectMessageIdsByGroupId<T extends GlobalState>(global: T, chat
     .filter((id) => chatMessages[id].groupedId === groupedId);
 }
 
+// Album items have consecutive ids, so only the nearby ones are checked. The result keeps its identity until a message
+// of the chat changes.
+export function selectMessageAlbum<T extends GlobalState>(global: T, message: ApiMessage) {
+  const { chatId, id, groupedId } = message;
+  const byId = selectChatMessages(global, chatId);
+  if (!groupedId || !byId) return undefined;
+
+  let albumsById = ALBUMS_BY_CHAT_MESSAGES.get(byId);
+  if (!albumsById) {
+    albumsById = new Map();
+    ALBUMS_BY_CHAT_MESSAGES.set(byId, albumsById);
+  }
+
+  let album = albumsById.get(id);
+  if (!album && isLocalMessageId(id)) {
+    // Local ids are fractional, so they are not found by the nearby ids
+    album = selectMessageIdsByGroupId(global, chatId, groupedId)!.sort((a, b) => a - b).map((itemId) => byId[itemId]);
+    albumsById.set(id, album);
+  }
+
+  if (!album) {
+    album = [];
+    for (let itemId = id - MAX_ALBUM_ID_DISTANCE; itemId <= id + MAX_ALBUM_ID_DISTANCE; itemId++) {
+      if (byId[itemId]?.groupedId === groupedId) album.push(byId[itemId]);
+    }
+    albumsById.set(id, album);
+  }
+
+  return album;
+}
+
+// An album shows a single caption, which can belong to any of its items
+export function selectAlbumMessageIdToEdit<T extends GlobalState>(global: T, message: ApiMessage) {
+  const chatMessages = selectChatMessages(global, message.chatId);
+  const albumIds = selectMessageIdsByGroupId(global, message.chatId, message.groupedId!)!;
+
+  return albumIds.find((id) => chatMessages[id].content.text) ?? albumIds[0];
+}
+
 export function selectIsDocumentGroupSelected<T extends GlobalState>(
   global: T, chatId: string, groupedId: string,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
@@ -1032,26 +1178,60 @@ export function selectNewestMessageWithBotKeyboardButtons<T extends GlobalState>
   }
 
   const chatMessages = selectChatMessages(global, chatId);
+  const ephemeralMessages = selectChatEphemeralMessages(global, chatId);
+  const listedIds = selectListedIds(global, chatId, threadId);
+  if (!chatMessages || !listedIds) {
+    return undefined;
+  }
+
+  let keyboardMessage: ApiMessage | undefined;
+  let hideKeyboardMessage: ApiMessage | undefined;
+  let oldestDate: number | undefined;
+
+  function scanHistoryTail(ids: number[], newerThan?: ApiMessage) {
+    for (let i = Math.max(ids.length - MESSAGE_LIST_VIEWPORT_LIMIT, 0); i < ids.length; i++) {
+      const message = selectChatMessageOrEphemeral(global, chatId, ids[i]);
+      if (!message || (newerThan && !isMessageNewer(message, newerThan))) continue;
+
+      if (oldestDate === undefined || message.date < oldestDate) oldestDate = message.date;
+      if (selectShouldDisplayReplyKeyboard(global, message) && isMessageNewer(message, keyboardMessage)) {
+        keyboardMessage = message;
+      }
+      if (selectShouldHideReplyKeyboard(global, message) && isMessageNewer(message, hideKeyboardMessage)) {
+        hideKeyboardMessage = message;
+      }
+    }
+  }
+
+  scanHistoryTail(listedIds);
+
   const viewportIds = selectViewportIds(global, chatId, threadId, tabId);
-  if (!chatMessages || !viewportIds) {
+  if (viewportIds) {
+    const newestListedMessage = selectChatMessageOrEphemeral(global, chatId, listedIds[listedIds.length - 1]);
+    scanHistoryTail(viewportIds, newestListedMessage);
+  }
+
+  const topicId = Number(threadId);
+  Object.values(ephemeralMessages || {}).forEach((message) => {
+    if (message.anchorMsgId) return;
+    const isInThread = topicId === MAIN_THREAD_ID
+      ? message.ephemeralTopMsgId === undefined
+      : message.ephemeralTopMsgId === topicId;
+    if (!isInThread || (oldestDate !== undefined && message.date < oldestDate)) return;
+
+    if (selectShouldDisplayReplyKeyboard(global, message) && isMessageNewer(message, keyboardMessage)) {
+      keyboardMessage = message;
+    }
+    if (selectShouldHideReplyKeyboard(global, message) && isMessageNewer(message, hideKeyboardMessage)) {
+      hideKeyboardMessage = message;
+    }
+  });
+
+  if (keyboardMessage && hideKeyboardMessage && isMessageNewer(hideKeyboardMessage, keyboardMessage)) {
     return undefined;
   }
 
-  const messageId = findLast(viewportIds, (id) => {
-    const message = chatMessages[id];
-    return message && selectShouldDisplayReplyKeyboard(global, message);
-  });
-
-  const replyHideMessageId = findLast(viewportIds, (id) => {
-    const message = chatMessages[id];
-    return message && selectShouldHideReplyKeyboard(global, message);
-  });
-
-  if (messageId && replyHideMessageId && replyHideMessageId > messageId) {
-    return undefined;
-  }
-
-  return messageId ? chatMessages[messageId] : undefined;
+  return keyboardMessage;
 }
 
 function selectShouldHideReplyKeyboard<T extends GlobalState>(global: T, message: ApiMessage) {
@@ -1062,13 +1242,10 @@ function selectShouldHideReplyKeyboard<T extends GlobalState>(global: T, message
   } = message;
   if (!shouldHideKeyboardButtons) return false;
 
-  const replyToMessageId = getMessageReplyInfo(message)?.replyToMsgId;
-
   if (isHideKeyboardSelective) {
     if (isMentioned) return true;
-    if (!replyToMessageId) return false;
 
-    const replyMessage = selectChatMessage(global, message.chatId, replyToMessageId);
+    const replyMessage = selectReplyMessage(global, message);
     return Boolean(replyMessage?.senderId === global.currentUserId);
   }
   return true;
@@ -1083,17 +1260,20 @@ function selectShouldDisplayReplyKeyboard<T extends GlobalState>(global: T, mess
   } = message;
   if (!keyboardButtons || shouldHideKeyboardButtons) return false;
 
-  const replyToMessageId = getMessageReplyInfo(message)?.replyToMsgId;
-
   if (isKeyboardSelective) {
     if (isMentioned) return true;
-    if (!replyToMessageId) return false;
 
-    const replyMessage = selectChatMessage(global, message.chatId, replyToMessageId);
+    const replyMessage = selectReplyMessage(global, message);
     return Boolean(replyMessage?.senderId === global.currentUserId);
   }
 
   return true;
+}
+
+function isMessageNewer(message: ApiMessage, previousMessage?: ApiMessage) {
+  return !previousMessage
+    || message.date > previousMessage.date
+    || (message.date === previousMessage.date && message.id > previousMessage.id);
 }
 
 export function selectCanAutoLoadMedia<T extends GlobalState>(
@@ -1106,8 +1286,9 @@ export function selectCanAutoLoadMedia<T extends GlobalState>(
 
   const sender = 'id' in message ? selectSender(global, message) : undefined;
 
-  const isPhoto = Boolean(getMessagePhoto(message) || getMessageWebPagePhoto(message));
-  const isVideo = Boolean(getMessageVideo(message) || getMessageWebPageVideo(message));
+  const webPage = selectWebPageFromMessage(global, message);
+  const isPhoto = Boolean(getMessagePhoto(message) || getWebPagePhoto(webPage));
+  const isVideo = Boolean(getMessageVideo(message) || getWebPageVideo(webPage));
   const isFile = Boolean(getMessageAudio(message) || getMessageVoice(message) || getMessageDocument(message));
 
   const {
@@ -1208,11 +1389,19 @@ export function selectIsMessageProtected<T extends GlobalState>(global: T, messa
 }
 
 export function selectIsChatProtected<T extends GlobalState>(global: T, chatId: string) {
-  return selectChat(global, chatId)?.isProtected || false;
+  const chat = selectChat(global, chatId);
+
+  if (!chat) return false;
+
+  if (chat.isProtected || (isUserId(chatId) && selectIsUserChatProtected(global, chatId))) {
+    return true;
+  }
+
+  return false;
 }
 
 export function selectHasProtectedMessage<T extends GlobalState>(global: T, chatId: string, messageIds?: number[]) {
-  if (selectChat(global, chatId)?.isProtected) {
+  if (selectIsChatProtected(global, chatId)) {
     return true;
   }
 
@@ -1226,7 +1415,7 @@ export function selectHasProtectedMessage<T extends GlobalState>(global: T, chat
 }
 
 export function selectCanForwardMessages<T extends GlobalState>(global: T, chatId: string, messageIds?: number[]) {
-  if (selectChat(global, chatId)?.isProtected) {
+  if (selectIsChatProtected(global, chatId)) {
     return false;
   }
 
@@ -1234,17 +1423,31 @@ export function selectCanForwardMessages<T extends GlobalState>(global: T, chatI
     return false;
   }
 
+  return messageIds
+    .map((id) => selectChatMessageOrEphemeral(global, chatId, id))
+    .every((message) => message && selectCanForwardMessage(global, message));
+}
+
+export function selectHasIpRevealingMedia<T extends GlobalState>(global: T, chatId: string, messageIds: number[]) {
   const messages = selectChatMessages(global, chatId);
 
   return messageIds
     .map((id) => messages[id])
-    .every((message) => message && !hasMessageTtl(message)
-      && (message.isForwardingAllowed || isServiceNotificationMessage(message)));
+    .some((message) => {
+      if (!message) return false;
+
+      const document = getMessageDocument(message);
+      if (!document) return false;
+
+      const extension = getDocumentExtension(document);
+      if (!extension) return false;
+
+      return isIpRevealingMedia({ mimeType: document.mimeType, extension });
+    });
 }
 
 export function selectSponsoredMessage<T extends GlobalState>(global: T, chatId: string) {
-  const chat = selectChat(global, chatId);
-  const message = chat && isChatChannel(chat) ? global.messages.sponsoredByChatId[chatId] : undefined;
+  const message = global.messages.sponsoredByChatId[chatId];
 
   return message && message.expiresAt >= Math.round(Date.now() / 1000) ? message : undefined;
 }
@@ -1262,7 +1465,13 @@ export function selectDefaultReaction<T extends GlobalState>(global: T, chatId: 
     return defaultReaction;
   }
 
-  const chatReactions = selectChatFullInfo(global, chatId)?.enabledReactions;
+  const chat = selectChat(global, chatId);
+  const chatFullInfo = selectChatFullInfo(global, chatId);
+  if (chat && isUserRightBanned(chat, 'sendReactions', chatFullInfo)) {
+    return undefined;
+  }
+
+  const chatReactions = chatFullInfo?.enabledReactions;
   if (!chatReactions || !canSendReaction(defaultReaction, chatReactions)) {
     return undefined;
   }
@@ -1271,9 +1480,7 @@ export function selectDefaultReaction<T extends GlobalState>(global: T, chatId: 
 }
 
 export function selectMaxUserReactions<T extends GlobalState>(global: T): number {
-  const isPremium = selectIsCurrentUserPremium(global);
-  const { maxUserReactionsPremium = 3, maxUserReactionsDefault = 1 } = global.appConfig || {};
-  return isPremium ? maxUserReactionsPremium : maxUserReactionsDefault;
+  return selectCurrentLimit(global, 'maxReactions');
 }
 
 // Slow, not to be used in `withGlobal`
@@ -1304,46 +1511,21 @@ export function selectShouldSchedule<T extends GlobalState>(
   return selectCurrentMessageList(global, tabId)?.type === 'scheduled';
 }
 
+export function selectCanSchedule<T extends GlobalState>(
+  global: T,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  const chatId = selectCurrentMessageList(global, tabId)?.chatId;
+  const paidMessagesStars = chatId ? selectPeerPaidMessagesStars(global, chatId) : undefined;
+  return !paidMessagesStars;
+}
+
 export function selectCanScheduleUntilOnline<T extends GlobalState>(global: T, id: string) {
   const isChatWithSelf = selectIsChatWithSelf(global, id);
   const chatBot = selectBot(global, id);
-  return Boolean(
-    !isChatWithSelf && !chatBot && isUserId(id) && selectUserStatus(global, id)?.wasOnline,
-  );
-}
-
-export function selectCustomEmojis(message: ApiMessage) {
-  const entities = message.content.text?.entities;
-  return entities?.filter((entity): entity is ApiMessageEntityCustomEmoji => (
-    entity.type === ApiMessageEntityTypes.CustomEmoji
-  ));
-}
-
-export function selectMessageCustomEmojiSets<T extends GlobalState>(
-  global: T, message: ApiMessage,
-): ApiStickerSetInfo[] | undefined {
-  const customEmojis = selectCustomEmojis(message);
-  if (!customEmojis) return MEMO_EMPTY_ARRAY;
-  const documents = customEmojis.map((entity) => global.customEmojis.byId[entity.documentId]);
-  // If some emoji still loading, do not return empty array
-  if (!documents.every(Boolean)) return undefined;
-  const sets = documents.map((doc) => doc.stickerSetInfo);
-
-  return sets.reduce((acc, set) => {
-    if ('shortName' in set) {
-      if (acc.some((s) => 'shortName' in s && s.shortName === set.shortName)) {
-        return acc;
-      }
-    }
-
-    if ('id' in set) {
-      if (acc.some((s) => 'id' in s && s.id === set.id)) {
-        return acc;
-      }
-    }
-    acc.push(set); // Optimization
-    return acc;
-  }, [] as ApiStickerSetInfo[]);
+  const paidMessagesStars = selectPeerPaidMessagesStars(global, id);
+  return Boolean(!paidMessagesStars
+    && !isChatWithSelf && !chatBot && isUserId(id) && selectUserStatus(global, id)?.wasOnline);
 }
 
 export function selectForwardsContainVoiceMessages<T extends GlobalState>(
@@ -1352,11 +1534,25 @@ export function selectForwardsContainVoiceMessages<T extends GlobalState>(
 ) {
   const { messageIds, fromChatId } = selectTabState(global, tabId).forwardMessages;
   if (!messageIds) return false;
-  const chatMessages = selectChatMessages(global, fromChatId!);
   return messageIds.some((messageId) => {
-    const message = chatMessages[messageId];
+    const message = selectChatMessageOrEphemeral(global, fromChatId!, messageId);
+    if (!message) return false;
     return Boolean(message.content.voice) || Boolean(message.content.video?.isRound);
   });
+}
+
+export function selectMessageSummary<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, toLanguageCode?: string,
+): TextSummary | undefined {
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!message?.summaryLanguageCode) return undefined;
+
+  if (toLanguageCode && toLanguageCode !== message.summaryLanguageCode) {
+    const messageTranslations = selectMessageTranslations(global, chatId, toLanguageCode);
+    return messageTranslations[messageId]?.summary;
+  }
+
+  return global.messages.byChatId[chatId].summaryById[messageId];
 }
 
 export function selectChatTranslations<T extends GlobalState>(
@@ -1366,9 +1562,42 @@ export function selectChatTranslations<T extends GlobalState>(
 }
 
 export function selectMessageTranslations<T extends GlobalState>(
-  global: T, chatId: string, toLanguageCode: string,
+  global: T, chatId: string, cacheKey: string,
 ) {
-  return selectChatTranslations(global, chatId)?.byLangCode[toLanguageCode] || {};
+  return selectChatTranslations(global, chatId)?.byLangCode[cacheKey] || {};
+}
+
+export function selectMessageCopyContent<T extends GlobalState>(
+  global: T, message: ApiMessage, ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  if (message.isEphemeral) return message.content;
+
+  const cacheKey = selectMessageTranslationCacheKey(global, message.chatId, message.id, tabId);
+  const translation = selectMessageTranslation(global, message.chatId, message.id, cacheKey);
+  return translation?.text || translation?.richMessage ? translation : message.content;
+}
+
+export function selectChatTranslationCacheKey<T extends GlobalState>(
+  global: T, chatId: string, ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  const chatLanguage = selectRequestedChatTranslationLanguage(global, chatId, tabId);
+  return chatLanguage
+    ? getTranslationCacheKey(chatLanguage, selectRequestedChatTranslationTone(global, chatId, tabId))
+    : undefined;
+}
+
+// A manual translation of one message is requested by its cache key
+export function selectMessageTranslationCacheKey<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  return selectChatTranslationCacheKey(global, chatId, tabId)
+    || selectRequestedMessageTranslationLanguage(global, chatId, messageId, tabId);
+}
+
+export function selectMessageTranslation<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, cacheKey?: string,
+): TranslatedMessage | undefined {
+  return cacheKey ? selectMessageTranslations(global, chatId, cacheKey)[messageId] : undefined;
 }
 
 export function selectRequestedMessageTranslationLanguage<T extends GlobalState>(
@@ -1377,6 +1606,23 @@ export function selectRequestedMessageTranslationLanguage<T extends GlobalState>
   const requestedInChat = selectTabState(global, tabId).requestedTranslations.byChatId[chatId];
   return requestedInChat?.toLanguage || requestedInChat?.manualMessages?.[messageId];
 }
+
+export function selectRequestedMessageTranslationTone<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, ...[tabId = getCurrentTabId()]: TabArgs<T>
+): TranslationTone | undefined {
+  const requestedInChat = selectTabState(global, tabId).requestedTranslations.byChatId[chatId];
+
+  if (requestedInChat?.toLanguage) {
+    return requestedInChat.tone || 'neutral';
+  }
+
+  const cacheKey = requestedInChat?.manualMessages?.[messageId];
+  if (!cacheKey) return undefined;
+
+  const { tone } = parseTranslationCacheKey(cacheKey);
+  return tone;
+}
+
 export function selectReplyCanBeSentToChat<T extends GlobalState>(
   global: T,
   toChatId: string,
@@ -1386,7 +1632,7 @@ export function selectReplyCanBeSentToChat<T extends GlobalState>(
   if (!replyInfo.replyToMsgId) return false;
   const fromRealChatId = replyInfo?.replyToPeerId ?? fromChatId;
   if (toChatId === fromRealChatId) return true;
-  const chatMessages = selectChatMessages(global, fromRealChatId!);
+  const chatMessages = selectChatMessages(global, fromRealChatId);
   const message = chatMessages[replyInfo.replyToMsgId];
 
   return !isExpiredMessage(message);
@@ -1405,9 +1651,13 @@ export function selectForwardsCanBeSentToChat<T extends GlobalState>(
   }
 
   const chatFullInfo = selectChatFullInfo(global, toChatId);
-  const chatMessages = selectChatMessages(global, fromChatId!);
-  const options = getAllowedAttachmentOptions(chat, chatFullInfo);
-  return !messageIds!.some((messageId) => сheckMessageSendingDenied(chatMessages[messageId], options));
+  const isSavedMessages = toChatId ? selectIsChatWithSelf(global, toChatId) : undefined;
+  const isChatWithBot = toChatId ? selectIsChatWithBot(global, toChatId) : undefined;
+  const options = getAllowedAttachmentOptions(chat, chatFullInfo, isChatWithBot, isSavedMessages);
+  return !messageIds!.some((messageId) => {
+    const message = selectChatMessageOrEphemeral(global, fromChatId!, messageId);
+    return !message || сheckMessageSendingDenied(message, options);
+  });
 }
 function сheckMessageSendingDenied(message: ApiMessage, options: IAllowedAttachmentOptions) {
   const isVoice = message.content.voice;
@@ -1452,7 +1702,7 @@ export function selectTopicLink<T extends GlobalState>(
   global: T, chatId: string, topicId?: ThreadId,
 ) {
   const chat = selectChat(global, chatId);
-  if (!chat || !chat?.isForum) {
+  if (!chat || !chat.isForum || chat.isBotForum) {
     return undefined;
   }
 
@@ -1460,19 +1710,39 @@ export function selectTopicLink<T extends GlobalState>(
 }
 
 export function selectMessageReplyInfo<T extends GlobalState>(
-  global: T, chatId: string, threadId: ThreadId, additionalReplyInfo?: ApiInputMessageReplyInfo,
+  global: T, chatId: string, threadId: ThreadId, additionalReplyInfo?: ApiInputDraftReplyInfo,
 ) {
   const chat = selectChat(global, chatId);
   if (!chat) return undefined;
-  const isMainThread = threadId === MAIN_THREAD_ID;
-  if (!additionalReplyInfo && isMainThread) return undefined;
 
-  const replyInfo: ApiInputMessageReplyInfo = {
-    type: 'message',
-    ...additionalReplyInfo,
-    replyToMsgId: additionalReplyInfo?.replyToMsgId || Number(threadId),
-    replyToTopId: additionalReplyInfo?.replyToTopId || (!isMainThread ? Number(threadId) : undefined),
-  };
+  return prepareMessageReplyInfo(threadId, additionalReplyInfo);
+}
 
-  return replyInfo;
+export function selectReplyMessage<T extends GlobalState>(global: T, message: ApiMessage) {
+  const { replyInfo } = message;
+  if (!replyInfo || replyInfo.type === 'story' || !replyInfo.replyToMsgId) return undefined;
+  if (replyInfo.type === 'ephemeral') {
+    return selectEphemeralMessage(global, message.chatId, replyInfo.replyToMsgId);
+  }
+
+  return selectChatMessage(global, replyInfo.replyToPeerId || message.chatId, replyInfo.replyToMsgId);
+}
+
+// The chat a widget is in, as the widget SDK names its kinds
+export function selectWidgetChatType<T extends GlobalState>(global: T, chatId: string): ChatType | undefined {
+  if (isUserId(chatId)) return 'private';
+  const chat = selectChat(global, chatId);
+  if (!chat) return undefined;
+  if (isChatChannel(chat)) return 'channel';
+  return isChatBasicGroup(chat) ? 'group' : 'supergroup';
+}
+
+// The bot that speaks for a widget: the inline bot it came through, otherwise its author, when that is a bot
+export function selectWidgetBotId<T extends GlobalState>(global: T, message: ApiMessage) {
+  if (message.viaBotId) return message.viaBotId;
+
+  // A message in a private chat carries no sender: the chat is its author
+  const authorId = message.forwardInfo ? message.forwardInfo.fromId : selectSender(global, message)?.id;
+  const author = authorId ? selectUser(global, authorId) : undefined;
+  return author && isUserBot(author) ? author.id : undefined;
 }

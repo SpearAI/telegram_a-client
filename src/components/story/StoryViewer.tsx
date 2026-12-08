@@ -1,4 +1,4 @@
-import React, {
+import {
   beginHeavyAnimation,
   memo, useCallback, useEffect, useState,
 } from '../../lib/teact/teact';
@@ -14,14 +14,15 @@ import {
   selectPerformanceSettingsValue,
   selectTabState,
 } from '../../global/selectors';
-import buildClassName from '../../util/buildClassName';
 import captureEscKeyListener from '../../util/captureEscKeyListener';
+import { enterDarkModalScope } from '../../util/darkModalScope';
 import { disableDirectTextInput, enableDirectTextInput } from '../../util/directInputManager';
 import { animateClosing, animateOpening } from './helpers/ghostAnimation';
 
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import { dispatchPriorityPlaybackEvent } from '../../hooks/usePriorityPlaybackCheck';
 import useSlideSizes from './hooks/useSlideSizes';
@@ -29,7 +30,6 @@ import useStoryProps from './hooks/useStoryProps';
 
 import Button from '../ui/Button';
 import ShowTransition from '../ui/ShowTransition';
-import StealthModeModal from './StealthModeModal';
 import StoryDeleteConfirmModal from './StoryDeleteConfirmModal';
 import StorySettings from './StorySettings';
 import StorySlides from './StorySlides';
@@ -48,7 +48,6 @@ interface StateProps {
   shouldSkipHistoryAnimations?: boolean;
   withAnimation?: boolean;
   isPrivacyModalOpen?: boolean;
-  isReportModalOpen?: boolean;
 }
 
 function StoryViewer({
@@ -60,11 +59,11 @@ function StoryViewer({
   shouldSkipHistoryAnimations,
   withAnimation,
   isPrivacyModalOpen,
-  isReportModalOpen,
 }: StateProps) {
   const { closeStoryViewer, closeStoryPrivacyEditor, reportStory } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeStoryViewer');
   const [storyToDelete, setStoryToDelete] = useState<ApiTypeStory | undefined>(undefined);
   const [isDeleteModalOpen, openDeleteModal, closeDeleteModal] = useFlag(false);
 
@@ -90,10 +89,12 @@ function StoryViewer({
 
     disableDirectTextInput();
     const stopPriorityPlayback = dispatchPriorityPlaybackEvent();
+    const leaveDarkModalScope = enterDarkModalScope();
 
     return () => {
       enableDirectTextInput();
       stopPriorityPlayback();
+      leaveDarkModalScope();
     };
   }, [isOpen]);
 
@@ -155,17 +156,15 @@ function StoryViewer({
       <Button
         className={styles.close}
         round
-        size="smaller"
+        size="tiny"
         color="translucent-white"
-        ariaLabel={lang('Close')}
+        ariaLabel={closeLabel}
         onClick={handleClose}
-      >
-        <i className={buildClassName('icon icon-close')} aria-hidden />
-      </Button>
+        iconName="close"
+      />
 
       <StorySlides
         isOpen={isOpen}
-        isReportModalOpen={isReportModalOpen}
         isDeleteModalOpen={isDeleteModalOpen}
         onReport={openMessageReport}
         onClose={handleClose}
@@ -178,27 +177,23 @@ function StoryViewer({
         onClose={handleCloseDeleteModal}
       />
       <StoryViewModal />
-      <StealthModeModal />
       <StorySettings isOpen={isPrivacyModalOpen} onClose={closeStoryPrivacyEditor} />
     </ShowTransition>
   );
 }
 
-export default memo(withGlobal((global): StateProps => {
+export default memo(withGlobal((global): Complete<StateProps> => {
   const {
     shouldSkipHistoryAnimations, storyViewer: {
       storyId, peerId, isPrivacyModalOpen, origin,
-    }, reportModal,
+    },
   } = selectTabState(global);
   const story = peerId && storyId ? selectPeerStory(global, peerId, storyId) : undefined;
   const withAnimation = selectPerformanceSettingsValue(global, 'mediaViewerAnimations');
 
-  const isReportModalOpen = Boolean(reportModal);
-
   return {
     isOpen: selectIsStoryViewerOpen(global),
     shouldSkipHistoryAnimations,
-    isReportModalOpen,
     peerId: peerId!,
     storyId,
     story,

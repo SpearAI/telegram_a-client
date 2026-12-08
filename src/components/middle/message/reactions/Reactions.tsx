@@ -1,8 +1,8 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useEffect, useMemo } from '../../../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../../../lib/teact/teact';
 import { getActions, getGlobal } from '../../../../global';
 
 import type {
+  ApiAvailableReaction,
   ApiMessage,
   ApiPeer,
   ApiReaction,
@@ -18,9 +18,10 @@ import buildClassName from '../../../../util/buildClassName';
 import { getMessageKey } from '../../../../util/keys/messageKey';
 
 import useEffectOnce from '../../../../hooks/useEffectOnce';
+import useLang from '../../../../hooks/useLang';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
 
+import PaidReactionButton from './PaidReactionButton';
 import ReactionButton from './ReactionButton';
 import SavedTagButton from './SavedTagButton';
 
@@ -30,30 +31,32 @@ type OwnProps = {
   message: ApiMessage;
   threadId?: ThreadId;
   isOutside?: boolean;
-  maxWidth?: number;
   metaChildren?: React.ReactNode;
   tags?: Record<ApiReactionKey, ApiSavedReactionTag>;
+  availableReactions?: ApiAvailableReaction[];
+  withAnimatedEmoji?: boolean;
   isCurrentUserPremium?: boolean;
   observeIntersection?: ObserveFn;
   noRecentReactors?: boolean;
-  availableStars?: number;
+  isAccountFrozen?: boolean;
 };
 
 const MAX_RECENT_AVATARS = 3;
 const PAID_SEND_DELAY = 5000;
 
-const Reactions: FC<OwnProps> = ({
+const Reactions = ({
   message,
   threadId,
   isOutside,
-  maxWidth,
   metaChildren,
   observeIntersection,
   noRecentReactors,
   isCurrentUserPremium,
   tags,
-  availableStars,
-}) => {
+  availableReactions,
+  withAnimatedEmoji,
+  isAccountFrozen,
+}: OwnProps) => {
   const {
     toggleReaction,
     addLocalPaidReaction,
@@ -62,10 +65,12 @@ const Reactions: FC<OwnProps> = ({
     openPremiumModal,
     resetLocalPaidReactions,
     showNotification,
+    openFrozenAccountModal,
   } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const { results, areTags, recentReactions } = message.reactions!;
+  const withServiceReactions = Boolean(message.areReactionsPossible && message.reactions);
 
   const totalCount = useMemo(() => (
     results.reduce((acc, reaction) => acc + reaction.count, 0)
@@ -108,6 +113,10 @@ const Reactions: FC<OwnProps> = ({
   }, [message, noRecentReactors, recentReactorsByReactionKey, results, areTags, tags, totalCount]);
 
   const handleClick = useLastCallback((reaction: ApiReaction) => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
     if (areTags) {
       if (!isCurrentUserPremium) {
         openPremiumModal({
@@ -131,6 +140,11 @@ const Reactions: FC<OwnProps> = ({
   const paidLocalCount = useMemo(() => results.find((r) => r.reaction.type === 'paid')?.localAmount || 0, [results]);
 
   const handlePaidClick = useLastCallback((count: number) => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
     addLocalPaidReaction({
       chatId: message.chatId,
       messageId: message.id,
@@ -143,9 +157,18 @@ const Reactions: FC<OwnProps> = ({
 
     showNotification({
       localId: getMessageKey(message),
-      title: lang('StarsSentTitle'),
-      message: lang('StarsSentText', paidLocalCount),
-      actionText: lang('StarsSentUndo'),
+      title: {
+        key: 'StarsSentTitle',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
+      message: {
+        key: 'StarsSentText',
+        variables: { count: paidLocalCount },
+        options: {
+          pluralValue: paidLocalCount, withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'],
+        },
+      },
+      actionText: { key: 'ButtonUndo' },
       cacheBreaker: paidLocalCount.toString(),
       action: {
         action: 'resetLocalPaidReactions',
@@ -160,9 +183,14 @@ const Reactions: FC<OwnProps> = ({
       disableClickDismiss: true,
       icon: 'star',
     });
-  }, [lang, message, paidLocalCount]);
+  }, [message, paidLocalCount]);
 
   const handleRemoveReaction = useLastCallback((reaction: ApiReaction) => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
     toggleReaction({
       chatId: message.chatId,
       messageId: message.id,
@@ -180,8 +208,11 @@ const Reactions: FC<OwnProps> = ({
 
   return (
     <div
-      className={buildClassName('Reactions', isOutside && 'is-outside')}
-      style={maxWidth ? `max-width: ${maxWidth}px` : undefined}
+      className={buildClassName(
+        'Reactions',
+        isOutside && 'is-outside',
+        withServiceReactions && 'is-service',
+      )}
       dir={lang.isRtl ? 'rtl' : 'ltr'}
     >
       {props.map(({
@@ -202,8 +233,8 @@ const Reactions: FC<OwnProps> = ({
             onRemove={handleRemoveReaction}
             observeIntersection={observeIntersection}
           />
-        ) : (
-          <ReactionButton
+        ) : reaction.reaction.type === 'paid' ? (
+          <PaidReactionButton
             key={reactionKey}
             chatId={message.chatId}
             messageId={message.id}
@@ -212,11 +243,25 @@ const Reactions: FC<OwnProps> = ({
             containerId={messageKey}
             isOwnMessage={message.isOutgoing}
             recentReactors={recentReactors}
+            isOutside={isOutside}
             reaction={reaction}
-            onClick={handleClick}
-            onPaidClick={handlePaidClick}
+            onClick={handlePaidClick}
             observeIntersection={observeIntersection}
-            availableStars={availableStars}
+          />
+        ) : (
+          <ReactionButton
+            key={reactionKey}
+            className="message-reaction"
+            chosenClassName="chosen"
+            containerId={messageKey}
+            isOwnMessage={message.isOutgoing}
+            recentReactors={recentReactors}
+            isOutside={isOutside}
+            reaction={reaction}
+            availableReactions={availableReactions}
+            withAnimatedEmoji={withAnimatedEmoji}
+            onClick={handleClick}
+            observeIntersection={observeIntersection}
           />
         )
       ))}

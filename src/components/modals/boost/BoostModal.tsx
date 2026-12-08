@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo } from '../../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiChatFullInfo, ApiMyBoost } from '../../../api/types';
@@ -7,14 +7,14 @@ import type { TabState } from '../../../global/types';
 import { getChatTitle, isChatAdmin, isChatChannel } from '../../../global/helpers';
 import { selectChat, selectChatFullInfo, selectIsCurrentUserPremium } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import { formatDateInFuture } from '../../../util/dates/dateFormat';
+import { formatShortDuration } from '../../../util/dates/duration';
 import { getServerTime } from '../../../util/serverTime';
 import { getBoostProgressInfo } from '../../common/helpers/boostInfo';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import Avatar from '../../common/Avatar';
 import Icon from '../../common/icons/Icon';
@@ -79,7 +79,7 @@ const BoostModal = ({
 
   const isOpen = Boolean(modal);
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useEffect(() => {
     if (chat && !chatFullInfo) {
@@ -140,10 +140,10 @@ const BoostModal = ({
 
     const hasBoost = hasMyBoost;
 
-    const left = lang('BoostsLevel', currentLevel);
-    const right = hasNextLevel ? lang('BoostsLevel', currentLevel + 1) : undefined;
+    const left = lang('BoostsLevel', { level: currentLevel });
+    const right = hasNextLevel ? lang('BoostsLevel', { level: currentLevel + 1 }) : undefined;
 
-    const moreBoosts = lang('ChannelBoost.MoreBoosts', remainingBoosts);
+    const moreBoosts = lang('ChannelBoostMoreBoosts', { count: remainingBoosts }, { pluralValue: remainingBoosts });
 
     const modalTitle = isChannel ? lang('BoostChannel') : lang('BoostGroup');
 
@@ -153,10 +153,14 @@ const BoostModal = ({
     if (isMaxLevel) {
       description = lang('BoostsMaxLevelReached');
     } else if (boostsLeftToUnrestrict > 0 && !isChatAdmin(chat)) {
-      const boostTimes = lang('GroupBoost.BoostToUnrestrict.Times', boostsLeftToUnrestrict);
-      description = lang('GroupBoost.BoostToUnrestrict', [boostTimes, chatTitle]);
+      const boostTimes = lang(
+        'GroupBoostBoostToUnrestrictTimes',
+        { count: boostsLeftToUnrestrict },
+        { pluralValue: boostsLeftToUnrestrict },
+      );
+      description = lang('GroupBoostBoostToUnrestrict', { boostTimes, chat: chatTitle });
     } else {
-      description = lang('ChannelBoost.MoreBoostsNeeded.Text', [chatTitle, moreBoosts]);
+      description = lang('ChannelBoostMoreBoostsNeededText', { chat: chatTitle, moreBoosts });
     }
 
     return {
@@ -238,7 +242,7 @@ const BoostModal = ({
         />
         {isBoosted && (
           <div className={buildClassName(styles.description, styles.bold)}>
-            {lang('ChannelBoost.YouBoostedChannelText', chatTitle)}
+            {lang('ChannelBoostYouBoostedChannelText', { chat: chatTitle })}
           </div>
         )}
         <div className={styles.description}>
@@ -249,7 +253,7 @@ const BoostModal = ({
             {canBoostMore ? (
               <>
                 <Icon name="boost" />
-                {lang(isChannel ? 'ChannelBoost.BoostChannel' : 'GroupBoost.BoostGroup')}
+                {lang(isChannel ? 'ChannelBoostBoostChannel' : 'GroupBoostBoostGroup')}
               </>
             ) : lang('OK')}
           </Button>
@@ -286,7 +290,12 @@ const BoostModal = ({
             <Avatar peer={chat} size="large" />
           </div>
           <div>
-            {renderText(lang('ChannelBoost.ReplaceBoost', [boostedChatTitle, chatTitle]), ['simple_markdown', 'emoji'])}
+            {renderText(
+              lang(
+                'ChannelBoostReplaceBoost',
+                { currentChat: boostedChatTitle, chat: chatTitle },
+              ), ['simple_markdown', 'emoji'],
+            )}
           </div>
           <div className="dialog-buttons">
             <Button isText className="confirm-dialog-button" onClick={handleApplyBoost}>
@@ -303,14 +312,14 @@ const BoostModal = ({
           isOpen={isWaitDialogOpen}
           isOnlyConfirm
           confirmLabel={lang('OK')}
-          title={lang('ChannelBoost.Error.BoostTooOftenTitle')}
+          title={lang('ChannelBoostErrorBoostTooOftenTitle')}
           onClose={closeWaitDialog}
           confirmHandler={closeWaitDialog}
         >
           {renderText(
             lang(
-              'ChannelBoost.Error.BoostTooOftenText',
-              formatDateInFuture(lang, getServerTime(), boost!.cooldownUntil),
+              'ChannelBoostErrorBoostTooOftenText',
+              { time: formatShortDuration(lang, boost.cooldownUntil - getServerTime()) },
             ),
             ['simple_markdown', 'emoji'],
           )}
@@ -319,7 +328,7 @@ const BoostModal = ({
       {!isCurrentUserPremium && (
         <ConfirmDialog
           isOpen={isPremiumDialogOpen}
-          confirmLabel={lang('Common.Yes')}
+          confirmLabel={lang('Yes')}
           title={lang('PremiumNeeded')}
           onClose={closePremiumDialog}
           confirmHandler={handleProceedPremium}
@@ -342,7 +351,7 @@ function areAllBoostsInChannel(myBoosts: ApiMyBoost[], chatId: string) {
 }
 
 export default memo(withGlobal<OwnProps>(
-  (global, { modal }): StateProps => {
+  (global, { modal }): Complete<StateProps> => {
     const chat = modal && selectChat(global, modal?.chatId);
     const chatFullInfo = chat && selectChatFullInfo(global, chat.id);
     const firstBoost = modal?.myBoosts && getFirstAvailableBoost(modal.myBoosts, modal.chatId);

@@ -1,13 +1,17 @@
-import type { ApiPrivacySettings } from '../../types';
+import type { ApiChat } from './chats';
 import type {
+  ApiAudio,
+  ApiDocument,
   ApiGeoPoint,
   ApiMessage,
+  ApiPhoto,
   ApiReaction,
   ApiReactionCount,
   ApiSticker,
   ApiStoryForwardInfo,
   MediaContent,
 } from './messages';
+import type { ApiPrivacySettings } from './settings';
 
 export interface ApiStory {
   '@type'?: 'story';
@@ -30,6 +34,7 @@ export interface ApiStory {
   mediaAreas?: ApiMediaArea[];
   forwardInfo?: ApiStoryForwardInfo;
   fromId?: string;
+  music?: ApiAudio;
 }
 
 export interface ApiStoryViews {
@@ -69,6 +74,10 @@ export type ApiPeerStories = {
   isArchiveFullyLoaded?: boolean;
   lastUpdatedAt?: number;
   lastReadId?: number;
+  idsByAlbumId?: Record<number, {
+    ids: number[];
+    isFullyLoaded?: boolean;
+  }>; // Story IDs grouped by album ID with loading state
 };
 
 export type ApiMessageStoryData = {
@@ -176,5 +185,43 @@ export type ApiMediaAreaWeather = {
   color: number;
 };
 
+export type ApiMediaAreaUniqueGift = {
+  type: 'uniqueGift';
+  coordinates: ApiMediaAreaCoordinates;
+  slug: string;
+};
+
 export type ApiMediaArea = ApiMediaAreaVenue | ApiMediaAreaGeoPoint | ApiMediaAreaSuggestedReaction
-| ApiMediaAreaChannelPost | ApiMediaAreaUrl | ApiMediaAreaWeather;
+  | ApiMediaAreaChannelPost | ApiMediaAreaUrl | ApiMediaAreaWeather | ApiMediaAreaUniqueGift;
+
+// Moves area coordinates, in percent of the frame, along with the media
+export type ApiMediaAreaTransform = {
+  matrix: [number, number, number, number, number, number];
+  scale: number;
+  rotation: number;
+  isMirrored?: boolean;
+};
+
+export type ApiInputStoryMediaArea = ApiMediaAreaSuggestedReaction | ApiMediaAreaUrl | ApiMediaAreaWeather
+  | (Omit<ApiMediaAreaChannelPost, 'channelId'> & { channel: Pick<ApiChat, 'id' | 'accessHash'> });
+
+export type ApiStoryPostingCheck = {
+  type: 'allowed';
+} | {
+  type: 'premiumRequired' | 'boostsRequired' | 'countLimit' | 'liveAlready';
+} | {
+  type: 'weeklyLimit' | 'monthlyLimit';
+  until?: number;
+} | {
+  type: 'error';
+  error?: string;
+};
+
+export type ApiStoryPostingRefusal = Exclude<ApiStoryPostingCheck, { type: 'allowed' }>;
+
+export type ApiStoryAlbum = {
+  albumId: number;
+  title: string;
+  iconPhoto?: ApiPhoto;
+  iconVideo?: ApiDocument;
+};

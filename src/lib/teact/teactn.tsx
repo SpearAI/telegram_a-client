@@ -1,7 +1,8 @@
 import type { FC, FC_withDebug, Props } from './teact';
 
 import { DEBUG, DEBUG_MORE } from '../../config';
-import arePropsShallowEqual, { logUnequalProps } from '../../util/arePropsShallowEqual';
+import { areRecordsShallowEqual, logUnequalProps } from '../../util/areShallowEqual';
+import Deferred from '../../util/Deferred';
 import { handleError } from '../../util/handleError';
 import { orderBy } from '../../util/iteratees';
 import { throttleWithTickEnd } from '../../util/schedulers';
@@ -18,7 +19,7 @@ interface Container {
   stuckTo?: any;
   ownProps: Props;
   mappedProps?: Props;
-  forceUpdate: Function;
+  forceUpdate: VoidFunction;
   DEBUG_updates: number;
   DEBUG_componentName: string;
 }
@@ -36,7 +37,7 @@ export interface ActionOptions {
   forceOutdated?: boolean;
 }
 
-type Actions = Record<ActionNames, (payload?: ActionPayload, options?: ActionOptions) => void>;
+type Actions = Record<ActionNames, (payload?: ActionPayload, options?: ActionOptions) => Promise<void>>;
 
 type ActionHandler = (
   global: GlobalState,
@@ -49,20 +50,21 @@ type StickToFirstFn = (value: any) => boolean;
 type ActivationFn<OwnProps = undefined> = (
   global: GlobalState, ownProps: OwnProps, stickToFirst: StickToFirstFn,
 ) => boolean;
+// TODO: Add callback to typify
+type GlobalCallback = (global: any) => void;
 
 let currentGlobal = {
   isInited: false,
 } as GlobalState;
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 let DEBUG_currentRandomId: number | undefined;
-// eslint-disable-next-line @typescript-eslint/naming-convention
+
 const DEBUG_invalidateGlobalOnTickEnd = throttleWithTickEnd(() => {
   DEBUG_currentRandomId = Math.random();
 });
 
 const actionHandlers: Record<string, ActionHandler[]> = {};
-const callbacks: Function[] = [updateContainers];
+const callbacks: GlobalCallback[] = [updateContainers];
 const actions = {} as Actions;
 const containers = new Map<string, Container>();
 
@@ -81,7 +83,7 @@ function runCallbacks() {
   callbacks.forEach((cb) => cb(currentGlobal));
 }
 
-export function setGlobal(newGlobal?: GlobalState, options?: ActionOptions) {
+export function setUntypedGlobal(newGlobal?: GlobalState, options?: ActionOptions) {
   if (typeof newGlobal === 'object' && newGlobal !== currentGlobal) {
     if (DEBUG) {
       if (
@@ -109,7 +111,7 @@ export function setGlobal(newGlobal?: GlobalState, options?: ActionOptions) {
   }
 }
 
-export function getGlobal() {
+export function getUntypedGlobal() {
   if (DEBUG) {
     currentGlobal = {
       ...currentGlobal,
@@ -121,7 +123,7 @@ export function getGlobal() {
   return currentGlobal;
 }
 
-export function getActions() {
+export function getUntypedActions() {
   return actions;
 }
 
@@ -129,41 +131,101 @@ export function forceOnHeavyAnimationOnce() {
   forceOnHeavyAnimation = true;
 }
 
+const pendingActions: NoneToVoidFunction[] = [];
 let actionQueue: NoneToVoidFunction[] = [];
+let afterActionQueue: NoneToVoidFunction[] = [];
+let isDrainingActions = false;
 
-function handleAction(name: string, payload?: ActionPayload, options?: ActionOptions) {
-  actionQueue.push(() => {
+function handleAction(name: string, payload?: ActionPayload, options?: ActionOptions): Promise<void> {
+  const deferred = new Deferred<void>();
+  // The dispatch settles once every handler is done. It rejects with the failure of the earliest added handler that
+  // failed, which does not depend on when the handlers finish, and the other failures go to `handleError`. A failure
+  // stays inside its action, so the actions queued behind it still run.
+  const runAction = () => {
+    const results: Promise<unknown>[] = [];
+
     actionHandlers[name]?.forEach((handler) => {
-      const response = handler(DEBUG ? getGlobal() : currentGlobal, actions, payload);
-      if (!response || typeof response.then === 'function') {
+      try {
+        const result = handler(DEBUG ? getUntypedGlobal() : currentGlobal, actions, payload);
+        if (!result) return;
+
+        if (typeof result.then === 'function') {
+          results.push(result as Promise<void>);
+          return;
+        }
+
+        setUntypedGlobal(result, options);
+      } catch (err) {
+        results.push(Promise.reject(err));
+      }
+    });
+
+    void Promise.allSettled(results).then((outcomes) => {
+      const failures = outcomes.filter((outcome) => outcome.status === 'rejected');
+      if (!failures.length) {
+        deferred.resolve();
         return;
       }
 
-      // eslint-disable-next-line eslint-multitab-tt/set-global-only-variable
-      setGlobal(response as GlobalState, options);
+      failures.slice(1).forEach(({ reason }) => handleError(reason));
+      deferred.reject(failures[0].reason);
     });
-  });
+  };
 
-  if (actionQueue.length === 1) {
-    try {
-      while (actionQueue.length) {
-        actionQueue[0]();
-        actionQueue.shift();
-      }
-    } finally {
-      actionQueue = [];
+  // Nested actions run after the current one, and other dispatches start in a microtask.
+  // This lets a caller, including an async action resumed after `await`, finish its synchronous work
+  // before the dispatched action changes global state.
+  if (isDrainingActions) {
+    actionQueue.push(runAction);
+    return deferred.promise;
+  }
+
+  pendingActions.push(runAction);
+  if (options?.forceSyncOnIOs) {
+    while (pendingActions.length) {
+      drainActions(pendingActions.shift()!);
     }
+  } else {
+    queueMicrotask(drainNextPendingAction);
+  }
+
+  return deferred.promise;
+}
+
+function drainNextPendingAction() {
+  const action = pendingActions.shift();
+  if (action) drainActions(action);
+}
+
+function drainActions(firstAction: NoneToVoidFunction) {
+  isDrainingActions = true;
+  actionQueue.push(firstAction);
+  try {
+    // Actions dispatched by after-action callbacks run before the next callback
+    while (actionQueue.length || afterActionQueue.length) {
+      (actionQueue.shift() ?? afterActionQueue.shift())!();
+    }
+  } finally {
+    actionQueue = [];
+    afterActionQueue = [];
+    isDrainingActions = false;
   }
 }
 
+/**
+ * Execute a function after all actions in stack are executed
+ * Call only from action handlers
+ */
+export function execAfterActions(fn: NoneToVoidFunction) {
+  afterActionQueue.push(fn);
+}
+
 function updateContainers() {
-  // eslint-disable-next-line @typescript-eslint/naming-convention
   let DEBUG_startAt: number | undefined;
   if (DEBUG) {
     DEBUG_startAt = performance.now();
   }
 
-  // eslint-disable-next-line no-restricted-syntax
   for (const container of containers.values()) {
     const {
       mapStateToProps, ownProps, mappedProps, forceUpdate,
@@ -187,16 +249,20 @@ function updateContainers() {
       if (Object.values(newMappedProps).some(Number.isNaN)) {
         // eslint-disable-next-line no-console
         console.warn(
-          // eslint-disable-next-line max-len
+          // eslint-disable-next-line @stylistic/max-len
           `[TeactN] Some of \`${container.DEBUG_componentName}\` mappers contain NaN values. This may cause redundant updates because of incorrect equality check.`,
         );
       }
     }
 
-    if (Object.keys(newMappedProps).length && !arePropsShallowEqual(mappedProps!, newMappedProps)) {
-      if (DEBUG_MORE) {
+    // An empty map keeps the previous props
+    if (
+      (!mappedProps || !areRecordsShallowEqual(mappedProps, newMappedProps))
+      && Object.keys(newMappedProps).length
+    ) {
+      if (DEBUG_MORE && mappedProps) {
         logUnequalProps(
-          mappedProps!,
+          mappedProps,
           newMappedProps,
           `[TeactN] Will update ${container.DEBUG_componentName} caused by:`,
         );
@@ -218,30 +284,30 @@ function updateContainers() {
   }
 }
 
-export function addActionHandler(name: ActionNames, handler: ActionHandler) {
+export function addUntypedActionHandler(name: ActionNames, handler: ActionHandler) {
   if (!actionHandlers[name]) {
     actionHandlers[name] = [];
 
     actions[name] = (payload?: ActionPayload, options?: ActionOptions) => {
-      handleAction(name, payload, options);
+      return handleAction(name, payload, options);
     };
   }
 
   actionHandlers[name].push(handler);
 }
 
-export function addCallback(cb: Function) {
+export function addCallback(cb: GlobalCallback) {
   callbacks.push(cb);
 }
 
-export function removeCallback(cb: Function) {
+export function removeCallback(cb: GlobalCallback) {
   const index = callbacks.indexOf(cb);
   if (index !== -1) {
     callbacks.splice(index, 1);
   }
 }
 
-export function withGlobal<OwnProps extends AnyLiteral>(
+export function withUntypedGlobal<OwnProps extends AnyLiteral>(
   mapStateToProps: MapStateToProps<OwnProps> = () => ({}),
   activationFn?: ActivationFn<OwnProps>,
 ) {
@@ -268,9 +334,10 @@ export function withGlobal<OwnProps extends AnyLiteral>(
         containers.set(id, container);
       }
 
-      if (!container.mappedProps || (
-        !arePropsShallowEqual(container.ownProps, props) && activateContainer(container, currentGlobal, props)
-      )) {
+      if (
+        (!container.mappedProps || !areRecordsShallowEqual(container.ownProps, props))
+        && activateContainer(container, currentGlobal, props)
+      ) {
         try {
           container.mappedProps = mapStateToProps(currentGlobal, props);
         } catch (err: any) {
@@ -280,7 +347,6 @@ export function withGlobal<OwnProps extends AnyLiteral>(
 
       container.ownProps = props;
 
-      // eslint-disable-next-line react/jsx-props-no-spreading
       return <Component {...container.mappedProps} {...props} />;
     }
 
@@ -297,11 +363,13 @@ function activateContainer(container: Container, global: GlobalState, props: Pro
   }
 
   return activationFn(global, props, (stickTo: any) => {
-    if (stickTo && !stuckTo) {
+    if (stuckTo) {
+      return stuckTo === stickTo;
+    } else if (stickTo !== undefined) {
       container.stuckTo = stickTo;
     }
 
-    return stickTo && (!stuckTo || stuckTo === stickTo);
+    return true;
   });
 }
 
@@ -312,12 +380,12 @@ export function typify<
   type ProjectActionNames = keyof ActionPayloads;
 
   // When payload is allowed to be `undefined` we consider it optional
-  type ProjectActions = {
+  type ProjectActions<ReturnType = void> = {
     [ActionName in ProjectActionNames]:
     (undefined extends ActionPayloads[ActionName] ? (
-      (payload?: ActionPayloads[ActionName], options?: ActionOptions) => void
+      (payload?: ActionPayloads[ActionName], options?: ActionOptions) => ReturnType
     ) : (
-      (payload: ActionPayloads[ActionName], options?: ActionOptions) => void
+      (payload: ActionPayloads[ActionName], options?: ActionOptions) => ReturnType
     ))
   };
 
@@ -329,24 +397,29 @@ export function typify<
     ) => ProjectGlobalState | void | Promise<void>;
   };
 
+  type WithGlobalFn = <OwnProps extends AnyLiteral>(
+    mapStateToProps: (global: ProjectGlobalState, ownProps: OwnProps) => AnyLiteral,
+    activationFn?: (global: ProjectGlobalState, ownProps: OwnProps, stickToFirst: StickToFirstFn) => boolean,
+  ) => (Component: FC) => FC<OwnProps>;
+
   return {
-    getGlobal: getGlobal as <T extends ProjectGlobalState>() => T,
-    setGlobal: setGlobal as (state: ProjectGlobalState, options?: ActionOptions) => void,
-    getActions: getActions as () => ProjectActions,
-    addActionHandler: addActionHandler as <ActionName extends ProjectActionNames>(
+    getGlobal: getUntypedGlobal as <T extends ProjectGlobalState>() => T,
+    setGlobal: setUntypedGlobal as (state: ProjectGlobalState, options?: ActionOptions) => void,
+    getActions: getUntypedActions as () => ProjectActions,
+    getPromiseActions: getUntypedActions as () => ProjectActions<Promise<void>>,
+    addActionHandler: addUntypedActionHandler as <ActionName extends ProjectActionNames>(
       name: ActionName,
       handler: ActionHandlers[ActionName],
     ) => void,
-    withGlobal: withGlobal as <OwnProps extends AnyLiteral>(
-      mapStateToProps: (global: ProjectGlobalState, ownProps: OwnProps) => AnyLiteral,
-      activationFn?: (global: ProjectGlobalState, ownProps: OwnProps, stickToFirst: StickToFirstFn) => boolean,
-    ) => (Component: FC) => FC<OwnProps>,
+    withGlobal: withUntypedGlobal as WithGlobalFn,
+    execAfterActions,
   };
 }
 
 if (DEBUG) {
-  (window as any).getGlobal = getGlobal;
-  (window as any).setGlobal = setGlobal;
+  (window as any).getGlobal = getUntypedGlobal;
+  (window as any).setGlobal = setUntypedGlobal;
+  (window as any).getActions = getUntypedActions;
 
   document.addEventListener('dblclick', () => {
     // eslint-disable-next-line no-console

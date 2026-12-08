@@ -1,11 +1,9 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useRef, useState } from '../../lib/teact/teact';
-import { getGlobal } from '../../global';
+import type { ElementRef } from '../../lib/teact/teact';
+import { memo, useRef, useState } from '../../lib/teact/teact';
 
 import type { ObserveFn } from '../../hooks/useIntersectionObserver';
-import { ApiMessageEntityTypes } from '../../api/types';
+import { ApiMessageEntityTypes, type ApiSticker } from '../../api/types';
 
-import { selectIsAlwaysHighPriorityEmoji } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
 import safePlay from '../../util/safePlay';
 
@@ -20,68 +18,82 @@ import styles from './CustomEmoji.module.scss';
 import blankImg from '../../assets/blank.png';
 
 type OwnProps = {
-  ref?: React.RefObject<HTMLDivElement>;
-  documentId: string;
+  ref?: ElementRef<HTMLDivElement>;
   className?: string;
+  alt?: string;
   style?: string;
   size?: number;
   isBig?: boolean;
   noPlay?: boolean;
   noVideoOnMobile?: boolean;
   loopLimit?: number;
+  shouldNotLoop?: boolean;
   isSelectable?: boolean;
   withSharedAnimation?: boolean;
-  sharedCanvasRef?: React.RefObject<HTMLCanvasElement>;
-  sharedCanvasHqRef?: React.RefObject<HTMLCanvasElement>;
   withTranslucentThumb?: boolean;
   shouldPreloadPreview?: boolean;
+  skipPreview?: boolean;
+  noPlaceholder?: boolean;
   forceOnHeavyAnimation?: boolean;
   forceAlways?: boolean;
+  forceTextColor?: boolean;
   observeIntersectionForLoading?: ObserveFn;
   observeIntersectionForPlaying?: ObserveFn;
+  testId?: string;
   onClick?: NoneToVoidFunction;
   onAnimationEnd?: NoneToVoidFunction;
-};
+} & ({
+  documentId: string;
+  sticker?: undefined;
+} | {
+  sticker: ApiSticker;
+  documentId?: undefined;
+});
 
 const STICKER_SIZE = 20;
 
-const CustomEmoji: FC<OwnProps> = ({
+const CustomEmoji = ({
   ref,
   documentId,
+  sticker,
+  testId,
   className,
+  alt,
   style,
   size = STICKER_SIZE,
   isBig,
   noPlay,
   noVideoOnMobile,
   loopLimit,
+  shouldNotLoop,
   isSelectable,
   withSharedAnimation,
-  sharedCanvasRef,
-  sharedCanvasHqRef,
   withTranslucentThumb,
   shouldPreloadPreview,
+  skipPreview,
+  noPlaceholder,
   forceAlways,
   forceOnHeavyAnimation,
+  forceTextColor,
   observeIntersectionForLoading,
   observeIntersectionForPlaying,
   onClick,
   onAnimationEnd,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  let containerRef = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  let containerRef = useRef<HTMLDivElement>();
   if (ref) {
     containerRef = ref;
   }
 
   // An alternative to `withGlobal` to avoid adding numerous global containers
-  const { customEmoji, canPlay } = useCustomEmoji(documentId);
+  const { customEmoji: customEmojiFromDocumentId, canPlay } = useCustomEmoji(documentId);
+  const customEmoji = customEmojiFromDocumentId || sticker;
 
   const loopCountRef = useRef(0);
   const [shouldPlay, setShouldPlay] = useState(true);
 
-  const hasCustomColor = customEmoji?.shouldUseTextColor;
-  const customColor = useDynamicColorListener(containerRef, !hasCustomColor);
+  const hasCustomColor = forceTextColor || customEmoji?.shouldUseTextColor;
+  const customColor = useDynamicColorListener(containerRef, undefined, !hasCustomColor);
 
   const handleVideoEnded = useLastCallback((e) => {
     if (!loopLimit) return;
@@ -107,8 +119,6 @@ const CustomEmoji: FC<OwnProps> = ({
     }
   });
 
-  const isHq = customEmoji?.stickerSetInfo && selectIsAlwaysHighPriorityEmoji(getGlobal(), customEmoji.stickerSetInfo);
-
   return (
     <div
       ref={containerRef}
@@ -122,21 +132,22 @@ const CustomEmoji: FC<OwnProps> = ({
       onAnimationEnd={onAnimationEnd}
       data-entity-type={ApiMessageEntityTypes.CustomEmoji}
       data-document-id={documentId}
-      data-alt={customEmoji?.emoji}
+      data-alt={alt ?? customEmoji?.emoji}
+      data-testid={testId}
       style={style}
     >
       {isSelectable && (
         <img
           className={styles.highlightCatch}
           src={blankImg}
-          alt={customEmoji?.emoji}
+          alt={alt ?? customEmoji?.emoji}
           data-entity-type={ApiMessageEntityTypes.CustomEmoji}
           data-document-id={documentId}
           draggable={false}
         />
       )}
       {!customEmoji ? (
-        <div className={buildClassName(styles.placeholder)} draggable={false} />
+        !noPlaceholder && <div className={buildClassName(styles.placeholder)} draggable={false} />
       ) : (
         <StickerView
           containerRef={containerRef}
@@ -147,15 +158,15 @@ const CustomEmoji: FC<OwnProps> = ({
           noVideoOnMobile={noVideoOnMobile}
           thumbClassName={styles.thumb}
           fullMediaClassName={styles.media}
-          shouldLoop
+          shouldLoop={!shouldNotLoop}
           loopLimit={loopLimit}
-          shouldPreloadPreview={shouldPreloadPreview || noPlay || !canPlay}
+          skipPreview={skipPreview}
+          shouldPreloadPreview={!skipPreview && (shouldPreloadPreview || noPlay || !canPlay)}
           forceOnHeavyAnimation={forceOnHeavyAnimation}
           forceAlways={forceAlways}
           observeIntersectionForLoading={observeIntersectionForLoading}
           observeIntersectionForPlaying={observeIntersectionForPlaying}
           withSharedAnimation={withSharedAnimation}
-          sharedCanvasRef={isHq ? sharedCanvasHqRef : sharedCanvasRef}
           withTranslucentThumb={withTranslucentThumb}
           onVideoEnded={handleVideoEnded}
           onAnimatedStickerLoop={handleStickerLoop}

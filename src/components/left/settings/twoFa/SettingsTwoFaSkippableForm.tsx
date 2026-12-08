@@ -1,5 +1,4 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useRef, useState,
 } from '../../../../lib/teact/teact';
 import { withGlobal } from '../../../../global';
@@ -7,15 +6,15 @@ import { withGlobal } from '../../../../global';
 import type { ApiSticker } from '../../../../api/types';
 
 import { selectAnimatedEmoji } from '../../../../global/selectors';
-import { IS_TOUCH_ENV } from '../../../../util/windowEnvironment';
+import { IS_TOUCH_ENV } from '../../../../util/browser/windowEnvironment';
 import renderText from '../../../common/helpers/renderText';
 
-import useAppLayout from '../../../../hooks/useAppLayout';
 import useFlag from '../../../../hooks/useFlag';
 import useHistoryBack from '../../../../hooks/useHistoryBack';
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
 
 import AnimatedIconFromSticker from '../../../common/AnimatedIconFromSticker';
+import Island from '../../../gili/layout/Island';
 import Button from '../../../ui/Button';
 import InputText from '../../../ui/InputText';
 import Modal from '../../../ui/Modal';
@@ -39,7 +38,7 @@ type StateProps = {
 
 const ICON_SIZE = 160;
 
-const SettingsTwoFaSkippableForm: FC<OwnProps & StateProps> = ({
+const SettingsTwoFaSkippableForm = ({
   animatedEmoji,
   type = 'text',
   isLoading,
@@ -50,22 +49,17 @@ const SettingsTwoFaSkippableForm: FC<OwnProps & StateProps> = ({
   onSubmit,
   isActive,
   onReset,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
-  const { isMobile } = useAppLayout();
+}: OwnProps & StateProps) => {
+  const inputRef = useRef<HTMLInputElement>();
 
-  const focusDelayTimeoutMs = isMobile ? 550 : 400;
   const [value, setValue] = useState<string>('');
   const [isConfirmShown, markIsConfirmShown, unmarkIsConfirmShown] = useFlag(false);
 
   useEffect(() => {
-    if (!IS_TOUCH_ENV) {
-      setTimeout(() => {
-        inputRef.current!.focus();
-      }, focusDelayTimeoutMs);
+    if (!IS_TOUCH_ENV && isActive) {
+      inputRef.current!.focus();
     }
-  }, [focusDelayTimeoutMs]);
+  }, [isActive]);
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     if (error && clearError) {
@@ -94,7 +88,7 @@ const SettingsTwoFaSkippableForm: FC<OwnProps & StateProps> = ({
     onSubmit();
   }, [onSubmit, unmarkIsConfirmShown]);
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -105,10 +99,15 @@ const SettingsTwoFaSkippableForm: FC<OwnProps & StateProps> = ({
     <div className="settings-content two-fa custom-scroll">
       <div className="settings-content-header no-border">
         <AnimatedIconFromSticker sticker={animatedEmoji} size={ICON_SIZE} className="settings-content-icon" />
+        {type === 'email' && (
+          <p className="settings-item-description mb-3" dir="auto">
+            {lang('RecoveryEmailSubtitle')}
+          </p>
+        )}
       </div>
 
-      <div className="settings-item pt-0">
-        <form action="" onSubmit={handleSubmit}>
+      <Island>
+        <form className="settings-input" action="" onSubmit={handleSubmit}>
           <InputText
             ref={inputRef}
             value={value}
@@ -161,7 +160,7 @@ const SettingsTwoFaSkippableForm: FC<OwnProps & StateProps> = ({
             </div>
           </Modal>
         )}
-      </div>
+      </Island>
     </div>
   );
 };

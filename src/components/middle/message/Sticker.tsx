@@ -1,14 +1,13 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { useEffect, useRef } from '../../../lib/teact/teact';
-import { getActions } from '../../../global';
+import { memo, useEffect, useRef, useState } from '../../../lib/teact/teact';
+import { getActions, getGlobal } from '../../../global';
 
 import type { ApiMessage } from '../../../api/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
 import { ApiMediaFormat } from '../../../api/types';
 
-import { getStickerMediaHash } from '../../../global/helpers';
+import { getMediaThumbUri, getStickerMediaHash } from '../../../global/helpers';
+import { IS_WEBM_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { IS_WEBM_SUPPORTED } from '../../../util/windowEnvironment';
 import { getStickerDimensions } from '../../common/helpers/mediaDimensions';
 
 import useAppLayout from '../../../hooks/useAppLayout';
@@ -16,10 +15,11 @@ import useFlag from '../../../hooks/useFlag';
 import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
 import useOverlayPosition from './hooks/useOverlayPosition';
 
 import AnimatedSticker from '../../common/AnimatedSticker';
+import MediaSpoiler from '../../common/MediaSpoiler';
+import SensitiveContentConfirmModal from '../../common/SensitiveContentConfirmModal';
 import StickerView from '../../common/StickerView';
 import Portal from '../../ui/Portal';
 
@@ -30,36 +30,62 @@ const EFFECT_SIZE_MULTIPLIER = 1 + 0.245 * 2;
 
 type OwnProps = {
   message: ApiMessage;
-  observeIntersection: ObserveFn;
-  observeIntersectionForPlaying: ObserveFn;
   shouldLoop?: boolean;
   shouldPlayEffect?: boolean;
   withEffect?: boolean;
+  isMediaNsfw?: boolean;
+  observeIntersection: ObserveFn;
+  observeIntersectionForPlaying: ObserveFn;
   onStopEffect?: VoidFunction;
 };
 
-const Sticker: FC<OwnProps> = ({
-  message, observeIntersection, observeIntersectionForPlaying, shouldLoop,
-  shouldPlayEffect, withEffect, onStopEffect,
-}) => {
-  const { showNotification, openStickerSet } = getActions();
+const Sticker = ({
+  message,
+  shouldLoop,
+  shouldPlayEffect,
+  withEffect,
+  isMediaNsfw,
+  onStopEffect,
+  observeIntersection,
+  observeIntersectionForPlaying,
+}: OwnProps) => {
+  const { showNotification, openStickerSet, updateContentSettings, openAgeVerificationModal } = getActions();
 
-  const lang = useOldLang();
   const { isMobile } = useAppLayout();
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
 
-  // eslint-disable-next-line no-null/no-null
-  const effectRef = useRef<HTMLDivElement>(null);
+  const effectRef = useRef<HTMLDivElement>();
 
   const sticker = message.content.sticker!;
   const { stickerSetInfo, isVideo, hasEffect } = sticker;
   const isMirrored = !message.isOutgoing;
 
-  const mediaHash = sticker.isPreloadedGlobally ? undefined : (
-    getStickerMediaHash(sticker, isVideo && !IS_WEBM_SUPPORTED ? 'pictogram' : 'inline')!
-  );
+  const [isNsfwModalOpen, openNsfwModal, closeNsfwModal] = useFlag();
+  const [shouldRenderNsfwModal, markRenderNsfwModal, unmarkRenderNsfwModal] = useFlag();
+  const [shouldAlwaysShowNsfw, setShouldAlwaysShowNsfw] = useState(false);
+
+  const shouldShowSpoiler = isMediaNsfw;
+  const [isSpoilerShown, showSpoiler, hideSpoiler] = useFlag(shouldShowSpoiler);
+
+  useEffect(() => {
+    if (shouldShowSpoiler) {
+      showSpoiler();
+    } else {
+      hideSpoiler();
+    }
+  }, [shouldShowSpoiler]);
+
+  const handleNsfwConfirm = useLastCallback(() => {
+    closeNsfwModal();
+    hideSpoiler();
+
+    if (shouldAlwaysShowNsfw) {
+      updateContentSettings({ isSensitiveEnabled: true });
+    }
+  });
+
+  const mediaHash = getStickerMediaHash(sticker, isVideo && !IS_WEBM_SUPPORTED ? 'pictogram' : 'inline');
 
   const canLoad = useIsIntersecting(ref, observeIntersection);
   const canPlay = useIsIntersecting(ref, observeIntersectionForPlaying);
@@ -70,6 +96,8 @@ const Sticker: FC<OwnProps> = ({
     ApiMediaFormat.BlobUrl,
   );
   const [isPlayingEffect, startPlayingEffect, stopPlayingEffect] = useFlag();
+
+  const thumbDataUri = getMediaThumbUri(sticker);
 
   const handleEffectEnded = useLastCallback(() => {
     stopPlayingEffect();
@@ -97,17 +125,34 @@ const Sticker: FC<OwnProps> = ({
   });
 
   const handleClick = useLastCallback(() => {
+    if (isSpoilerShown) {
+      if (isMediaNsfw) {
+        if (getGlobal().appConfig.needAgeVideoVerification) {
+          openAgeVerificationModal();
+          return;
+        }
+        markRenderNsfwModal();
+        openNsfwModal();
+        return;
+      }
+      hideSpoiler();
+      return;
+    }
+
     if (hasEffect) {
       if (isPlayingEffect || !withEffect) {
         showNotification({
-          message: lang('PremiumStickerTooltip'),
+          message: {
+            key: 'PremiumStickerTooltip',
+            options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+          },
           action: {
             action: 'openStickerSet',
             payload: {
               stickerSetInfo: sticker.stickerSetInfo,
             },
           },
-          actionText: lang('ViewAction'),
+          actionText: { key: 'ViewAction' },
         });
         return;
       } else if (withEffect) {
@@ -145,6 +190,15 @@ const Sticker: FC<OwnProps> = ({
         noPlay={!canPlay}
         withSharedAnimation
       />
+      <MediaSpoiler
+        isVisible={isSpoilerShown}
+        withAnimation
+        thumbDataUri={thumbDataUri}
+        width={width}
+        height={height}
+        className="media-spoiler"
+        isNsfw={isMediaNsfw}
+      />
       {shouldRenderEffect && (
         <Portal>
           <AnimatedSticker
@@ -160,8 +214,18 @@ const Sticker: FC<OwnProps> = ({
           />
         </Portal>
       )}
+      {shouldRenderNsfwModal && (
+        <SensitiveContentConfirmModal
+          isOpen={isNsfwModalOpen}
+          shouldAlwaysShow={shouldAlwaysShowNsfw}
+          onClose={closeNsfwModal}
+          onCloseAnimationEnd={unmarkRenderNsfwModal}
+          onAlwaysShowChanged={setShouldAlwaysShowNsfw}
+          confirmHandler={handleNsfwConfirm}
+        />
+      )}
     </div>
   );
 };
 
-export default Sticker;
+export default memo(Sticker);

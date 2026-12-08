@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
@@ -8,10 +8,9 @@ import type { TabState } from '../../../global/types';
 import { requestMeasure, requestMutation } from '../../../lib/fasterdom/fasterdom';
 import buildClassName from '../../../util/buildClassName';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
-import Icon from '../../common/icons/Icon';
 import SafeLink from '../../common/SafeLink';
 import Button from '../../ui/Button';
 import ListItem from '../../ui/ListItem';
@@ -20,7 +19,7 @@ import Transition, { ACTIVE_SLIDE_CLASS_NAME, TO_SLIDE_CLASS_NAME } from '../../
 
 import styles from './ReportAdModal.module.scss';
 
-const ADDED_PADDING = 40;
+const ADDED_PADDING = 56;
 
 export type OwnProps = {
   modal: TabState['reportAdModal'];
@@ -30,17 +29,16 @@ const ReportAdModal = ({
   modal,
 }: OwnProps) => {
   const {
-    reportSponsoredMessage, closeReportAdModal, openPreviousReportAdModal,
+    reportSponsored, closeReportAdModal, openPreviousReportAdModal,
   } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
   const isOpen = Boolean(modal);
 
-  // eslint-disable-next-line no-null/no-null
-  const transitionRef = useRef<HTMLDivElement>(null);
+  const transitionRef = useRef<HTMLDivElement>();
 
   const handleOptionClick = useLastCallback((e, option: string) => {
     const { chatId, randomId } = modal!;
-    reportSponsoredMessage({ chatId, randomId, option });
+    reportSponsored({ peerId: chatId, randomId, option });
   });
 
   const [renderingSection, renderingDepth] = useMemo(() => {
@@ -60,13 +58,9 @@ const ReportAdModal = ({
 
   const bottomText = useMemo(() => {
     if (!modal) return undefined;
-    const template = lang('lng_report_sponsored_reported_learn');
-    const parts = template.split('{link}');
-    return [
-      parts[0],
-      <SafeLink text={lang('lng_report_sponsored_reported_link')} url={lang('ReportAd.Help_URL')} />,
-      parts[1],
-    ];
+    return lang('ReportSponsoredReportedLearn', {
+      link: <SafeLink text={lang('ReportSponsoredReportedLink')} url={lang('ReportAdHelpURL')} />,
+    }, { withNodes: true });
   }, [lang, modal]);
 
   const header = useMemo(() => {
@@ -81,12 +75,11 @@ const ReportAdModal = ({
         <Button
           round
           color="translucent"
-          size="smaller"
+          size="tiny"
           ariaLabel={lang(renderingDepth ? 'Back' : 'Close')}
           onClick={handleBackClick}
-        >
-          <Icon name={renderingDepth ? 'arrow-left' : 'close'} />
-        </Button>
+          iconName={renderingDepth ? 'arrow-left' : 'close'}
+        />
         <div className={buildClassName('modal-title', styles.modalTitle, hasSubtitle && styles.titleMultiline)}>
           <h3 className={styles.title}>{lang('ReportAd')}</h3>
           {hasSubtitle && (
@@ -123,6 +116,7 @@ const ReportAdModal = ({
     <Modal
       isOpen={isOpen}
       hasCloseButton
+      className={styles.root}
       header={header}
       onClose={closeReportAdModal}
     >

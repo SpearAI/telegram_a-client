@@ -1,24 +1,24 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
 import type { ApiPeer } from '../../../api/types';
-import type { GroupCallParticipant as TypeGroupCallParticipant } from '../../../lib/secret-sauce';
+import type { GroupCallParticipant as TypeGroupCallParticipant } from '../../../lib/vibecalls';
 
 import { GROUP_CALL_DEFAULT_VOLUME } from '../../../config';
-import { THRESHOLD } from '../../../lib/secret-sauce';
+import { THRESHOLD } from '../../../lib/vibecalls';
 import { selectChat, selectUser } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import renderText from '../../common/helpers/renderText';
 import formatGroupCallVolume from './helpers/formatGroupCallVolume';
 
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import Avatar from '../../common/Avatar';
 import FullNameTitle from '../../common/FullNameTitle';
+import Icon from '../../common/icons/Icon';
 import ListItem from '../../ui/ListItem';
 import GroupCallParticipantMenu from './GroupCallParticipantMenu';
 import OutlinedMicrophoneIcon from './OutlinedMicrophoneIcon';
@@ -33,15 +33,13 @@ type StateProps = {
   peer?: ApiPeer;
 };
 
-const GroupCallParticipant: FC<OwnProps & StateProps> = ({
+const GroupCallParticipant = ({
   participant,
   peer,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const menuRef = useRef<HTMLDivElement>(null);
-  const lang = useOldLang();
+}: OwnProps & StateProps) => {
+  const lang = useLang();
+  const ref = useRef<HTMLDivElement>();
+  const menuRef = useRef<HTMLDivElement>();
 
   const {
     isSelf, isMutedByMe, isMuted, hasVideoStream, hasPresentationStream,
@@ -90,8 +88,7 @@ const GroupCallParticipant: FC<OwnProps & StateProps> = ({
 
     if (hasCustomVolume) {
       return [
-        lang('SpeakingWithVolume', formatGroupCallVolume(participant))
-          .replace('%%', '%'),
+        lang('SpeakingWithVolume', { volume: formatGroupCallVolume(participant) }),
         styles.subtitleGreen,
       ];
     }
@@ -128,9 +125,9 @@ const GroupCallParticipant: FC<OwnProps & StateProps> = ({
     >
       <FullNameTitle peer={peer} withEmojiStatus className={styles.title} />
       <span className={buildClassName(styles.subtitle, 'subtitle', aboutColor)}>
-        {hasPresentationStream && <i className="icon icon-share-screen" aria-hidden />}
-        {hasVideoStream && <i className="icon icon-video" aria-hidden />}
-        {hasCustomVolume && <i className="icon icon-speaker" aria-hidden />}
+        {hasPresentationStream && <Icon name="share-screen" />}
+        {hasVideoStream && <Icon name="video" />}
+        {hasCustomVolume && <Icon name="speaker" />}
         <span className={styles.subtitleText}>{renderText(aboutText)}</span>
       </span>
       <GroupCallParticipantMenu
@@ -150,7 +147,7 @@ const GroupCallParticipant: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { participant }): StateProps => {
+  (global, { participant }): Complete<StateProps> => {
     return {
       peer: selectUser(global, participant.id) || selectChat(global, participant.id),
     };

@@ -1,25 +1,26 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useRef,
   useState,
 } from '../../../lib/teact/teact';
-import { getActions, getGlobal, withGlobal } from '../../../global';
+import { getActions, withGlobal } from '../../../global';
 
 import { LoadMoreDirection } from '../../../types';
 
 import { SLIDE_TRANSITION_DURATION } from '../../../config';
-import { filterUsersByName } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { selectTabState } from '../../../global/selectors';
 import { throttle } from '../../../util/schedulers';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 import useAsyncRendering from '../../right/hooks/useAsyncRendering';
 
 import NothingFound from '../../common/NothingFound';
+import Island from '../../gili/layout/Island';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import Link from '../../ui/Link';
 import Loading from '../../ui/Loading';
+import Transition from '../../ui/Transition.tsx';
 import LeftSearchResultChat from './LeftSearchResultChat';
 
 export type OwnProps = {
@@ -35,21 +36,20 @@ type StateProps = {
 const LESS_LIST_ITEMS_AMOUNT = 5;
 const runThrottled = throttle((cb) => cb(), 500, true);
 
-const BotAppResults: FC<OwnProps & StateProps> = ({
+const BotAppResults = ({
   searchQuery,
   isLoading,
   foundIds,
   recentBotIds,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     searchPopularBotApps,
     openChatWithInfo,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [shouldShowMoreMine, setShouldShowMoreMine] = useState<boolean>(false);
 
@@ -58,8 +58,7 @@ const BotAppResults: FC<OwnProps & StateProps> = ({
     const recentSet = new Set(recentBotIds);
     const withoutRecent = foundIds.filter((id) => !recentSet.has(id));
 
-    const usersById = getGlobal().users.byId;
-    return filterUsersByName(withoutRecent, usersById, searchQuery);
+    return filterPeersByQuery({ ids: withoutRecent, query: searchQuery, type: 'user' });
   }, [foundIds, recentBotIds, searchQuery]);
 
   const handleChatClick = useLastCallback((id: string) => {
@@ -81,7 +80,13 @@ const BotAppResults: FC<OwnProps & StateProps> = ({
   const canRenderContents = useAsyncRendering([searchQuery], SLIDE_TRANSITION_DURATION) && !isLoading;
 
   return (
-    <div ref={containerRef} className="LeftSearch--content">
+    <Transition
+      ref={containerRef}
+      slideClassName="LeftSearch--content"
+      name="fade"
+      activeKey={canRenderContents ? 1 : 0}
+      shouldCleanup
+    >
       <InfiniteScroll
         className="search-content custom-scroll"
         items={canRenderContents ? filteredFoundIds : undefined}
@@ -91,16 +96,17 @@ const BotAppResults: FC<OwnProps & StateProps> = ({
         {!canRenderContents && <Loading />}
         {canRenderContents && !filteredFoundIds?.length && (
           <NothingFound
-            text={lang('ChatList.Search.NoResults')}
-            description={lang('ChatList.Search.NoResultsDescription')}
+            withSticker
+            text={lang('ChatListSearchNoResults')}
+            description={lang('ChatListSearchNoResultsDescription')}
           />
         )}
         {canRenderContents && !searchQuery && Boolean(recentBotIds?.length) && (
-          <div className="search-section">
+          <Island className="search-island search-section">
             <h3 className="section-heading">
               {recentBotIds.length > LESS_LIST_ITEMS_AMOUNT && (
                 <Link className="Link" onClick={handleToggleShowMoreMine}>
-                  {lang(shouldShowMoreMine ? 'ChatList.Search.ShowLess' : 'ChatList.Search.ShowMore')}
+                  {lang(shouldShowMoreMine ? 'ChatListSearchShowLess' : 'ChatListSearchShowMore')}
                 </Link>
               )}
               {lang('SearchAppsMine')}
@@ -114,36 +120,38 @@ const BotAppResults: FC<OwnProps & StateProps> = ({
                 <LeftSearchResultChat
                   chatId={id}
                   onClick={handleChatClick}
+                  withOpenAppButton
                 />
               );
             })}
-          </div>
+          </Island>
         )}
-        {canRenderContents && filteredFoundIds?.length && (
-          <div className="search-section">
-            <h3 className="section-heading">{lang('SearchAppsPopular')}</h3>
+        {canRenderContents && Boolean(filteredFoundIds?.length) && (
+          <Island className="search-island search-section">
+            <h3 className="section-heading">{lang('PopularApps')}</h3>
             {filteredFoundIds.map((id) => {
               return (
                 <LeftSearchResultChat
                   chatId={id}
                   onClick={handleChatClick}
+                  withOpenAppButton
                 />
               );
             })}
-          </div>
+          </Island>
         )}
       </InfiniteScroll>
-    </div>
+    </Transition>
   );
 };
 
-export default memo(withGlobal<OwnProps>((global) => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const globalSearch = selectTabState(global).globalSearch;
   const foundIds = globalSearch.popularBotApps?.peerIds;
 
   return {
     isLoading: !foundIds && globalSearch.fetchingStatus?.botApps,
     foundIds,
-    recentBotIds: global.topBotApps.userIds,
+    recentBotIds: global.topPeerCategories.botsApp?.peerIds,
   };
 })(BotAppResults));

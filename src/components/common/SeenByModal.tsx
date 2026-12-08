@@ -1,13 +1,13 @@
-import React, { memo, useMemo } from '../../lib/teact/teact';
+import { memo, useMemo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import { selectChatMessage, selectTabState } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
-import { formatDateAtTime } from '../../util/dates/dateFormat';
+import { formatCalendarDate, secondsToDate } from '../../util/localization/dateFormat';
 
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import Button from '../ui/Button';
 import ListItem from '../ui/ListItem';
@@ -35,7 +35,7 @@ function SeenByModal({
     closeSeenByModal,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const renderingSeenByDates = useCurrentOrPrev(seenByDates, true);
   const memberIds = useMemo(() => {
@@ -66,20 +66,22 @@ function SeenByModal({
       isOpen={isOpen}
       onClose={closeSeenByModal}
       className={buildClassName(styles.modal, 'narrow')}
-      title={`Seen by ${memberIds?.length} users`}
+      title={lang('SeenByUsers', { count: memberIds?.length || 0 }, { pluralValue: memberIds?.length || 0 })}
     >
       <div dir={lang.isRtl ? 'rtl' : undefined}>
         {memberIds && memberIds.map((userId) => (
           <ListItem
             key={userId}
             className="chat-item-clickable scroll-item small-icon"
-            // eslint-disable-next-line react/jsx-no-bind
+
             onClick={() => handleClick(userId)}
           >
             <PrivateChatInfo
               userId={userId}
               noStatusOrTyping
-              status={formatDateAtTime(lang, renderingSeenByDates![userId] * 1000)}
+              status={formatCalendarDate(lang, secondsToDate(renderingSeenByDates![userId]), {
+                variant: 'date', isShort: true, withTime: true,
+              })}
               statusIcon="message-read"
             />
           </ListItem>
@@ -99,10 +101,12 @@ function SeenByModal({
 }
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { chatId, messageId } = selectTabState(global).seenByModal || {};
     if (!chatId || !messageId) {
-      return {};
+      return {
+        seenByDates: undefined,
+      };
     }
 
     return {

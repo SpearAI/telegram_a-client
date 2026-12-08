@@ -1,13 +1,13 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../../lib/teact/teact';
+import { memo } from '../../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../../global';
 
 import type { GlobalState } from '../../../../global/types';
 import { SettingsScreens } from '../../../../types';
 
-import { decryptSession } from '../../../../util/passcode';
+import { verifyPasscode } from '../../../../util/passcode';
 
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
+import useLastCallback from '../../../../hooks/useLastCallback';
 
 import SettingsPasscodeForm from '../SettingsPasswordForm';
 import SettingsPasscodeCongratulations from './SettingsPasscodeCongratulations';
@@ -20,74 +20,86 @@ export type OwnProps = {
   shownScreen: SettingsScreens;
   isActive?: boolean;
   onSetPasscode: (passcode: string) => void;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
 type StateProps = GlobalState['passcode'];
 
-const SettingsPasscode: FC<OwnProps & StateProps> = ({
+const SettingsPasscode = ({
   passcode,
   currentScreen,
   shownScreen,
-  error,
+  errorKey,
   isActive,
   isLoading,
-  onScreenSelect,
   onSetPasscode,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     setPasscode,
     clearPasscode,
     setPasscodeError,
     clearPasscodeError,
+    openSettingsScreen,
+    setupUnlockPasskey,
+    removeUnlockPasskey,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
-  const handleStartWizard = useCallback(() => {
+  const handleStartWizard = useLastCallback(() => {
     onSetPasscode('');
-    onScreenSelect(SettingsScreens.PasscodeNewPasscode);
-  }, [onScreenSelect, onSetPasscode]);
+    openSettingsScreen({ screen: SettingsScreens.PasscodeNewPasscode });
+  });
 
-  const handleNewPassword = useCallback((value: string) => {
+  const handleNewPassword = useLastCallback((value: string) => {
     onSetPasscode(value);
-    onScreenSelect(SettingsScreens.PasscodeNewPasscodeConfirm);
-  }, [onScreenSelect, onSetPasscode]);
+    openSettingsScreen({ screen: SettingsScreens.PasscodeNewPasscodeConfirm });
+  });
 
-  const handleNewPasswordConfirm = useCallback(() => {
+  const handleNewPasswordConfirm = useLastCallback(() => {
     setPasscode({ passcode });
     onSetPasscode('');
-    onScreenSelect(SettingsScreens.PasscodeCongratulations);
-  }, [onScreenSelect, onSetPasscode, passcode, setPasscode]);
+    openSettingsScreen({ screen: SettingsScreens.PasscodeCongratulations });
+  });
 
-  const handleChangePasswordCurrent = useCallback((currentPasscode: string) => {
+  const handleChangePasswordCurrent = useLastCallback((currentPasscode: string) => {
     onSetPasscode('');
-    decryptSession(currentPasscode).then(() => {
-      onScreenSelect(SettingsScreens.PasscodeChangePasscodeNew);
-    }, () => {
-      setPasscodeError({
-        error: lang('PasscodeController.Error.Current'),
-      });
+    verifyPasscode(currentPasscode).then((isValid) => {
+      if (isValid) {
+        openSettingsScreen({ screen: SettingsScreens.PasscodeChangePasscodeNew });
+      } else {
+        setPasscodeError({
+          errorKey: { key: 'PasscodeControllerErrorCurrent' },
+        });
+      }
     });
-  }, [lang, onScreenSelect, onSetPasscode, setPasscodeError]);
+  });
 
-  const handleChangePasswordNew = useCallback((value: string) => {
+  const handleChangePasswordNew = useLastCallback((value: string) => {
     onSetPasscode(value);
-    onScreenSelect(SettingsScreens.PasscodeChangePasscodeConfirm);
-  }, [onScreenSelect, onSetPasscode]);
+    openSettingsScreen({ screen: SettingsScreens.PasscodeChangePasscodeConfirm });
+  });
 
-  const handleTurnOff = useCallback((currentPasscode: string) => {
-    decryptSession(currentPasscode).then(() => {
-      clearPasscode();
-      onScreenSelect(SettingsScreens.Privacy);
-    }, () => {
-      setPasscodeError({
-        error: lang('PasscodeController.Error.Current'),
-      });
+  const handleTurnOff = useLastCallback((currentPasscode: string) => {
+    verifyPasscode(currentPasscode).then((isValid) => {
+      if (isValid) {
+        clearPasscode();
+      } else {
+        setPasscodeError({
+          errorKey: { key: 'PasscodeControllerErrorCurrent' },
+        });
+      }
     });
-  }, [clearPasscode, lang, onScreenSelect, setPasscodeError]);
+  });
+
+  const handlePasskeyAdd = useLastCallback((currentPasscode: string) => {
+    setupUnlockPasskey({ passcode: currentPasscode });
+  });
+
+  const handlePasskeyRemove = useLastCallback((currentPasscode: string) => {
+    removeUnlockPasskey({ passcode: currentPasscode });
+  });
 
   switch (currentScreen) {
     case SettingsScreens.PasscodeDisabled:
@@ -107,6 +119,7 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
       return (
         <SettingsPasscodeForm
           shouldDisablePasswordManager
+          shouldShowStrength
           placeholder={lang('EnterNewPasscode')}
           submitLabel={lang('Continue')}
           onSubmit={handleNewPassword}
@@ -145,11 +158,12 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
     case SettingsScreens.PasscodeEnabled:
       return (
         <SettingsPasscodeEnabled
-          onScreenSelect={onScreenSelect}
           isActive={isActive || [
             SettingsScreens.PasscodeChangePasscodeCurrent,
             SettingsScreens.PasscodeChangePasscodeNew,
             SettingsScreens.PasscodeChangePasscodeConfirm,
+            SettingsScreens.PasscodePasskeyAddConfirm,
+            SettingsScreens.PasscodePasskeyRemoveConfirm,
             SettingsScreens.PasscodeCongratulations,
             SettingsScreens.PasscodeTurnOff,
           ].includes(shownScreen)}
@@ -161,9 +175,9 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
       return (
         <SettingsPasscodeForm
           shouldDisablePasswordManager
-          error={error}
-          clearError={clearPasscodeError}
-          placeholder={lang('PasscodeController.Current.Placeholder')}
+          error={errorKey && lang.withRegular(errorKey)}
+          onClearError={clearPasscodeError}
+          placeholder={lang('PasscodeControllerCurrentPlaceholder')}
           onSubmit={handleChangePasswordCurrent}
           isActive={isActive || [
             SettingsScreens.PasscodeChangePasscodeNew,
@@ -178,6 +192,7 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
       return (
         <SettingsPasscodeForm
           shouldDisablePasswordManager
+          shouldShowStrength
           placeholder={lang('PleaseEnterNewFirstPassword')}
           onSubmit={handleChangePasswordNew}
           isActive={isActive || [
@@ -193,7 +208,7 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
         <SettingsPasscodeForm
           shouldDisablePasswordManager
           expectedPassword={passcode}
-          placeholder={lang('PasscodeController.ReEnterPasscode.Placeholder')}
+          placeholder={lang('PasscodeControllerReEnterPasscodePlaceholder')}
           isLoading={isLoading}
           onSubmit={handleNewPasswordConfirm}
           isActive={isActive || [
@@ -203,13 +218,30 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
         />
       );
 
+    case SettingsScreens.PasscodePasskeyAddConfirm:
+    case SettingsScreens.PasscodePasskeyRemoveConfirm:
+      return (
+        <SettingsPasscodeForm
+          shouldDisablePasswordManager
+          error={errorKey && lang.withRegular(errorKey)}
+          isLoading={isLoading}
+          onClearError={clearPasscodeError}
+          placeholder={lang('PasscodeControllerCurrentPlaceholder')}
+          onSubmit={currentScreen === SettingsScreens.PasscodePasskeyAddConfirm
+            ? handlePasskeyAdd
+            : handlePasskeyRemove}
+          isActive={isActive}
+          onReset={onReset}
+        />
+      );
+
     case SettingsScreens.PasscodeTurnOff:
       return (
         <SettingsPasscodeForm
           shouldDisablePasswordManager
-          error={error ? lang(error) : undefined}
-          clearError={clearPasscodeError}
-          placeholder={lang('PasscodeController.Current.Placeholder')}
+          error={errorKey && lang.withRegular(errorKey)}
+          onClearError={clearPasscodeError}
+          placeholder={lang('PasscodeControllerCurrentPlaceholder')}
           onSubmit={handleTurnOff}
           isActive={isActive}
           onReset={onReset}
@@ -222,5 +254,5 @@ const SettingsPasscode: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => ({ ...global.passcode }),
+  (global): Complete<StateProps> => ({ ...global.passcode } as Complete<StateProps>),
 )(SettingsPasscode));

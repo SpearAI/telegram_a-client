@@ -1,12 +1,22 @@
-import type { FC } from '../../lib/teact/teact';
-import React from '../../lib/teact/teact';
+import { onFullyIdle } from '../../lib/teact/heavyAnimation';
+import { useEffect, useState } from '../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../global';
 
 import type { TabState } from '../../global/types';
+import type { IThemeSettings, ThemeKey } from '../../types';
 import { ApiMediaFormat } from '../../api/types';
 
+import { FOLDERS_POSITION_LEFT } from '../../config';
 import { getChatAvatarHash } from '../../global/helpers/chats'; // Direct import for better module splitting
-import { selectIsRightColumnShown, selectTabState } from '../../global/selectors';
+import {
+  selectAreFoldersPresent,
+  selectIsRightColumnShown,
+  selectPerformanceSettingsValue,
+  selectTabState,
+  selectTheme,
+  selectThemeValues,
+} from '../../global/selectors';
+import { selectSharedSettings } from '../../global/selectors/sharedState';
 import buildClassName from '../../util/buildClassName';
 import { preloadImage } from '../../util/files';
 import preloadFonts from '../../util/fonts';
@@ -14,21 +24,21 @@ import { localizationReadyPromise } from '../../util/localization';
 import * as mediaLoader from '../../util/mediaLoader';
 import { Bundles, loadModule } from '../../util/moduleLoader';
 import { pause } from '../../util/schedulers';
+import { saveSkeletonSnapshot } from '../../util/skeletonSnapshot';
 
 import useEffectOnce from '../../hooks/useEffectOnce';
 import useFlag from '../../hooks/useFlag';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 
-// Workaround for incorrect bundling by Webpack: force including in the main chunk
-import '../ui/Modal.scss';
-import './Avatar.scss';
 import appStyles from '../App.module.scss';
 import styles from './UiLoader.module.scss';
 
-import lockPreviewPath from '../../assets/lock.png';
+import starIconPath from '../../assets/icons/star/star.webp';
 import monkeyPath from '../../assets/monkey.svg';
-import spoilerMaskPath from '../../assets/spoilers/mask.svg';
 import telegramLogoPath from '../../assets/telegram-logo.svg';
+import pausePreviewPath from '../../assets/tgs-previews/Pause.svg';
+import playPreviewPath from '../../assets/tgs-previews/Play.svg';
+import lockPreviewPath from '../../assets/tgs-previews/settings/Lock.avif';
 
 export type UiLoaderPage =
   'main'
@@ -46,13 +56,32 @@ type OwnProps = {
 };
 
 type StateProps = Pick<TabState, 'uiReadyState' | 'shouldSkipHistoryAnimations'> & {
+  hasCachedChats: boolean;
   isRightColumnShown?: boolean;
   leftColumnWidth?: number;
+  isFoldersSidebarShown?: boolean;
+  theme: ThemeKey;
+  themeSettings?: IThemeSettings;
+  shouldUseSystemTheme?: boolean;
+  isGlassEffectEnabled?: boolean;
 };
 
 const MAX_PRELOAD_DELAY = 700;
 const SECOND_STATE_DELAY = 1000;
+const SKELETON_SAVE_DELAY = 1000;
 const AVATARS_TO_PRELOAD = 10;
+
+function loadRequiredBundle(page?: UiLoaderPage) {
+  if (page === 'main' || page === 'lock') {
+    return loadModule(Bundles.Main);
+  }
+
+  if (page === 'authCode' || page === 'authPassword') {
+    return loadModule(Bundles.Auth);
+  }
+
+  return Promise.resolve();
+}
 
 function preloadAvatars() {
   const { listIds, byId } = getGlobal().chats;
@@ -60,7 +89,7 @@ function preloadAvatars() {
     return undefined;
   }
 
-  return Promise.all(listIds.active.slice(0, AVATARS_TO_PRELOAD).map((chatId) => {
+  return Promise.all(listIds.active.slice(0, AVATARS_TO_PRELOAD).map(async (chatId) => {
     const chat = byId[chatId];
     if (!chat) {
       return undefined;
@@ -77,10 +106,10 @@ function preloadAvatars() {
 
 const preloadTasks = {
   main: () => Promise.all([
-    loadModule(Bundles.Main)
-      .then(preloadFonts),
-    preloadAvatars(),
-    preloadImage(spoilerMaskPath),
+    preloadFonts(),
+    preloadImage(starIconPath),
+    preloadImage(playPreviewPath),
+    preloadImage(pausePreviewPath),
     localizationReadyPromise,
   ]),
   authPhoneNumber: () => Promise.all([
@@ -98,34 +127,58 @@ const preloadTasks = {
   },
 };
 
-const UiLoader: FC<OwnProps & StateProps> = ({
+const UiLoader = ({
   page,
   children,
   isRightColumnShown,
   shouldSkipHistoryAnimations,
   leftColumnWidth,
-}) => {
+  isFoldersSidebarShown,
+  uiReadyState,
+  hasCachedChats,
+  theme,
+  themeSettings,
+  shouldUseSystemTheme,
+  isGlassEffectEnabled,
+}: OwnProps & StateProps) => {
   const { setIsUiReady } = getActions();
 
   const [isReady, markReady] = useFlag();
+  // An account switch reveals the page through a view transition, which already cross-fades it
+  const [isRevealedByTransition] = useState(() => Boolean(document.activeViewTransition));
+  const isReloading = isReady && uiReadyState === 0;
   const {
     shouldRender: shouldRenderMask, transitionClassNames,
-  } = useShowTransitionDeprecated(!isReady, undefined, true);
+  } = useShowTransitionDeprecated(
+    !isReady || isReloading,
+    undefined,
+    true,
+    // The islands skeleton dissolves into the loaded ones slowly enough to be seen
+    page === 'main' && !isReloading ? 'slow' : 'fast',
+    isRevealedByTransition && page === 'main' && hasCachedChats,
+  );
+  const canSaveSkeleton = page === 'main' && uiReadyState === 2;
 
   useEffectOnce(() => {
     let timeout: number | undefined;
 
-    const safePreload = async () => {
+    const safePreload = async (currentPage: UiLoaderPage) => {
+      if (currentPage === 'main') {
+        void preloadAvatars()?.catch(() => undefined);
+      }
       try {
-        await preloadTasks[page!]();
+        await preloadTasks[currentPage]();
       } catch (err) {
         // Do nothing
       }
     };
 
-    Promise.race([
-      pause(MAX_PRELOAD_DELAY),
-      page ? safePreload() : Promise.resolve(),
+    Promise.all([
+      loadRequiredBundle(page),
+      Promise.race([
+        pause(MAX_PRELOAD_DELAY),
+        page ? safePreload(page) : Promise.resolve(),
+      ]),
     ]).then(() => {
       markReady();
       setIsUiReady({ uiReadyState: 1 });
@@ -145,18 +198,50 @@ const UiLoader: FC<OwnProps & StateProps> = ({
     };
   });
 
+  // Remeasures the islands for the next page load whenever their layout, width or colors may change
+  useEffect(() => {
+    if (!canSaveSkeleton) return undefined;
+
+    let timeout: number | undefined;
+    let isCancelled = false;
+    const scheduleSave = () => {
+      window.clearTimeout(timeout);
+      // Waits out layout and theme transitions
+      timeout = window.setTimeout(() => onFullyIdle(() => {
+        // `onFullyIdle` cannot be cancelled, so a save still waiting at cleanup skips
+        if (isCancelled) return;
+
+        saveSkeletonSnapshot(shouldUseSystemTheme ? theme : undefined);
+      }), SKELETON_SAVE_DELAY);
+    };
+
+    scheduleSave();
+    window.addEventListener('resize', scheduleSave);
+
+    return () => {
+      isCancelled = true;
+      window.clearTimeout(timeout);
+      window.removeEventListener('resize', scheduleSave);
+    };
+  }, [
+    canSaveSkeleton, theme, themeSettings, shouldUseSystemTheme,
+    leftColumnWidth, isFoldersSidebarShown, isRightColumnShown, isGlassEffectEnabled,
+  ]);
+
   return (
     <>
       {children}
-      {shouldRenderMask && !shouldSkipHistoryAnimations && Boolean(page) && (
-        <div className={buildClassName(styles.mask, transitionClassNames)}>
+      {shouldRenderMask && (isReloading || !shouldSkipHistoryAnimations) && Boolean(page) && (
+        <div className={buildClassName(styles.mask, isReloading && styles.outgoing, transitionClassNames)}>
+          {page === 'main' && <div className={buildClassName('wallpaper-snapshot', styles.wallpaper)} aria-hidden />}
           {page === 'main' ? (
-            <div className={styles.main}>
+            <div className={buildClassName(styles.main, isFoldersSidebarShown && styles.foldersSidebarVisible)}>
+              {isFoldersSidebarShown && <div className={styles.foldersSidebar} />}
               <div
                 className={styles.left}
                 style={leftColumnWidth ? `width: ${leftColumnWidth}px` : undefined}
               />
-              <div className={buildClassName(styles.middle, appStyles.bg)} />
+              <div className={styles.middle} />
               {isRightColumnShown && <div className={styles.right} />}
             </div>
           ) : (page === 'inactive' || page === 'lock') ? (
@@ -171,14 +256,23 @@ const UiLoader: FC<OwnProps & StateProps> = ({
 };
 
 export default withGlobal<OwnProps>(
-  (global, { isMobile }): StateProps => {
+  (global, { isMobile }): Complete<StateProps> => {
     const tabState = selectTabState(global);
 
+    const { foldersPosition, shouldUseSystemTheme } = selectSharedSettings(global);
+    const theme = selectTheme(global);
+
     return {
+      hasCachedChats: Boolean(global.chats.listIds.active),
       shouldSkipHistoryAnimations: tabState.shouldSkipHistoryAnimations,
       uiReadyState: tabState.uiReadyState,
       isRightColumnShown: selectIsRightColumnShown(global, isMobile),
       leftColumnWidth: global.leftColumnWidth,
+      isFoldersSidebarShown: foldersPosition === FOLDERS_POSITION_LEFT && !isMobile && selectAreFoldersPresent(global),
+      theme,
+      themeSettings: selectThemeValues(global, theme),
+      shouldUseSystemTheme,
+      isGlassEffectEnabled: selectPerformanceSettingsValue(global, 'glassEffect'),
     };
   },
 )(UiLoader);

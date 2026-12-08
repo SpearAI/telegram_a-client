@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useRef, useState,
 } from '../../lib/teact/teact';
 
@@ -7,17 +6,18 @@ import type { ApiVideo } from '../../api/types';
 import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 
 import { getVideoMediaHash, getVideoPreviewMediaHash } from '../../global/helpers';
+import { IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
-import { IS_TOUCH_ENV } from '../../util/windowEnvironment';
 import { preventMessageInputBlurWithBubbling } from '../middle/helpers/preventMessageInputBlur';
 
 import useBuffering from '../../hooks/useBuffering';
 import useCanvasBlur from '../../hooks/useCanvasBlur';
 import useContextMenuHandlers from '../../hooks/useContextMenuHandlers';
 import { useIsIntersecting } from '../../hooks/useIntersectionObserver';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useMedia from '../../hooks/useMedia';
-import useOldLang from '../../hooks/useOldLang';
+import useMediaTransition from '../../hooks/useMediaTransition';
 
 import Button from '../ui/Button';
 import Menu from '../ui/Menu';
@@ -25,31 +25,34 @@ import MenuItem from '../ui/MenuItem';
 import OptimizedVideo from '../ui/OptimizedVideo';
 import Spinner from '../ui/Spinner';
 
-import './GifButton.scss';
+import styles from './GifButton.module.scss';
 
 type OwnProps = {
   gif: ApiVideo;
   observeIntersection: ObserveFn;
   isDisabled?: boolean;
+  noSpinner?: boolean;
   className?: string;
+  isSavedMessages?: boolean;
   onClick?: (gif: ApiVideo, isSilent?: boolean, shouldSchedule?: boolean) => void;
   onUnsaveClick?: (gif: ApiVideo) => void;
-  isSavedMessages?: boolean;
+  onAddCaption?: (gif: ApiVideo) => void;
 };
 
-const GifButton: FC<OwnProps> = ({
+const GifButton = ({
   gif,
   isDisabled,
+  noSpinner,
   className,
   observeIntersection,
+  isSavedMessages,
   onClick,
   onUnsaveClick,
-  isSavedMessages,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  onAddCaption,
+}: OwnProps) => {
+  const ref = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const isIntersecting = useIsIntersecting(ref, observeIntersection);
   const loadAndPlay = isIntersecting && !isDisabled;
@@ -64,8 +67,10 @@ const GifButton: FC<OwnProps> = ({
 
   const shouldRenderVideo = Boolean(loadAndPlay && videoData);
   const { isBuffered, bufferingHandlers } = useBuffering(true);
-  const shouldRenderSpinner = loadAndPlay && !isBuffered;
+  const shouldRenderSpinner = !noSpinner && loadAndPlay && !isBuffered;
   const isVideoReady = loadAndPlay && isBuffered;
+
+  const { ref: videoRef } = useMediaTransition<HTMLVideoElement>({ hasMediaData: isVideoReady });
 
   const {
     isContextMenuOpen, contextMenuAnchor,
@@ -75,7 +80,8 @@ const GifButton: FC<OwnProps> = ({
 
   const getTriggerElement = useLastCallback(() => ref.current);
   const getRootElement = useLastCallback(() => ref.current!.closest('.custom-scroll, .no-scrollbar'));
-  const getMenuElement = useLastCallback(() => ref.current!.querySelector('.gif-context-menu .bubble'));
+  const getMenuElement = useLastCallback(() => ref.current!.querySelector(`.${styles.contextMenu} .bubble`));
+  const getLayout = useLastCallback(() => ({ shouldAvoidNegativePosition: true }));
 
   const handleClick = useLastCallback(() => {
     if (isContextMenuOpen || !onClick) return;
@@ -109,6 +115,13 @@ const GifButton: FC<OwnProps> = ({
     }, undefined, true);
   });
 
+  const handleAddCaption = useLastCallback(() => {
+    onAddCaption?.({
+      ...gif,
+      blobUrl: videoData,
+    });
+  });
+
   const handleMouseDown = useLastCallback((e: React.MouseEvent<HTMLElement>) => {
     preventMessageInputBlurWithBubbling(e);
     handleBeforeContextMenu(e);
@@ -120,46 +133,50 @@ const GifButton: FC<OwnProps> = ({
 
   const fullClassName = buildClassName(
     'GifButton',
-    gif.width && gif.height && gif.width < gif.height ? 'vertical' : 'horizontal',
-    onClick && 'interactive',
+    styles.root,
+    onClick && styles.interactive,
     className,
   );
+  const aspectRatioStyle = gif.width && gif.height ? `--gif-aspect-ratio: ${gif.width} / ${gif.height}` : undefined;
 
   return (
     <div
       ref={ref}
       className={fullClassName}
+      style={aspectRatioStyle}
+      data-testid="gif-button"
       onMouseDown={handleMouseDown}
       onClick={handleClick}
       onContextMenu={handleContextMenu}
     >
       {!IS_TOUCH_ENV && onUnsaveClick && (
         <Button
-          className="gif-unsave-button"
+          className={styles.unsaveButton}
           color="dark"
           pill
+          iconName="close"
+          iconClassName={styles.unsaveButtonIcon}
           noFastClick
           onClick={handleUnsaveClick}
-        >
-          <i className="icon icon-close gif-unsave-button-icon" />
-        </Button>
+        />
       )}
       {withThumb && (
         <canvas
           ref={thumbRef}
-          className="thumbnail"
+          className={styles.thumbnail}
         />
       )}
-      {previewBlobUrl && !isVideoReady && (
+      {previewBlobUrl && (
         <img
           src={previewBlobUrl}
           alt=""
-          className="preview"
+          className={styles.preview}
           draggable={false}
         />
       )}
       {shouldRenderVideo && (
         <OptimizedVideo
+          ref={videoRef}
           canPlay
           src={videoData}
           autoPlay
@@ -168,12 +185,13 @@ const GifButton: FC<OwnProps> = ({
           disablePictureInPicture
           playsInline
           preload="none"
-          // eslint-disable-next-line react/jsx-props-no-spreading
+          className={styles.video}
+
           {...bufferingHandlers}
         />
       )}
       {shouldRenderSpinner && (
-        <Spinner color={previewBlobUrl || withThumb ? 'white' : 'black'} />
+        <Spinner className={styles.spinner} color={previewBlobUrl || withThumb ? 'white' : 'black'} />
       )}
       {onClick && contextMenuAnchor !== undefined && (
         <Menu
@@ -182,7 +200,8 @@ const GifButton: FC<OwnProps> = ({
           getTriggerElement={getTriggerElement}
           getRootElement={getRootElement}
           getMenuElement={getMenuElement}
-          className="gif-context-menu"
+          getLayout={getLayout}
+          className={styles.contextMenu}
           autoClose
           onClose={handleContextMenuClose}
           onCloseAnimationEnd={handleContextMenuHide}
@@ -191,6 +210,9 @@ const GifButton: FC<OwnProps> = ({
           <MenuItem onClick={handleSendScheduled} icon="calendar">
             {lang(isSavedMessages ? 'SetReminder' : 'ScheduleMessage')}
           </MenuItem>
+          {onAddCaption && (
+            <MenuItem icon="add-caption" onClick={handleAddCaption}>{lang('MenuAddCaption')}</MenuItem>
+          )}
           {onUnsaveClick && (
             <MenuItem destructive icon="delete" onClick={handleContextDelete}>{lang('Delete')}</MenuItem>
           )}

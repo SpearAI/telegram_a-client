@@ -2,17 +2,13 @@ import type { ApiUser } from '../../../api/types';
 import type { ActionReturnType } from '../../types';
 import { ManagementProgress } from '../../../types';
 
+import { BOT_VERIFICATION_PEERS_LIMIT, SAVED_MUSIC_SLICE } from '../../../config';
+import { isUserId } from '../../../util/entities/ids';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { buildCollectionByKey, unique } from '../../../util/iteratees';
-import * as langProvider from '../../../util/oldLangProvider';
-import { throttle } from '../../../util/schedulers';
-import { getServerTime } from '../../../util/serverTime';
 import { callApi } from '../../../api/gramjs';
-import { isUserBot, isUserId } from '../../helpers';
 import {
-  addActionHandler,
-  getGlobal,
-  setGlobal,
+  addActionHandler, getActions, getGlobal, setGlobal,
 } from '../../index';
 import {
   addUserStatuses,
@@ -26,23 +22,25 @@ import {
   updateUserCommonChats,
   updateUserFullInfo,
   updateUsers,
-  updateUserSearch,
-  updateUserSearchFetchingStatus,
+  updateUserSavedMusic,
 } from '../../reducers';
+import { updateTabState } from '../../reducers/tabs';
 import {
   selectChat,
   selectChatFullInfo,
+  selectIsChatRestricted,
+  selectIsCurrentUserFrozen,
+  selectIsCurrentUserPremium,
   selectPeer,
   selectPeerPhotos,
-  selectTabState,
   selectUser,
   selectUserCommonChats,
   selectUserFullInfo,
+  selectUserSavedMusic,
 } from '../../selectors';
+import { selectPlaybackSource } from '../../selectors/audioPlayer';
 
 const PROFILE_PHOTOS_FIRST_LOAD_LIMIT = 10;
-const TOP_PEERS_REQUEST_COOLDOWN = 60; // 1 min
-const runThrottledForSearch = throttle((cb) => cb(), 500, false);
 
 addActionHandler('loadFullUser', async (global, actions, payload): Promise<void> => {
   const { userId, withPhotos } = payload;
@@ -72,9 +70,10 @@ addActionHandler('loadFullUser', async (global, actions, payload): Promise<void>
   global = updateUserFullInfo(global, userId, result.fullInfo);
   global = updateUsers(global, buildCollectionByKey(result.users, 'id'));
   global = updateChats(global, buildCollectionByKey(result.chats, 'id'));
+  global = addUserStatuses(global, result.userStatusesById);
 
   setGlobal(global);
-  if (withPhotos || (profilePhotos?.count && hasChangedPhoto)) {
+  if (withPhotos || (profilePhotos && hasChangedPhoto)) {
     actions.loadMoreProfilePhotos({ peerId: userId, shouldInvalidateCache: true });
   }
 });
@@ -99,32 +98,6 @@ addActionHandler('loadUser', async (global, actions, payload): Promise<void> => 
     ...global.users.statusesById,
     ...userStatusesById,
   });
-  setGlobal(global);
-});
-
-addActionHandler('loadTopUsers', async (global): Promise<void> => {
-  const { topPeers: { lastRequestedAt } } = global;
-
-  if (!(!lastRequestedAt || getServerTime() - lastRequestedAt > TOP_PEERS_REQUEST_COOLDOWN)) {
-    return;
-  }
-
-  const result = await callApi('fetchTopUsers');
-  if (!result) {
-    return;
-  }
-
-  const { ids } = result;
-
-  global = getGlobal();
-  global = {
-    ...global,
-    topPeers: {
-      ...global.topPeers,
-      userIds: ids,
-      lastRequestedAt: getServerTime(),
-    },
-  };
   setGlobal(global);
 });
 
@@ -160,13 +133,21 @@ addActionHandler('loadCurrentUser', (): ActionReturnType => {
 
 addActionHandler('loadCommonChats', async (global, actions, payload): Promise<void> => {
   const { userId } = payload;
-  const user = selectUser(global, userId);
-  const commonChats = selectUserCommonChats(global, userId);
-  if (!user || isUserBot(user) || commonChats?.isFullyLoaded) {
+
+  if (selectIsCurrentUserFrozen(global)) {
     return;
   }
 
-  const result = await callApi('fetchCommonChats', user, commonChats?.maxId);
+  const user = selectUser(global, userId);
+  const commonChats = selectUserCommonChats(global, userId);
+  if (!user || commonChats?.isFullyLoaded) {
+    return;
+  }
+
+  const result = await callApi('fetchCommonChats', {
+    user,
+    maxId: commonChats?.maxId,
+  });
   if (!result) {
     return;
   }
@@ -177,17 +158,135 @@ addActionHandler('loadCommonChats', async (global, actions, payload): Promise<vo
 
   global = getGlobal();
   global = updateUserCommonChats(global, user.id, {
-    maxId: chatIds.length ? chatIds[chatIds.length - 1] : undefined,
+    maxId: chatIds.length ? chatIds[chatIds.length - 1] : commonChats?.maxId,
     ids,
-    isFullyLoaded: ids.length >= count,
+    isFullyLoaded: ids.length >= count || !chatIds.length,
   });
+
+  setGlobal(global);
+});
+
+addActionHandler('loadSavedMusic', async (global, actions, payload): Promise<void> => {
+  const { userId, tabId = getCurrentTabId() } = payload;
+
+  const savedMusic = selectUserSavedMusic(global, userId);
+  if (savedMusic?.isLoading) {
+    return;
+  }
+
+  const user = selectUser(global, userId);
+  if (!user) {
+    global = updateUserSavedMusic(global, userId, {
+      byId: {}, ids: [], count: 0, isFullyLoaded: false, isLoaded: true,
+    });
+    setGlobal(global);
+    settlePlayerStepForSavedMusic(userId, tabId, false);
+    return;
+  }
+  if (savedMusic?.isFullyLoaded) {
+    settlePlayerStepForSavedMusic(userId, tabId, false);
+    return;
+  }
+
+  global = updateUserSavedMusic(global, userId, {
+    byId: savedMusic?.byId || {},
+    ids: savedMusic?.ids || [],
+    count: savedMusic?.count || 0,
+    isFullyLoaded: false,
+    isLoading: true,
+    isLoaded: savedMusic?.isLoaded,
+  });
+  setGlobal(global);
+
+  const result = await callApi('fetchSavedMusic', {
+    user,
+    offset: savedMusic?.ids.length || 0,
+    limit: SAVED_MUSIC_SLICE,
+  });
+  global = getGlobal();
+  const latestSavedMusic = selectUserSavedMusic(global, userId);
+
+  if (!result) {
+    global = updateUserSavedMusic(global, userId, { ...latestSavedMusic!, isLoading: false, isLoaded: true });
+    setGlobal(global);
+    settlePlayerStepForSavedMusic(userId, tabId, false);
+    return;
+  }
+
+  const { audios, count } = result;
+
+  const prevIds = latestSavedMusic?.ids || [];
+  const ids = unique(prevIds.concat(audios.map(({ id }) => id)));
+
+  global = updateUserSavedMusic(global, userId, {
+    byId: { ...latestSavedMusic?.byId, ...buildCollectionByKey(audios, 'id') },
+    ids,
+    count,
+    isFullyLoaded: ids.length === prevIds.length || ids.length >= count,
+    isLoaded: true,
+  });
+  setGlobal(global);
+
+  global = getGlobal();
+  const source = selectPlaybackSource(global, tabId);
+  if (source?.type === 'savedMusic' && source.peerId === userId && global.audioPlayer.orderMode === 'shuffle') {
+    actions.loadShufflePlaylist({ tabId });
+  }
+  settlePlayerStepForSavedMusic(userId, tabId, true);
+});
+
+function settlePlayerStepForSavedMusic(userId: string, tabId: number, shouldContinue: boolean) {
+  const global = getGlobal();
+  const source = selectPlaybackSource(global, tabId);
+  if (source?.type !== 'savedMusic' || source.peerId !== userId) return;
+
+  getActions().settlePendingPlaylistStep({ shouldContinue, tabId });
+}
+
+addActionHandler('toggleNoPaidMessagesException', async (global, actions, payload): Promise<void> => {
+  const { userId, shouldRefundCharged } = payload;
+  const user = selectUser(global, userId);
+  if (!user) {
+    return;
+  }
+
+  const result = await callApi('toggleNoPaidMessagesException',
+    { user, shouldRefundCharged });
+  if (!result) {
+    return;
+  }
+
+  global = getGlobal();
+  global = updateUserFullInfo(global, userId, {
+    settings: undefined,
+  });
+  setGlobal(global);
+});
+
+addActionHandler('openChatRefundModal', async (global, actions, payload): Promise<void> => {
+  const { userId, tabId = getCurrentTabId() } = payload;
+  const user = selectUser(global, userId);
+  if (!user) {
+    return;
+  }
+
+  const starsAmount = await callApi('fetchPaidMessagesRevenue', { user });
+  if (starsAmount === undefined) return;
+
+  global = getGlobal();
+  global = updateTabState(global, {
+    chatRefundModal: {
+      userId,
+      starsToRefund: starsAmount,
+    },
+  }, tabId);
 
   setGlobal(global);
 });
 
 addActionHandler('updateContact', async (global, actions, payload): Promise<void> => {
   const {
-    userId, isMuted = false, firstName, lastName, shouldSharePhoneNumber,
+    userId, firstName, lastName, shouldSharePhoneNumber, note,
     tabId = getCurrentTabId(),
   } = payload;
 
@@ -196,14 +295,12 @@ addActionHandler('updateContact', async (global, actions, payload): Promise<void
     return;
   }
 
-  actions.updateChatMutedState({ chatId: userId, isMuted });
-
   global = getGlobal();
   global = updateManagementProgress(global, ManagementProgress.InProgress, tabId);
   setGlobal(global);
 
   let result;
-  if (!user.isContact && user.phoneNumber) {
+  if (!user.isContact && user.phoneNumber && !note) {
     result = await callApi('importContact', { phone: user.phoneNumber, firstName, lastName });
   } else {
     const { id, accessHash } = user;
@@ -214,11 +311,12 @@ addActionHandler('updateContact', async (global, actions, payload): Promise<void
       firstName,
       lastName,
       shouldSharePhoneNumber,
+      note,
     });
   }
 
   if (result) {
-    actions.loadChatSettings({ chatId: userId });
+    actions.loadPeerSettings({ peerId: userId });
     actions.loadPeerStories({ peerId: userId });
 
     global = getGlobal();
@@ -239,6 +337,40 @@ addActionHandler('updateContact', async (global, actions, payload): Promise<void
   setGlobal(global);
 });
 
+addActionHandler('updateContactNote', async (global, actions, payload): Promise<void> => {
+  const {
+    userId, note,
+    tabId = getCurrentTabId(),
+  } = payload;
+
+  const user = selectUser(global, userId);
+  if (!user) {
+    return;
+  }
+
+  global = getGlobal();
+  global = updateManagementProgress(global, ManagementProgress.InProgress, tabId);
+  setGlobal(global);
+
+  const result = await callApi('updateContactNote', user, note);
+
+  global = getGlobal();
+  if (result) global = updateUserFullInfo(global, userId, { note });
+  global = updateManagementProgress(global, ManagementProgress.Complete, tabId);
+  setGlobal(global);
+});
+
+addActionHandler('suggestBirthday', async (global, actions, payload): Promise<void> => {
+  const { userId, birthday } = payload;
+
+  const user = selectUser(global, userId);
+  if (!user) {
+    return;
+  }
+
+  await callApi('suggestBirthday', { user, birthday });
+});
+
 addActionHandler('deleteContact', async (global, actions, payload): Promise<void> => {
   const { userId } = payload;
 
@@ -254,12 +386,18 @@ addActionHandler('deleteContact', async (global, actions, payload): Promise<void
 });
 
 addActionHandler('loadMoreProfilePhotos', async (global, actions, payload): Promise<void> => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const { peerId, shouldInvalidateCache, isPreload } = payload;
   const isPrivate = isUserId(peerId);
 
   const user = isPrivate ? selectUser(global, peerId) : undefined;
   const chat = !isPrivate ? selectChat(global, peerId) : undefined;
   const peer = user || chat;
+
+  if (chat && selectIsChatRestricted(global, peerId)) {
+    return;
+  }
   const profilePhotos = selectPeerPhotos(global, peerId);
   if (!peer?.avatarPhotoId) {
     return;
@@ -295,8 +433,8 @@ addActionHandler('loadMoreProfilePhotos', async (global, actions, payload): Prom
   const peerFullInfo = userFullInfo || chatFullInfo;
   if (!peerFullInfo) return;
 
-  const offset = profilePhotos?.nextOffset;
-  const limit = !offset || isPreload || shouldInvalidateCache ? PROFILE_PHOTOS_FIRST_LOAD_LIMIT : undefined;
+  const offset = shouldInvalidateCache ? undefined : profilePhotos?.nextOffset;
+  const limit = !offset || isPreload ? PROFILE_PHOTOS_FIRST_LOAD_LIMIT : undefined;
 
   const result = await callApi('fetchProfilePhotos', {
     peer,
@@ -324,37 +462,6 @@ addActionHandler('loadMoreProfilePhotos', async (global, actions, payload): Prom
   setGlobal(global);
 });
 
-addActionHandler('setUserSearchQuery', (global, actions, payload): ActionReturnType => {
-  const { query, tabId = getCurrentTabId() } = payload;
-
-  if (!query) return;
-
-  void runThrottledForSearch(async () => {
-    const result = await callApi('searchChats', { query });
-
-    global = getGlobal();
-    const currentSearchQuery = selectTabState(global, tabId).userSearch.query;
-
-    if (!result || !currentSearchQuery || (query !== currentSearchQuery)) {
-      global = updateUserSearchFetchingStatus(global, false, tabId);
-      setGlobal(global);
-      return;
-    }
-
-    const {
-      accountResultIds, globalResultIds,
-    } = result;
-
-    const localUserIds = accountResultIds.filter(isUserId);
-    const globalUserIds = globalResultIds.filter(isUserId);
-
-    global = updateUserSearchFetchingStatus(global, false, tabId);
-    global = updateUserSearch(global, { localUserIds, globalUserIds }, tabId);
-
-    setGlobal(global);
-  });
-});
-
 addActionHandler('importContact', async (global, actions, payload): Promise<void> => {
   const {
     phoneNumber: phone, firstName, lastName,
@@ -364,7 +471,10 @@ addActionHandler('importContact', async (global, actions, payload): Promise<void
   const result = await callApi('importContact', { phone, firstName, lastName });
   if (!result) {
     actions.showNotification({
-      message: langProvider.oldTranslate('Contacts.PhoneNumber.NotRegistred'),
+      message: {
+        key: 'ContactsPhoneNumberNotRegistred',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
       tabId,
     });
 
@@ -378,27 +488,110 @@ addActionHandler('importContact', async (global, actions, payload): Promise<void
   setGlobal(global);
 });
 
-addActionHandler('reportSpam', (global, actions, payload): ActionReturnType => {
-  const { chatId } = payload;
+addActionHandler('reportSpam', async (global, actions, payload): Promise<void> => {
+  const { chatId, tabId = getCurrentTabId() } = payload;
   const peer = selectPeer(global, chatId);
   if (!peer) {
     return;
   }
 
-  void callApi('reportSpam', peer);
+  const settings = selectUserFullInfo(global, chatId)?.settings;
+  if (settings) {
+    if (!settings.canReportSpam) return;
+
+    global = updateUserFullInfo(global, chatId, {
+      settings: {
+        ...settings,
+        canReportSpam: false,
+        canAddContact: false,
+        canBlockContact: false,
+        isAutoArchived: false,
+        botInviterId: undefined,
+        botOwnerId: undefined,
+      },
+    });
+    setGlobal(global);
+  }
+
+  const result = await callApi('reportSpam', peer);
+  if (!result) {
+    if (settings) actions.loadPeerSettings({ peerId: chatId });
+    return;
+  }
+
+  actions.showNotification({
+    message: {
+      key: 'ReportPeerAlertSuccess',
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
+    tabId,
+  });
 });
 
-addActionHandler('setEmojiStatus', (global, actions, payload): ActionReturnType => {
-  const { emojiStatus, expires } = payload;
+addActionHandler('setEmojiStatus', async (global, actions, payload): Promise<void> => {
+  const {
+    emojiStatus, referrerWebAppKey, tabId = getCurrentTabId(),
+  } = payload;
 
-  void callApi('updateEmojiStatus', emojiStatus, expires);
+  const isCurrentUserPremium = selectIsCurrentUserPremium(global);
+  if (!isCurrentUserPremium) {
+    if (referrerWebAppKey) {
+      actions.sendWebAppEvent({
+        webAppKey: referrerWebAppKey,
+        event: {
+          eventType: 'emoji_status_failed',
+          eventData: {
+            error: 'USER_DECLINED',
+          },
+        },
+        tabId,
+      });
+    }
+
+    actions.openPremiumModal({ initialSection: 'emoji_status', tabId });
+    return;
+  }
+
+  const result = await callApi('updateEmojiStatus', emojiStatus);
+
+  if (referrerWebAppKey) {
+    if (!result) {
+      actions.sendWebAppEvent({
+        webAppKey: referrerWebAppKey,
+        event: {
+          eventType: 'emoji_status_failed',
+          eventData: {
+            error: 'SERVER_ERROR',
+          },
+        },
+        tabId,
+      });
+      return;
+    }
+
+    actions.sendWebAppEvent({
+      webAppKey: referrerWebAppKey,
+      event: {
+        eventType: 'emoji_status_set',
+      },
+      tabId,
+    });
+    actions.showNotification({
+      message: {
+        key: 'BotSuggestedStatusUpdated',
+      },
+      customEmojiIconId: emojiStatus.documentId,
+      tabId,
+    });
+  }
 });
 
 addActionHandler('saveCloseFriends', async (global, actions, payload): Promise<void> => {
-  const { userIds } = payload;
+  const { userIds, onSuccess, onError } = payload;
 
   const result = await callApi('saveCloseFriends', userIds);
   if (!result) {
+    onError?.();
     return;
   }
 
@@ -417,4 +610,95 @@ addActionHandler('saveCloseFriends', async (global, actions, payload): Promise<v
     });
   });
   setGlobal(global);
+  onSuccess?.();
+});
+
+addActionHandler('openSuggestedStatusModal', async (global, actions, payload): Promise<void> => {
+  const {
+    customEmojiId, duration, botId, webAppKey, tabId = getCurrentTabId(),
+  } = payload;
+
+  const customEmoji = await callApi('fetchCustomEmoji', {
+    documentId: [customEmojiId],
+  });
+  if (!customEmoji?.[0]) {
+    if (webAppKey) {
+      actions.sendWebAppEvent({
+        webAppKey,
+        event: {
+          eventType: 'emoji_status_failed',
+          eventData: {
+            error: 'SUGGESTED_EMOJI_INVALID',
+          },
+        },
+        tabId,
+      });
+    }
+    return;
+  }
+
+  global = getGlobal();
+  global = updateTabState(global, {
+    suggestedStatusModal: {
+      customEmojiId,
+      duration,
+      webAppKey,
+      botId,
+    },
+  }, tabId);
+  setGlobal(global);
+});
+
+addActionHandler('loadPeerSettings', async (global, actions, payload): Promise<void> => {
+  const { peerId } = payload;
+
+  if (selectIsCurrentUserFrozen(global)) return;
+
+  const userFullInfo = selectUserFullInfo(global, peerId);
+  if (!userFullInfo) {
+    actions.loadFullUser({ userId: peerId });
+    return;
+  }
+
+  const user = selectUser(global, peerId);
+  if (!user) {
+    return;
+  }
+
+  const result = await callApi('fetchPeerSettings', user);
+  if (!result) return;
+
+  const { settings } = result;
+
+  global = getGlobal();
+  global = updateUserFullInfo(global, peerId, { settings });
+  setGlobal(global);
+});
+
+addActionHandler('markBotVerificationInfoShown', (global, actions, payload): ActionReturnType => {
+  const { peerId } = payload;
+
+  const currentPeerIds = global.settings.botVerificationShownPeerIds;
+  const newPeerIds = unique([peerId, ...currentPeerIds]).slice(0, BOT_VERIFICATION_PEERS_LIMIT);
+
+  global = {
+    ...global,
+    settings: {
+      ...global.settings,
+      botVerificationShownPeerIds: newPeerIds,
+    },
+  };
+
+  setGlobal(global);
+});
+
+addActionHandler('toggleNoForwards', async (global, actions, payload): Promise<void> => {
+  const { userId, isEnabled, requestMsgId } = payload;
+
+  const user = selectUser(global, userId);
+  if (!user) {
+    return;
+  }
+
+  await callApi('toggleNoForwards', { user, isEnabled, requestMsgId });
 });

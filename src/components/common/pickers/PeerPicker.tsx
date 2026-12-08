@@ -1,23 +1,27 @@
-import React, {
+import type { TeactNode } from '../../../lib/teact/teact';
+import {
   memo, useCallback, useEffect, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getGlobal } from '../../../global';
 
 import type { CustomPeerType, UniqueCustomPeer } from '../../../types';
+import type { RegularLangKey } from '../../../types/language';
 
 import { DEBUG } from '../../../config';
 import { requestMeasure } from '../../../lib/fasterdom/fasterdom';
-import { getGroupStatus, getUserStatus, isUserOnline } from '../../../global/helpers';
+import { getGroupStatus, getMainUsername, getUserStatus, isUserOnline } from '../../../global/helpers';
 import { getPeerTypeKey, isApiPeerChat } from '../../../global/helpers/peers';
 import { selectPeer, selectUserStatus } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
+import focusNoScroll from '../../../util/focusNoScroll';
 import { buildCollectionByKey } from '../../../util/iteratees';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
 
 import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
+import Island from '../../gili/layout/Island';
 import Checkbox from '../../ui/Checkbox';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import InputText from '../../ui/InputText';
@@ -26,23 +30,24 @@ import Radio from '../../ui/Radio';
 import Avatar from '../Avatar';
 import FullNameTitle from '../FullNameTitle';
 import Icon from '../icons/Icon';
+import PeerChip from '../PeerChip';
 import PickerItem from './PickerItem';
-import PickerSelectedItem from './PickerSelectedItem';
+import PickerSearchField, { type PickerSearchChip } from './PickerSearchField';
 
 import styles from './PickerStyles.module.scss';
 
-type SingleModeProps = {
+type SingleModeProps<CategoryType extends string> = {
   allowMultiple?: false;
   itemInputType?: 'radio';
   selectedId?: string;
   selectedIds?: never; // Help TS to throw an error if this is passed
-  selectedCategory?: CustomPeerType;
+  selectedCategory?: CategoryType;
   selectedCategories?: never;
-  onSelectedCategoryChange?: (category: CustomPeerType) => void;
+  onSelectedCategoryChange?: (category: CategoryType) => void;
   onSelectedIdChange?: (id: string) => void;
 };
 
-type MultipleModeProps = {
+type MultipleModeProps<CategoryType extends string> = {
   allowMultiple: true;
   itemInputType: 'checkbox';
   selectedId?: never;
@@ -50,19 +55,34 @@ type MultipleModeProps = {
   lockedSelectedIds?: string[];
   lockedUnselectedIds?: string[];
   selectedCategory?: never;
-  selectedCategories?: CustomPeerType[];
-  onSelectedCategoriesChange?: (categories: CustomPeerType[]) => void;
+  selectedCategories?: CategoryType[];
+  onSelectedCategoriesChange?: (categories: CategoryType[]) => void;
   onSelectedIdsChange?: (Ids: string[]) => void;
 };
 
-type OwnProps = {
-  className?: string;
-  categories?: UniqueCustomPeer[];
+export type PeerPickerSection = {
+  key: string;
+  title: string;
+  ids: string[];
+};
+
+type ItemIdsProps = {
   itemIds: string[];
+  sections?: undefined;
+};
+
+type SectionsProps = {
+  sections: PeerPickerSection[];
+  itemIds?: undefined;
+};
+
+type OwnProps<CategoryType extends string> = {
+  className?: string;
+  categories?: UniqueCustomPeer<CategoryType>[];
   lockedUnselectedSubtitle?: string;
   filterValue?: string;
   filterPlaceholder?: string;
-  categoryPlaceholderKey?: string;
+  categoryPlaceholderKey?: RegularLangKey;
   notFoundText?: string;
   searchInputId?: string;
   itemClassName?: string;
@@ -73,24 +93,25 @@ type OwnProps = {
   isViewOnly?: boolean;
   withStatus?: boolean;
   withPeerTypes?: boolean;
+  withPeerUsernames?: boolean;
   withDefaultPadding?: boolean;
+  withIslands?: boolean;
+  subheader?: TeactNode;
   onFilterChange?: (value: string) => void;
   onDisabledClick?: (id: string, isSelected: boolean) => void;
   onLoadMore?: () => void;
-} & (SingleModeProps | MultipleModeProps);
-
-// Focus slows down animation, also it breaks transition layout in Chrome
-const FOCUS_DELAY_MS = 500;
+} & (ItemIdsProps | SectionsProps) & (SingleModeProps<CategoryType> | MultipleModeProps<CategoryType>);
 
 const MAX_FULL_ITEMS = 10;
 const ALWAYS_FULL_ITEMS_COUNT = 5;
 
 const ITEM_CLASS_NAME = 'PeerPickerItem';
 
-const PeerPicker = ({
+const PeerPicker = <CategoryType extends string = CustomPeerType>({
   className,
   categories,
-  itemIds,
+  itemIds: itemIdsProp,
+  sections,
   categoryPlaceholderKey,
   filterValue,
   filterPlaceholder,
@@ -106,13 +127,21 @@ const PeerPicker = ({
   itemInputType,
   withStatus,
   withPeerTypes,
+  withPeerUsernames,
   withDefaultPadding,
+  withIslands,
+  subheader,
   onFilterChange,
   onDisabledClick,
   onLoadMore,
   ...optionalProps
-}: OwnProps) => {
-  const lang = useOldLang();
+}: OwnProps<CategoryType>) => {
+  const lang = useLang();
+
+  const itemIds = useMemo(() => {
+    if (itemIdsProp) return itemIdsProp;
+    return sections.flatMap((section) => section.ids);
+  }, [itemIdsProp, sections]);
 
   const allowMultiple = optionalProps.allowMultiple;
   const lockedSelectedIds = allowMultiple ? optionalProps.lockedSelectedIds : undefined;
@@ -133,21 +162,14 @@ const PeerPicker = ({
     return optionalProps.selectedId ? [optionalProps.selectedId] : MEMO_EMPTY_ARRAY;
   }, [allowMultiple, optionalProps.selectedId, optionalProps.selectedIds]);
 
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>();
   const shouldMinimize = selectedIds.length > MAX_FULL_ITEMS;
 
   useEffect(() => {
     if (!isSearchable) return undefined;
-    const timeoutId = window.setTimeout(() => {
-      requestMeasure(() => {
-        inputRef.current?.focus();
-      });
-    }, FOCUS_DELAY_MS);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
+    requestMeasure(() => {
+      focusNoScroll(inputRef.current);
+    });
   }, [isSearchable]);
 
   const lockedSelectedIdsSet = useMemo(() => new Set(lockedSelectedIds), [lockedSelectedIds]);
@@ -233,6 +255,18 @@ const PeerPicker = ({
     onFilterChange?.(value);
   });
 
+  function renderSearchInput() {
+    return (
+      <InputText
+        id={searchInputId}
+        ref={inputRef}
+        value={filterValue}
+        onChange={handleFilterChange}
+        placeholder={filterPlaceholder || lang('SelectChat')}
+      />
+    );
+  }
+
   const [viewportIds, getMore] = useInfiniteScroll(
     onLoadMore, sortedItemIds, Boolean(filterValue),
   );
@@ -244,7 +278,13 @@ const PeerPicker = ({
 
     const peerOrCategory = peer || category;
     if (!peerOrCategory) {
-      if (DEBUG) return <div key={id}>No peer or category with ID {id}</div>;
+      if (DEBUG) {
+        return (
+          <div key={id}>
+            {lang('PeerPickerUnknownPeer', { id })}
+          </div>
+        );
+      }
       return undefined;
     }
 
@@ -256,19 +296,28 @@ const PeerPicker = ({
     const isChecked = category ? selectedCategories?.includes(category.type) : selectedIds.includes(id);
 
     function getInputElement() {
-      if (isLocked) return <Icon name="lock-badge" />;
+      if (isLocked) return <Icon name="lock-filled" />;
       if (itemInputType === 'radio') {
         return <Radio checked={isChecked} disabled={isLocked} onlyInput />;
       }
       if (itemInputType === 'checkbox') {
-        return <Checkbox checked={isChecked} disabled={isLocked} onlyInput />;
+        return <Checkbox checked={isChecked} disabled={isLocked} onlyInput isRound />;
       }
       return undefined;
     }
 
     function getSubtitle() {
       if (isAlwaysUnselected) return [lockedUnselectedSubtitle];
-      if (withStatus && peer) {
+      if (!peer) return undefined;
+
+      if (withPeerUsernames) {
+        const username = getMainUsername(peer);
+        if (username) {
+          return [`@${username}`];
+        }
+      }
+
+      if (withStatus) {
         if (isApiPeerChat(peer)) {
           return [getGroupStatus(lang, peer)];
         }
@@ -279,10 +328,12 @@ const PeerPicker = ({
           buildClassName(isUserOnline(peer, userStatus, true) && styles.onlineStatus),
         ];
       }
-      if (withPeerTypes && peer) {
+
+      if (withPeerTypes) {
         const langKey = getPeerTypeKey(peer);
         return langKey && [lang(langKey)];
       }
+
       return undefined;
     }
 
@@ -307,17 +358,52 @@ const PeerPicker = ({
         ripple
         inputElement={getInputElement()}
         inputPosition="end"
-        // eslint-disable-next-line react/jsx-no-bind
+
         onClick={() => handleItemClick(id)}
-        // eslint-disable-next-line react/jsx-no-bind
+
         onDisabledClick={onDisabledClick && (() => onDisabledClick(id, isAlwaysSelected))}
       />
     );
   }, [
     categoriesByType, forceShowSelf, isViewOnly, itemClassName, itemInputType, lang, lockedSelectedIdsSet,
     lockedUnselectedIdsSet, lockedUnselectedSubtitle, onDisabledClick, selectedCategories, selectedIds,
-    withPeerTypes, withStatus,
+    withPeerTypes, withStatus, withPeerUsernames,
   ]);
+
+  const searchChips = useMemo(() => {
+    if (!withIslands) return undefined;
+
+    const chips: PickerSearchChip[] = [];
+    selectedCategories?.forEach((category) => {
+      chips.push({ key: category, customPeer: categoriesByType[category], canClose: true });
+    });
+    lockedSelectedIds?.forEach((id, i) => {
+      chips.push({
+        key: id,
+        peerId: id,
+        forceShowSelf,
+        isMinimized: shouldMinimize && i < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT,
+      });
+    });
+    unlockedSelectedIds.forEach((id, i) => {
+      chips.push({
+        key: id,
+        peerId: id,
+        forceShowSelf,
+        canClose: true,
+        isMinimized: shouldMinimize
+          && i + (lockedSelectedIds?.length || 0) < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT,
+      });
+    });
+    return chips;
+  }, [
+    withIslands, selectedCategories, lockedSelectedIds, unlockedSelectedIds, categoriesByType, forceShowSelf,
+    shouldMinimize, selectedIds.length,
+  ]);
+
+  const handleSearchFieldChange = useLastCallback((value: string) => {
+    onFilterChange?.(value);
+  });
 
   const beforeChildren = useMemo(() => {
     if (!categories?.length) return undefined;
@@ -330,61 +416,109 @@ const PeerPicker = ({
     );
   }, [categories, categoryPlaceholderKey, lang, renderItem]);
 
+  const renderItems = useCallback(() => {
+    if (!sections) {
+      return viewportIds?.map((id) => renderItem(id));
+    }
+
+    const result: TeactNode[] = [];
+    sections.forEach((section) => {
+      if (section.ids.length === 0) return;
+      result.push(
+        <div key={section.key} className={styles.sectionHeader}>{section.title}</div>,
+      );
+      section.ids.forEach((id) => {
+        result.push(renderItem(id));
+      });
+    });
+    return result;
+  }, [sections, viewportIds, renderItem]);
+
+  const hasContent = sections
+    ? sections.some((s) => s.ids.length > 0)
+    : Boolean(viewportIds?.length);
+
+  const ListWrapper = withIslands ? Island : 'div';
+
+  function renderListWrapper(content: TeactNode) {
+    return withIslands
+      ? <ListWrapper className={styles.islandList}>{content}</ListWrapper>
+      : content;
+  }
+
   return (
     <div className={buildClassName(styles.container, className)}>
       {isSearchable && (
-        <div className={buildClassName(styles.header, 'custom-scroll')} dir={lang.isRtl ? 'rtl' : undefined}>
-          {selectedCategories?.map((category) => (
-            <PickerSelectedItem
-              customPeer={categoriesByType[category]}
-              onClick={handleItemClick}
-              clickArg={category}
-              canClose
-            />
-          ))}
-          {lockedSelectedIds?.map((id, i) => (
-            <PickerSelectedItem
-              peerId={id}
-              isMinimized={shouldMinimize && i < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT}
-              forceShowSelf={forceShowSelf}
-              onClick={handleItemClick}
-              clickArg={id}
-            />
-          ))}
-          {unlockedSelectedIds.map((id, i) => (
-            <PickerSelectedItem
-              peerId={id}
-              isMinimized={
-                shouldMinimize && i + (lockedSelectedIds?.length || 0) < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT
-              }
-              canClose
-              onClick={handleItemClick}
-              clickArg={id}
-            />
-          ))}
-          <InputText
-            id={searchInputId}
-            ref={inputRef}
+        withIslands ? (
+          <PickerSearchField
+            inputRef={inputRef}
+            inputId={searchInputId}
+            className={styles.islandSearch}
             value={filterValue}
-            onChange={handleFilterChange}
             placeholder={filterPlaceholder || lang('SelectChat')}
+            chips={searchChips}
+            onChange={handleSearchFieldChange}
+            onChipClick={handleItemClick}
           />
-        </div>
+        ) : (
+          <div
+            className={buildClassName(styles.header, 'custom-scroll')}
+            dir={lang.isRtl ? 'rtl' : undefined}
+          >
+            {selectedCategories?.map((category) => (
+              <PeerChip
+                className={styles.peerChip}
+                customPeer={categoriesByType[category]}
+                onClick={handleItemClick}
+                clickArg={category}
+                canClose
+              />
+            ))}
+            {lockedSelectedIds?.map((id, i) => (
+              <PeerChip
+                className={styles.peerChip}
+                peerId={id}
+                isMinimized={shouldMinimize && i < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT}
+                forceShowSelf={forceShowSelf}
+                onClick={handleItemClick}
+                clickArg={id}
+              />
+            ))}
+            {unlockedSelectedIds.map((id, i) => (
+              <PeerChip
+                className={styles.peerChip}
+                peerId={id}
+                isMinimized={
+                  shouldMinimize
+                  && i + (lockedSelectedIds?.length || 0) < selectedIds.length - ALWAYS_FULL_ITEMS_COUNT
+                }
+                canClose
+                onClick={handleItemClick}
+                clickArg={id}
+              />
+            ))}
+            {renderSearchInput()}
+          </div>
+        )
       )}
 
-      {viewportIds?.length ? (
-        <InfiniteScroll
-          className={buildClassName(styles.pickerList, withDefaultPadding && styles.padded, 'custom-scroll')}
-          items={viewportIds}
-          itemSelector={`.${ITEM_CLASS_NAME}`}
-          beforeChildren={beforeChildren}
-          onLoadMore={getMore}
-          noScrollRestore={noScrollRestore}
-        >
-          {viewportIds.map((id) => renderItem(id))}
-        </InfiniteScroll>
+      {subheader}
+
+      {hasContent ? (
+        renderListWrapper(
+          <InfiniteScroll
+            className={buildClassName(styles.pickerList, withDefaultPadding && styles.padded, 'custom-scroll')}
+            items={viewportIds}
+            itemSelector={`.${ITEM_CLASS_NAME}`}
+            beforeChildren={beforeChildren}
+            onLoadMore={getMore}
+            noScrollRestore={noScrollRestore}
+          >
+            {renderItems()}
+          </InfiniteScroll>,
+        )
       ) : !isLoading && viewportIds && !viewportIds.length ? (
-        <p className={styles.noResults}>{notFoundText || 'Sorry, nothing found.'}</p>
+        <p className={styles.noResults}>{notFoundText || lang('NothingFound')}</p>
       ) : (
         <Loading />
       )}

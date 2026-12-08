@@ -1,10 +1,8 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo } from '../../lib/teact/teact';
+import { memo, useEffect, useRef } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
 import type { GlobalState } from '../../global/types';
 import type { FolderEditDispatch } from '../../hooks/reducers/useFoldersReducer';
-import type { LeftColumnContent, SettingsScreens } from '../../types';
 
 import { ANIMATION_END_DELAY } from '../../config';
 import buildClassName from '../../util/buildClassName';
@@ -12,8 +10,9 @@ import { ANIMATION_DURATION } from '../story/helpers/ribbonAnimation';
 
 import useForumPanelRender from '../../hooks/useForumPanelRender';
 import useHistoryBack from '../../hooks/useHistoryBack';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
+import useScrolledState from '../../hooks/useScrolledState';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 import useLeftHeaderButtonRtlForumTransition from './main/hooks/useLeftHeaderButtonRtlForumTransition';
 
@@ -23,7 +22,7 @@ import Button from '../ui/Button';
 import DropdownMenu from '../ui/DropdownMenu';
 import MenuItem from '../ui/MenuItem';
 import ChatList from './main/ChatList';
-import ForumPanel from './main/ForumPanel';
+import ForumPanel from './main/forum/ForumPanel';
 
 import './ArchivedChats.scss';
 
@@ -34,24 +33,23 @@ export type OwnProps = {
   isStoryRibbonShown?: boolean;
   onReset: () => void;
   onTopicSearch: NoneToVoidFunction;
-  onSettingsScreenSelect: (screen: SettingsScreens) => void;
   foldersDispatch: FolderEditDispatch;
-  onLeftColumnContentChange: (content: LeftColumnContent) => void;
 };
 
-const ArchivedChats: FC<OwnProps> = ({
+const ArchivedChats = ({
   isActive,
   isForumPanelOpen,
   archiveSettings,
   isStoryRibbonShown,
   onReset,
   onTopicSearch,
-  onSettingsScreenSelect,
-  onLeftColumnContentChange,
   foldersDispatch,
-}) => {
+}: OwnProps) => {
   const { updateArchiveSettings } = getActions();
-  const lang = useOldLang();
+  const containerRef = useRef<HTMLDivElement>();
+  const lang = useLang();
+  const { isAtBeginning, handleScroll, updateScrollState } = useScrolledState();
+  const isScrolled = !isAtBeginning;
 
   useHistoryBack({
     isActive,
@@ -70,7 +68,7 @@ const ArchivedChats: FC<OwnProps> = ({
   const {
     shouldRender: shouldRenderTitle,
     transitionClassNames: titleClassNames,
-  } = useShowTransitionDeprecated(!isForumPanelOpen);
+  } = useShowTransitionDeprecated(!isForumPanelOpen, undefined, undefined, false);
 
   const {
     shouldRenderForumPanel, handleForumPanelAnimationEnd,
@@ -86,25 +84,37 @@ const ArchivedChats: FC<OwnProps> = ({
     isStoryRibbonShown, undefined, undefined, '', false, ANIMATION_DURATION + ANIMATION_END_DELAY,
   );
 
+  useEffect(() => {
+    if (!isActive) return;
+
+    const chatList = containerRef.current?.querySelector<HTMLElement>('.chat-list') ?? undefined;
+    updateScrollState(chatList);
+  }, [isActive, shouldRenderStoryRibbon, updateScrollState]);
+
   return (
-    <div className="ArchivedChats">
-      <div className={buildClassName('left-header', !shouldRenderStoryRibbon && 'left-header-shadow')}>
+    <div ref={containerRef} className="ArchivedChats">
+      <div
+        className={buildClassName(
+          'left-header',
+          !shouldRenderStoryRibbon && isScrolled && 'left-header-shadow',
+        )}
+      >
         {lang.isRtl && <div className="DropdownMenuFiller" />}
         <Button
           round
           size="smaller"
           color="translucent"
           onClick={onReset}
-          ariaLabel="Return to chat list"
+          onFileHoverOpen={onReset}
+          ariaLabel={lang('AriaBackToChatList')}
           className={buildClassName(
             lang.isRtl && 'rtl',
             isForumPanelVisible && lang.isRtl && 'right-aligned',
             shouldDisableDropdownMenuTransitionRef.current && lang.isRtl && 'disable-transition',
           )}
           onTransitionEnd={handleDropdownMenuTransitionEnd}
-        >
-          <i className="icon icon-arrow-left" />
-        </Button>
+          iconName="arrow-left"
+        />
         {shouldRenderTitle && <h3 className={titleClassNames}>{lang('ArchivedChats')}</h3>}
         <div className="story-toggler-wrapper">
           <StoryToggler canShow isArchived />
@@ -116,7 +126,7 @@ const ArchivedChats: FC<OwnProps> = ({
             onTransitionEnd={lang.isRtl ? handleDropdownMenuTransitionEnd : undefined}
           >
             <MenuItem icon="archive-from-main" onClick={handleDisplayArchiveInChats}>
-              {lang('lng_context_archive_to_list')}
+              {lang('ContextArchiveToList')}
             </MenuItem>
           </DropdownMenu>
         )}
@@ -129,16 +139,21 @@ const ArchivedChats: FC<OwnProps> = ({
         )}
       >
         {shouldRenderStoryRibbon && (
-          <StoryRibbon isArchived className="left-header-shadow" isClosing={isStoryRibbonClosing} />
+          <StoryRibbon
+            isArchived
+            className={buildClassName(isScrolled && 'left-header-shadow')}
+            isClosing={isStoryRibbonClosing}
+          />
         )}
         <ChatList
           folderType="archived"
           isActive={isActive}
           isForumPanelOpen={isForumPanelVisible}
-          onSettingsScreenSelect={onSettingsScreenSelect}
-          onLeftColumnContentChange={onLeftColumnContentChange}
+          isMainList
           foldersDispatch={foldersDispatch}
           archiveSettings={archiveSettings}
+          isStoryRibbonShown={isStoryRibbonShown}
+          onScroll={handleScroll}
         />
       </div>
       {shouldRenderForumPanel && (

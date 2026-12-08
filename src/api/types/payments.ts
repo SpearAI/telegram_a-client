@@ -1,15 +1,16 @@
-import type { ApiPremiumSection } from '../../global/types';
+import type { PREMIUM_FEATURE_SECTIONS, STARS_CURRENCY_CODE, TON_CURRENCY_CODE } from '../../config';
 import type { ApiWebDocument } from './bots';
-import type { ApiChat } from './chats';
+import type { ApiChat, ApiPeer } from './chats';
 import type {
   ApiDocument,
   ApiFormattedText,
   ApiInvoice,
   ApiMessageEntity,
   ApiPaymentCredentials,
-  BoughtPaidMedia,
 } from './messages';
-import type { ApiStarsSubscriptionPricing } from './misc';
+import type {
+  ApiInputSavedStarGift, ApiRequestInputSavedStarGift, ApiStarsGiveawayWinnerOption,
+} from './stars';
 import type { StatisticsOverviewPercentage } from './statistics';
 import type { ApiUser } from './users';
 
@@ -116,8 +117,13 @@ export interface ApiReceiptRegular {
 
 export type ApiReceipt = ApiReceiptRegular | ApiReceiptStars;
 
+export type ApiPremiumSection = typeof PREMIUM_FEATURE_SECTIONS[number];
+
+// Video sections can include additional values like 'gifts' that are not premium features
+export type ApiPromoVideoSection = ApiPremiumSection | 'gifts';
+
 export interface ApiPremiumPromo {
-  videoSections: ApiPremiumSection[];
+  videoSections: ApiPromoVideoSection[];
   videos: ApiDocument[];
   statusText: string;
   statusEntities: ApiMessageEntity[];
@@ -160,6 +166,7 @@ export type ApiInputStorePaymentStarsTopup = {
   stars: number;
   currency: string;
   amount: number;
+  spendPurposePeer?: ApiPeer;
 };
 
 export type ApiInputStorePaymentStarsGift = {
@@ -186,32 +193,7 @@ export type ApiInputStorePaymentStarsGiveaway = {
 };
 
 export type ApiInputStorePaymentPurpose = ApiInputStorePaymentGiveaway | ApiInputStorePaymentGiftcode |
-ApiInputStorePaymentStarsTopup | ApiInputStorePaymentStarsGift | ApiInputStorePaymentStarsGiveaway;
-
-export type ApiStarGift = {
-  isLimited?: true;
-  id: string;
-  stickerId: string;
-  stars: number;
-  availabilityRemains?: number;
-  availabilityTotal?: number;
-  starsToConvert: number;
-  isSoldOut?: true;
-  firstSaleDate?: number;
-  lastSaleDate?: number;
-};
-
-export interface ApiUserStarGift {
-  isNameHidden?: boolean;
-  isUnsaved?: boolean;
-  fromId?: string;
-  date: number;
-  gift: ApiStarGift;
-  message?: ApiFormattedText;
-  messageId?: number;
-  starsToConvert?: number;
-  isConverted?: boolean; // Local field, used for Action Message
-}
+  ApiInputStorePaymentStarsTopup | ApiInputStorePaymentStarsGift | ApiInputStorePaymentStarsGiveaway;
 
 export interface ApiPremiumGiftCodeOption {
   users: number;
@@ -298,92 +280,9 @@ export type ApiCheckedGiftCode = {
   giveawayMessageId?: number;
   toId?: string;
   date: number;
-  months: number;
+  days: number;
   usedAt?: number;
 };
-
-export interface ApiStarsTransactionPeerUnsupported {
-  type: 'unsupported';
-}
-
-export interface ApiStarsTransactionPeerAppStore {
-  type: 'appStore';
-}
-
-export interface ApiStarsTransactionPeerPlayMarket {
-  type: 'playMarket';
-}
-
-export interface ApiStarsTransactionPeerPremiumBot {
-  type: 'premiumBot';
-}
-
-export interface ApiStarsTransactionPeerFragment {
-  type: 'fragment';
-}
-
-export interface ApiStarsTransactionPeerAds {
-  type: 'ads';
-}
-
-export interface ApiStarsTransactionPeerPeer {
-  type: 'peer';
-  id: string;
-}
-
-export type ApiStarsTransactionPeer =
-| ApiStarsTransactionPeerUnsupported
-| ApiStarsTransactionPeerAppStore
-| ApiStarsTransactionPeerPlayMarket
-| ApiStarsTransactionPeerPremiumBot
-| ApiStarsTransactionPeerFragment
-| ApiStarsTransactionPeerAds
-| ApiStarsTransactionPeerPeer;
-
-export interface ApiStarsTransaction {
-  id?: string;
-  peer: ApiStarsTransactionPeer;
-  messageId?: number;
-  stars: number;
-  isRefund?: true;
-  isGift?: true;
-  starGift?: ApiStarGift;
-  giveawayPostId?: number;
-  isMyGift?: true; // Used only for outgoing star gift messages
-  isReaction?: true;
-  hasFailed?: true;
-  isPending?: true;
-  date: number;
-  title?: string;
-  description?: string;
-  photo?: ApiWebDocument;
-  extendedMedia?: BoughtPaidMedia[];
-  subscriptionPeriod?: number;
-}
-
-export interface ApiStarsSubscription {
-  id: string;
-  peerId: string;
-  until: number;
-  pricing: ApiStarsSubscriptionPricing;
-  isCancelled?: true;
-  canRefulfill?: true;
-  hasMissingBalance?: true;
-  chatInviteHash?: string;
-}
-
-export interface ApiStarTopupOption {
-  isExtended?: true;
-  stars: number;
-  currency: string;
-  amount: number;
-}
-
-export interface ApiStarsGiveawayWinnerOption {
-  isDefault?: true;
-  users: number;
-  perUserStars: number;
-}
 
 export interface ApiStarGiveawayOption {
   isExtended?: true;
@@ -393,4 +292,266 @@ export interface ApiStarGiveawayOption {
   currency: string;
   amount: number;
   winners: ApiStarsGiveawayWinnerOption[];
+}
+
+export type ApiPaymentStatus = 'paid' | 'failed' | 'pending' | 'cancelled';
+
+/* Used for Invoice UI */
+export type ApiInputInvoiceMessage = {
+  type: 'message';
+  chatId: string;
+  messageId: number;
+  isExtendedMedia?: boolean;
+};
+
+export type ApiInputInvoiceSlug = {
+  type: 'slug';
+  slug: string;
+};
+
+export type ApiInputInvoiceGiveaway = {
+  type: 'giveaway';
+  chatId: string;
+  additionalChannelIds?: string[];
+  isOnlyForNewSubscribers?: boolean;
+  areWinnersVisible?: boolean;
+  prizeDescription?: string;
+  countries?: string[];
+  untilDate: number;
+  currency: string;
+  amount: number;
+  option: ApiPremiumGiftCodeOption;
+};
+
+export type ApiInputInvoicePremiumGiftStars = {
+  type: 'premiumGiftStars';
+  userId: string;
+  months: number;
+  message?: ApiFormattedText;
+};
+
+export type ApiInputInvoiceGiftCode = {
+  type: 'giftcode';
+  userIds: string[];
+  boostChannelId?: string;
+  currency: string;
+  amount: number;
+  option: ApiPremiumGiftCodeOption;
+  message?: ApiFormattedText;
+};
+
+export type ApiInputInvoiceStars = {
+  type: 'stars';
+  stars: number;
+  currency: string;
+  amount: number;
+  spendPurposePeerId?: string;
+};
+
+export type ApiInputInvoiceStarsGift = {
+  type: 'starsgift';
+  userId: string;
+  stars: number;
+  currency: string;
+  amount: number;
+};
+
+export type ApiInputInvoiceStarGift = {
+  type: 'stargift';
+  shouldHideName?: boolean;
+  peerId: string;
+  giftId: string;
+  message?: ApiFormattedText;
+  shouldUpgrade?: true;
+};
+
+export type ApiInputInvoiceStarGiftResale = {
+  type: 'stargiftResale';
+  slug: string;
+  peerId: string;
+  currency: typeof TON_CURRENCY_CODE | typeof STARS_CURRENCY_CODE;
+  shouldShowName?: true;
+  message?: ApiFormattedText;
+};
+
+export type ApiInputInvoiceStarsGiveaway = {
+  type: 'starsgiveaway';
+  chatId: string;
+  additionalChannelIds?: string[];
+  isOnlyForNewSubscribers?: boolean;
+  areWinnersVisible?: boolean;
+  prizeDescription?: string;
+  countries?: string[];
+  untilDate: number;
+  currency: string;
+  amount: number;
+  stars: number;
+  users: number;
+};
+
+export type ApiInputInvoiceChatInviteSubscription = {
+  type: 'chatInviteSubscription';
+  hash: string;
+};
+
+export type ApiInputInvoiceStarGiftUpgrade = {
+  type: 'stargiftUpgrade';
+  inputSavedGift: ApiInputSavedStarGift;
+  shouldKeepOriginalDetails?: true;
+};
+
+export type ApiInputInvoiceStarGiftTransfer = {
+  type: 'stargiftTransfer';
+  inputSavedGift: ApiInputSavedStarGift;
+  recipientId: string;
+};
+
+export type ApiInputInvoiceStarGiftDropOriginalDetails = {
+  type: 'stargiftDropOriginalDetails';
+  inputSavedGift: ApiInputSavedStarGift;
+};
+
+export type ApiInputInvoiceStarGiftPrepaidUpgrade = {
+  type: 'stargiftPrepaidUpgrade';
+  peerId: string;
+  hash: string;
+};
+
+export type ApiInputInvoiceStarGiftAuctionBid = {
+  type: 'stargiftAuctionBid';
+  giftId: string;
+  bidAmount: number;
+  peerId?: string;
+  message?: ApiFormattedText;
+  shouldHideName?: boolean;
+  isUpdateBid?: boolean;
+};
+
+export type ApiInputInvoice = ApiInputInvoiceMessage | ApiInputInvoiceSlug | ApiInputInvoiceGiveaway
+  | ApiInputInvoiceGiftCode | ApiInputInvoicePremiumGiftStars | ApiInputInvoiceStars | ApiInputInvoiceStarsGift
+  | ApiInputInvoiceStarsGiveaway | ApiInputInvoiceStarGift | ApiInputInvoiceChatInviteSubscription
+  | ApiInputInvoiceStarGiftUpgrade | ApiInputInvoiceStarGiftTransfer | ApiInputInvoiceStarGiftResale
+  | ApiInputInvoiceStarGiftDropOriginalDetails | ApiInputInvoiceStarGiftPrepaidUpgrade
+  | ApiInputInvoiceStarGiftAuctionBid;
+
+/* Used for Invoice request */
+export type ApiRequestInputInvoiceMessage = {
+  type: 'message';
+  chat: ApiChat;
+  messageId: number;
+};
+
+export type ApiRequestInputInvoiceSlug = {
+  type: 'slug';
+  slug: string;
+};
+
+export type ApiRequestInputInvoiceGiveaway = {
+  type: 'giveaway';
+  purpose: ApiInputStorePaymentPurpose;
+  option: ApiPremiumGiftCodeOption;
+};
+
+export type ApiRequestInputInvoiceStars = {
+  type: 'stars';
+  purpose: ApiInputStorePaymentPurpose;
+};
+
+export type ApiRequestInputInvoicePremiumGiftStars = {
+  type: 'premiumGiftStars';
+  user: ApiUser;
+  months: number;
+  message?: ApiFormattedText;
+};
+
+export type ApiRequestInputInvoiceStarsGiveaway = {
+  type: 'starsgiveaway';
+  purpose: ApiInputStorePaymentPurpose;
+};
+
+export type ApiRequestInputInvoiceStarGift = {
+  type: 'stargift';
+  shouldHideName?: boolean;
+  peer: ApiPeer;
+  giftId: string;
+  message?: ApiFormattedText;
+  shouldUpgrade?: true;
+};
+
+export type ApiRequestInputInvoiceStarGiftResale = {
+  type: 'stargiftResale';
+  slug: string;
+  peer: ApiPeer;
+  currency: typeof TON_CURRENCY_CODE | typeof STARS_CURRENCY_CODE;
+  shouldShowName?: true;
+  message?: ApiFormattedText;
+};
+
+export type ApiRequestInputInvoiceChatInviteSubscription = {
+  type: 'chatInviteSubscription';
+  hash: string;
+};
+
+export type ApiRequestInputInvoiceStarGiftUpgrade = {
+  type: 'stargiftUpgrade';
+  inputSavedGift: ApiRequestInputSavedStarGift;
+  shouldKeepOriginalDetails?: true;
+};
+
+export type ApiRequestInputInvoiceStarGiftTransfer = {
+  type: 'stargiftTransfer';
+  inputSavedGift: ApiRequestInputSavedStarGift;
+  recipient: ApiPeer;
+};
+
+export type ApiRequestInputInvoiceStarGiftDropOriginalDetails = {
+  type: 'stargiftDropOriginalDetails';
+  inputSavedGift: ApiRequestInputSavedStarGift;
+};
+
+export type ApiRequestInputInvoiceStarGiftPrepaidUpgrade = {
+  type: 'stargiftPrepaidUpgrade';
+  peer: ApiPeer;
+  hash: string;
+};
+
+export type ApiRequestInputInvoiceStarGiftAuctionBid = {
+  type: 'stargiftAuctionBid';
+  giftId: string;
+  bidAmount: number;
+  peer?: ApiPeer;
+  message?: ApiFormattedText;
+  shouldHideName?: boolean;
+  isUpdateBid?: boolean;
+};
+
+export type ApiRequestInputInvoice = ApiRequestInputInvoiceMessage | ApiRequestInputInvoiceSlug
+  | ApiRequestInputInvoiceGiveaway | ApiRequestInputInvoiceStars | ApiRequestInputInvoiceStarsGiveaway
+  | ApiRequestInputInvoiceChatInviteSubscription | ApiRequestInputInvoiceStarGift
+  | ApiRequestInputInvoiceStarGiftUpgrade | ApiRequestInputInvoiceStarGiftTransfer
+  | ApiRequestInputInvoicePremiumGiftStars | ApiRequestInputInvoiceStarGiftResale
+  | ApiRequestInputInvoiceStarGiftDropOriginalDetails | ApiRequestInputInvoiceStarGiftPrepaidUpgrade
+  | ApiRequestInputInvoiceStarGiftAuctionBid;
+
+export interface ApiUniqueStarGiftValueInfo {
+  isLastSaleOnFragment?: true;
+  isValueAverage?: true;
+  currency: string;
+  value: number;
+  initialSaleDate: number;
+  initialSaleStars: number;
+  initialSalePrice: number;
+  lastSaleDate?: number;
+  lastSalePrice?: number;
+  floorPrice?: number;
+  averagePrice?: number;
+  listedCount?: number;
+  fragmentListedCount?: number;
+  fragmentListedUrl?: string;
+}
+
+export interface ApiCurrencyRate {
+  currency: string;
+  // Ratio to USD, which itself always comes as `1`
+  rate: number;
 }

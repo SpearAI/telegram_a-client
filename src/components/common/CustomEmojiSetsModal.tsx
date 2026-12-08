@@ -1,11 +1,9 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo,
   useMemo,
   useRef,
 } from '../../lib/teact/teact';
-import { getGlobal } from '../../lib/teact/teactn';
-import { getActions, withGlobal } from '../../global';
+import { getActions, getGlobal, withGlobal } from '../../global';
 
 import type { ApiSticker } from '../../api/types';
 
@@ -13,8 +11,8 @@ import { selectCanPlayAnimatedEmojis } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
 
 import { useIntersectionObserver } from '../../hooks/useIntersectionObserver';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 
 import Modal from '../ui/Modal';
@@ -31,20 +29,19 @@ type StateProps = {
   canPlayAnimatedEmojis?: boolean;
 };
 
-const CustomEmojiSetsModal: FC<OwnProps & StateProps> = ({
+const CustomEmojiSetsModal = ({
   customEmojiSetIds,
   canPlayAnimatedEmojis,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { openStickerSet } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const customEmojiSets = useMemo(() => {
     return customEmojiSetIds?.map((id) => getGlobal().stickers.setsById[id]);
   }, [customEmojiSetIds]);
 
-  // eslint-disable-next-line no-null/no-null
-  const customEmojiModalRef = useRef<HTMLDivElement>(null);
+  const customEmojiModalRef = useRef<HTMLDivElement>();
   const { observe: observeIntersectionForCovers } = useIntersectionObserver({
     rootRef: customEmojiModalRef, isDisabled: !customEmojiSets,
   });
@@ -64,7 +61,7 @@ const CustomEmojiSetsModal: FC<OwnProps & StateProps> = ({
       className={styles.root}
       onClose={onClose}
       hasCloseButton
-      title={lang('lng_custom_emoji_used_sets')}
+      title={lang('CustomEmojiUsedSets')}
     >
       <div className={buildClassName(styles.sets, 'custom-scroll')} ref={customEmojiModalRef} teactFastList>
         {renderingCustomEmojiSets?.map((customEmojiSet) => {
@@ -85,7 +82,7 @@ const CustomEmojiSetsModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return {
       canPlayAnimatedEmojis: selectCanPlayAnimatedEmojis(global),
     };

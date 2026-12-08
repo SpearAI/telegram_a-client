@@ -1,25 +1,26 @@
-import type { ReactNode } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 
 import type {
   ApiBoostStatistics, ApiChannelMonetizationStatistics,
-  ApiChannelStatistics, ApiGroupStatistics, ApiPostStatistics, StatisticsOverviewItem,
+  ApiChannelStatistics, ApiGroupStatistics, ApiPostStatistics, ApiTypeCurrencyAmount, StatisticsOverviewItem,
 } from '../../../api/types';
+import type { RegularLangKey } from '../../../types/language';
 
+import { TON_CURRENCY_CODE } from '../../../config';
 import buildClassName from '../../../util/buildClassName';
-import { formatFullDate } from '../../../util/dates/dateFormat';
-import { formatInteger, formatIntegerCompact } from '../../../util/textFormat';
+import { convertTonFromNanos } from '../../../util/formatCurrency';
+import { formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
+import { formatInteger, formatIntegerCompact } from '../../../util/text/textFormat';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
-import Icon from '../../common/icons/Icon';
+import GramIcon from '../../common/icons/GramIcon';
 
 import styles from './StatisticsOverview.module.scss';
 
 type OverviewCell = {
   name: string;
-  title: string;
+  title: RegularLangKey;
   isPercentage?: boolean;
   withAbsoluteValue?: boolean;
   isPlain?: boolean;
@@ -28,76 +29,78 @@ type OverviewCell = {
 
 const CHANNEL_OVERVIEW: OverviewCell[][] = [
   [
-    { name: 'followers', title: 'ChannelStats.Overview.Followers' },
-    { name: 'enabledNotifications', title: 'ChannelStats.Overview.EnabledNotifications', isPercentage: true },
+    { name: 'followers', title: 'ChannelStatsOverviewFollowers' },
+    { name: 'enabledNotifications', title: 'ChannelStatsOverviewEnabledNotifications', isPercentage: true },
   ],
   [
-    { name: 'viewsPerPost', title: 'ChannelStats.Overview.ViewsPerPost' },
-    { name: 'viewsPerStory', title: 'ChannelStats.Overview.ViewsPerStory' },
+    { name: 'viewsPerPost', title: 'ChannelStatsOverviewViewsPerPost' },
+    { name: 'viewsPerStory', title: 'ChannelStatsOverviewViewsPerStory' },
   ],
   [
-    { name: 'sharesPerPost', title: 'ChannelStats.Overview.SharesPerPost' },
-    { name: 'sharesPerStory', title: 'ChannelStats.Overview.SharesPerStory' },
+    { name: 'sharesPerPost', title: 'ChannelStatsOverviewSharesPerPost' },
+    { name: 'sharesPerStory', title: 'ChannelStatsOverviewSharesPerStory' },
   ],
   [
-    { name: 'reactionsPerPost', title: 'ChannelStats.Overview.ReactionsPerPost' },
-    { name: 'reactionsPerStory', title: 'ChannelStats.Overview.ReactionsPerStory' },
+    { name: 'reactionsPerPost', title: 'ChannelStatsOverviewReactionsPerPost' },
+    { name: 'reactionsPerStory', title: 'ChannelStatsOverviewReactionsPerStory' },
   ],
 ];
 
 const GROUP_OVERVIEW: OverviewCell[][] = [
   [
-    { name: 'members', title: 'Stats.GroupMembers' },
-    { name: 'messages', title: 'Stats.GroupMessages' },
+    { name: 'members', title: 'StatsGroupMembers' },
+    { name: 'messages', title: 'StatsGroupMessages' },
   ],
   [
-    { name: 'viewers', title: 'Stats.GroupViewers' },
-    { name: 'posters', title: 'Stats.GroupPosters' },
+    { name: 'viewers', title: 'StatsGroupViewers' },
+    { name: 'posters', title: 'StatsGroupPosters' },
   ],
 ];
 
 const MESSAGE_OVERVIEW: OverviewCell[][] = [
   [
-    { name: 'viewsCount', title: 'Stats.Message.Views', isPlain: true },
-    { name: 'publicForwards', title: 'Stats.Message.PublicShares', isPlain: true },
+    { name: 'viewsCount', title: 'StatsMessageViews', isPlain: true },
+    { name: 'publicForwards', title: 'StatsMessagePublicShares', isPlain: true },
   ],
   [
-    { name: 'reactionsCount', title: 'Channel.Stats.Overview.Reactions', isPlain: true },
+    { name: 'reactionsCount', title: 'Reactions', isPlain: true },
     {
-      name: 'forwardsCount', title: 'Stats.Message.PrivateShares', isPlain: true, isApproximate: true,
+      name: 'forwardsCount', title: 'StatsMessagePrivateShares', isPlain: true, isApproximate: true,
     },
   ],
 ];
 
 const STORY_OVERVIEW: OverviewCell[][] = [
   [
-    { name: 'viewsCount', title: 'Channel.Stats.Overview.Views', isPlain: true },
-    { name: 'publicForwards', title: 'PublicShares', isPlain: true },
+    { name: 'viewsCount', title: 'ChannelStatsOverviewViews', isPlain: true },
+    { name: 'publicForwards', title: 'StatsMessagePublicShares', isPlain: true },
   ],
   [
-    { name: 'reactionsCount', title: 'Channel.Stats.Overview.Reactions', isPlain: true },
-    { name: 'forwardsCount', title: 'PrivateShares', isPlain: true },
+    { name: 'reactionsCount', title: 'Reactions', isPlain: true },
+    { name: 'forwardsCount', title: 'StatsMessagePrivateShares', isPlain: true },
   ],
 ];
 
 const BOOST_OVERVIEW: OverviewCell[][] = [
   [
-    { name: 'level', title: 'Stats.Boosts.Level', isPlain: true },
+    { name: 'level', title: 'StatsBoostsLevel', isPlain: true },
     {
       name: 'premiumSubscribers',
-      title: 'Stats.Boosts.PremiumSubscribers',
+      title: 'StatsBoostsPremiumSubscribers',
       isPercentage: true,
       isApproximate: true,
       withAbsoluteValue: true,
     },
   ],
   [
-    { name: 'boosts', title: 'Stats.Boosts.ExistingBoosts', isPlain: true },
-    { name: 'remainingBoosts', title: 'Stats.Boosts.BoostsToLevelUp', isPlain: true },
+    { name: 'boosts', title: 'StatsBoostsExistingBoosts', isPlain: true },
+    { name: 'remainingBoosts', title: 'StatsBoostsBoostsToLevelUp', isPlain: true },
   ],
 ];
 
 type StatisticsType = 'channel' | 'group' | 'message' | 'boost' | 'story' | 'monetization';
+
+const DEFAULT_VALUE = 0;
 
 export type OwnProps = {
   type: StatisticsType;
@@ -105,23 +108,23 @@ export type OwnProps = {
   className?: string;
   isToncoin?: boolean;
   statistics:
-  ApiChannelStatistics |
-  ApiGroupStatistics |
-  ApiPostStatistics |
-  ApiBoostStatistics |
-  ApiChannelMonetizationStatistics;
-  subtitle?: ReactNode;
+    ApiChannelStatistics |
+    ApiGroupStatistics |
+    ApiPostStatistics |
+    ApiBoostStatistics |
+    ApiChannelMonetizationStatistics;
+  subtitle?: React.ReactNode;
 };
 
-const StatisticsOverview: FC<OwnProps> = ({
+const StatisticsOverview = ({
   title,
   type,
   statistics,
   isToncoin,
   className,
   subtitle,
-}) => {
-  const lang = useOldLang();
+}: OwnProps) => {
+  const lang = useLang();
 
   const renderOverviewItemValue = ({ change, percentage }: StatisticsOverviewItem) => {
     if (!change) {
@@ -132,37 +135,50 @@ const StatisticsOverview: FC<OwnProps> = ({
 
     return (
       <span className={buildClassName(styles.value, isChangeNegative && styles.negative)}>
-        {isChangeNegative ? `-${formatIntegerCompact(Math.abs(change))}` : `+${formatIntegerCompact(change)}`}
+        {isChangeNegative
+          ? `-${formatIntegerCompact(lang, Math.abs(change))}`
+          : `+${formatIntegerCompact(lang, change)}`}
         {percentage && (
           <>
             {' '}
-            ({percentage}%)
+            (
+            {percentage}
+            %)
           </>
         )}
       </span>
     );
   };
 
-  const renderBalanceCell = (balance: number, usdRate: number, text: string) => {
+  const renderBalanceCell = (balance: number, usdRate: number, text: RegularLangKey) => {
     const [integerTonPart, decimalTonPart] = balance.toFixed(4).split('.');
     const [integerUsdPart, decimalUsdPart] = (balance * usdRate).toFixed(2).split('.');
     return (
       <div>
-        <Icon className={styles.toncoin} name="toncoin" />
+        <GramIcon className={styles.toncoin} />
         <b className={styles.tableValue}>
-          {integerTonPart}<span className={styles.decimalPart}>.{decimalTonPart}</span>
+          {integerTonPart}
+          <span className={styles.decimalPart}>
+            .
+            {decimalTonPart}
+          </span>
         </b>
         {' '}
         <span className={styles.tableHeading}>
-          ≈ ${integerUsdPart}<span className={styles.decimalUsdPart}>.{decimalUsdPart}</span>
+          ≈ $
+          {integerUsdPart}
+          <span className={styles.decimalUsdPart}>
+            .
+            {decimalUsdPart}
+          </span>
         </span>
         <h3 className={styles.tableHeading}>{lang(text)}</h3>
       </div>
     );
   };
 
-  const { period } = (statistics as ApiGroupStatistics);
-  const { balances, usdRate } = (statistics as ApiChannelMonetizationStatistics);
+  const { period } = statistics as ApiGroupStatistics;
+  const { balances, usdRate } = statistics as ApiChannelMonetizationStatistics;
 
   const schema = getSchemaByType(type);
 
@@ -177,7 +193,10 @@ const StatisticsOverview: FC<OwnProps> = ({
 
         {period && (
           <div className={styles.caption}>
-            {formatFullDate(lang, period.minDate * 1000)} — {formatFullDate(lang, period.maxDate * 1000)}
+            {formatDateTime(lang, secondsToDate(period.minDate), { date: 'numeric' })}
+            {' '}
+            —
+            {formatDateTime(lang, secondsToDate(period.maxDate), { date: 'numeric' })}
           </div>
         )}
       </div>
@@ -186,21 +205,33 @@ const StatisticsOverview: FC<OwnProps> = ({
         {isToncoin ? (
           <tr>
             <td className={styles.tableCell}>
-              {renderBalanceCell(balances?.availableBalance || 0, usdRate || 0, 'lng_channel_earn_available')}
-              {renderBalanceCell(balances?.currentBalance || 0, usdRate || 0, 'lng_channel_earn_reward')}
-              {renderBalanceCell(balances?.overallRevenue || 0, usdRate || 0, 'lng_channel_earn_total')}
+              {renderBalanceCell(
+                convertBalanceToGrams(balances?.availableBalance),
+                usdRate || 0,
+                'ChannelEarnAvailable',
+              )}
+              {renderBalanceCell(
+                convertBalanceToGrams(balances?.currentBalance),
+                usdRate || 0,
+                'ChannelEarnReward',
+              )}
+              {renderBalanceCell(
+                convertBalanceToGrams(balances?.overallRevenue),
+                usdRate || 0,
+                'ChannelEarnTotal',
+              )}
             </td>
           </tr>
         ) : schema.map((row) => (
           <tr>
             {row.map((cell: OverviewCell) => {
-              const field = (statistics as any)[cell.name];
+              const field = (statistics as any)?.[cell.name];
 
               if (cell.isPlain) {
                 return (
                   <td className={styles.tableCell}>
                     <b className={styles.tableValue}>
-                      {`${cell.isApproximate ? '≈' : ''}${formatInteger(field)}`}
+                      {`${cell.isApproximate ? '≈ ' : ''}${formatInteger(field ?? DEFAULT_VALUE)}`}
                     </b>
                     <h3 className={styles.tableHeading}>{lang(cell.title)}</h3>
                   </td>
@@ -208,15 +239,19 @@ const StatisticsOverview: FC<OwnProps> = ({
               }
 
               if (cell.isPercentage) {
+                const part = field?.part ?? DEFAULT_VALUE;
+                const percentage = field?.percentage ?? DEFAULT_VALUE;
+
                 return (
                   <td className={styles.tableCell}>
                     {cell.withAbsoluteValue && (
                       <span className={styles.tableValue}>
-                        {`${cell.isApproximate ? '≈' : ''}${formatInteger(field.part)}`}
+                        {`${cell.isApproximate ? '≈ ' : ''}${formatInteger(part)}`}
                       </span>
                     )}
                     <span className={cell.withAbsoluteValue ? styles.tableSecondaryValue : styles.tableValue}>
-                      {field.percentage}%
+                      {percentage}
+                      %
                     </span>
                     <h3 className={styles.tableHeading}>{lang(cell.title)}</h3>
                   </td>
@@ -226,7 +261,7 @@ const StatisticsOverview: FC<OwnProps> = ({
               return (
                 <td className={styles.tableCell}>
                   <b className={styles.tableValue}>
-                    {formatIntegerCompact(field.current)}
+                    {formatIntegerCompact(lang, field?.current ?? DEFAULT_VALUE)}
                   </b>
                   {' '}
                   {renderOverviewItemValue(field)}
@@ -242,6 +277,10 @@ const StatisticsOverview: FC<OwnProps> = ({
     </div>
   );
 };
+
+function convertBalanceToGrams(balance?: ApiTypeCurrencyAmount) {
+  return balance?.currency === TON_CURRENCY_CODE ? convertTonFromNanos(balance.amount) : 0;
+}
 
 function getSchemaByType(type: StatisticsType) {
   switch (type) {

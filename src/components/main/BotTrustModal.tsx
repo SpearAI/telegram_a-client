@@ -1,6 +1,5 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useCallback, useMemo, useState,
+import {
+  memo, useCallback, useEffect, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
@@ -9,7 +8,7 @@ import type { ApiUser } from '../../api/types';
 import { getUserFullName } from '../../global/helpers';
 import renderText from '../common/helpers/renderText';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import Checkbox from '../ui/Checkbox';
 import ConfirmDialog from '../ui/ConfirmDialog';
@@ -20,33 +19,29 @@ export type OwnProps = {
   shouldRequestWriteAccess?: boolean;
 };
 
-const BotTrustModal: FC<OwnProps> = ({ bot, type, shouldRequestWriteAccess }) => {
+const BotTrustModal = ({ bot, type, shouldRequestWriteAccess }: OwnProps) => {
   const { cancelBotTrustRequest, markBotTrusted } = getActions();
 
-  const [isWriteAllowed, setIsWriteAllowed] = useState(shouldRequestWriteAccess || false);
+  const [isWriteAllowed, setIsWriteAllowed] = useState(false);
 
-  const lang = useOldLang();
+  const lang = useLang();
+
+  useEffect(() => {
+    if (bot) setIsWriteAllowed(false);
+  }, [bot]);
 
   const handleBotTrustAccept = useCallback(() => {
-    markBotTrusted({ botId: bot!.id, isWriteAllowed });
-  }, [markBotTrusted, isWriteAllowed, bot]);
+    markBotTrusted({ botId: bot!.id, isWriteAllowed: Boolean(shouldRequestWriteAccess) && isWriteAllowed });
+  }, [markBotTrusted, isWriteAllowed, bot, shouldRequestWriteAccess]);
 
   const handleBotTrustDecline = useCallback(() => {
     cancelBotTrustRequest();
   }, []);
 
-  const title = type === 'game' ? lang('AppName') : lang('BotOpenPageTitle');
-  const text = useMemo(() => {
-    switch (type) {
-      case 'game':
-        return lang('BotPermissionGameAlert', getUserFullName(bot));
-      case 'webApp':
-        return lang('BotOpenPageMessage', getUserFullName(bot));
-      case 'botApp':
-      default:
-        return lang('BotWebViewStartPermission');
-    }
-  }, [bot, type, lang]);
+  const title = type === 'game' ? lang('Telegram') : lang('BotOpenPageTitle');
+  const text = useMemo(() => (
+    lang(type === 'game' ? 'BotPermissionGameAlert' : 'BotOpenPageMessage', { bot: getUserFullName(lang, bot) })
+  ), [bot, type, lang]);
 
   return (
     <ConfirmDialog
@@ -61,7 +56,7 @@ const BotTrustModal: FC<OwnProps> = ({ bot, type, shouldRequestWriteAccess }) =>
           className="dialog-checkbox"
           checked={isWriteAllowed}
           label={renderText(
-            lang('WebApp.AddToAttachmentAllowMessages', bot?.firstName),
+            lang('WebAppAddToAttachmentAllowMessages', { user: bot?.firstName }),
             ['simple_markdown'],
           )}
           onCheck={setIsWriteAllowed}

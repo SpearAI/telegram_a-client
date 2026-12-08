@@ -1,18 +1,17 @@
 import type { ChangeEvent } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 
-import type { ApiPremiumGiftCodeOption, ApiPremiumGiftOption } from '../../../api/types';
+import type { ApiPremiumGiftCodeOption, ApiPremiumSubscriptionOption } from '../../../api/types';
 
 import buildClassName from '../../../util/buildClassName';
-import { formatCurrency } from '../../../util/formatCurrency';
+import { formatCurrencyAsString } from '../../../util/formatCurrency';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import styles from './PremiumSubscriptionOption.module.scss';
 
 type OwnProps = {
-  option: ApiPremiumGiftOption | ApiPremiumGiftCodeOption;
+  option: ApiPremiumSubscriptionOption | ApiPremiumGiftCodeOption;
   isGiveaway?: boolean;
   checked?: boolean;
   fullMonthlyAmount?: number;
@@ -20,11 +19,11 @@ type OwnProps = {
   onChange: (month: number) => void;
 };
 
-const PremiumSubscriptionOption: FC<OwnProps> = ({
+const PremiumSubscriptionOption = ({
   option, checked, fullMonthlyAmount,
   onChange, className, isGiveaway,
-}) => {
-  const lang = useOldLang();
+}: OwnProps) => {
+  const lang = useLang();
 
   const {
     months, amount, currency,
@@ -67,18 +66,19 @@ const PremiumSubscriptionOption: FC<OwnProps> = ({
           {Boolean(discount) && (
             <span
               className={buildClassName(styles.giveawayDiscount, styles.discount)}
-              title={lang('GiftDiscount')}
-            > &minus;{discount}%
+              title={lang('GiftDiscount', { percent: discount })}
+            >
+              {lang('GiftDiscount', { percent: discount })}
             </span>
           )}
-          {lang('Months', months)}
+          {lang('Months', { count: months }, { pluralValue: months })}
         </div>
         <div className={styles.perMonth}>
-          {(isGiveaway || isUserCountPlural) ? `${formatCurrency(amount, currency, lang.code)} x ${users!}`
-            : lang('PricePerMonth', formatCurrency(perMonth, currency, lang.code))}
+          {(isGiveaway || isUserCountPlural) ? `${formatCurrencyAsString(amount, currency, lang.code)} x ${users!}`
+            : lang('PricePerMonth', { amount: formatCurrencyAsString(perMonth, currency, lang.code) })}
         </div>
         <div className={styles.amount}>
-          {formatCurrency(amount, currency, lang.code)}
+          {formatCurrencyAsString(amount, currency, lang.code)}
         </div>
       </div>
     </label>

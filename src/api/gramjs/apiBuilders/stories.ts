@@ -5,6 +5,7 @@ import type {
   ApiMediaAreaCoordinates,
   ApiStealthMode,
   ApiStory,
+  ApiStoryAlbum,
   ApiStoryForwardInfo,
   ApiStoryView,
   ApiStoryViews,
@@ -14,8 +15,10 @@ import type {
 } from '../../types';
 
 import { buildCollectionByCallback, omitUndefined } from '../../../util/iteratees';
-import { buildPrivacyRules } from './common';
-import { buildGeoPoint, buildMessageMediaContent, buildMessageTextContent } from './messageContent';
+import { addDocumentToLocalDb, addPhotoToLocalDb } from '../helpers/localDb';
+import { buildApiPhoto, buildPrivacyRules } from './common';
+import { buildApiAudioFromDocument } from './media';
+import { buildApiDocument, buildGeoPoint, buildMessageMediaContent, buildMessageTextContent } from './messageContent';
 import { buildApiMessage } from './messages';
 import { buildApiPeerId, getApiChatIdFromMtpPeer } from './peers';
 import { buildApiReaction, buildReactionCount } from './reactions';
@@ -47,7 +50,7 @@ export function buildApiStory(peerId: string, story: GramJs.TypeStoryItem): ApiT
     edited, pinned, expireDate, id, date, caption,
     entities, media, privacy, views,
     public: isPublic, noforwards, closeFriends, contacts, selectedContacts,
-    mediaAreas, sentReaction, out, fwdFrom, fromId,
+    mediaAreas, sentReaction, out, fwdFrom, fromId, music,
   } = story;
 
   const content: MediaContent = {
@@ -80,6 +83,7 @@ export function buildApiStory(peerId: string, story: GramJs.TypeStoryItem): ApiT
     sentReaction: reaction,
     forwardInfo: fwdFrom && buildApiStoryForwardInfo(fwdFrom),
     fromId: fromId && getApiChatIdFromMtpPeer(fromId),
+    music: music instanceof GramJs.Document ? buildApiAudioFromDocument(music) : undefined,
   });
 }
 
@@ -150,7 +154,7 @@ export function buildApiStealthMode(stealthMode: GramJs.TypeStoriesStealthMode):
   };
 }
 
-function buildApiMediaAreaCoordinates(coordinates: GramJs.TypeMediaAreaCoordinates): ApiMediaAreaCoordinates {
+export function buildApiMediaAreaCoordinates(coordinates: GramJs.TypeMediaAreaCoordinates): ApiMediaAreaCoordinates {
   const {
     x, y, w, h, rotation, radius,
   } = coordinates;
@@ -166,36 +170,37 @@ function buildApiMediaAreaCoordinates(coordinates: GramJs.TypeMediaAreaCoordinat
 }
 
 export function buildApiMediaArea(area: GramJs.TypeMediaArea): ApiMediaArea | undefined {
+  const coordinates = buildApiMediaAreaCoordinates(area.coordinates);
   if (area instanceof GramJs.MediaAreaVenue) {
-    const { geo, title, coordinates } = area;
+    const { geo, title } = area;
     const point = buildGeoPoint(geo);
 
     if (!point) return undefined;
 
     return {
       type: 'venue',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       geo: point,
       title,
     };
   }
 
   if (area instanceof GramJs.MediaAreaGeoPoint) {
-    const { geo, coordinates } = area;
+    const { geo } = area;
     const point = buildGeoPoint(geo);
 
     if (!point) return undefined;
 
     return {
       type: 'geoPoint',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       geo: point,
     };
   }
 
   if (area instanceof GramJs.MediaAreaSuggestedReaction) {
     const {
-      coordinates, reaction, dark, flipped,
+      reaction, dark, flipped,
     } = area;
 
     const apiReaction = buildApiReaction(reaction);
@@ -205,7 +210,7 @@ export function buildApiMediaArea(area: GramJs.TypeMediaArea): ApiMediaArea | un
 
     return {
       type: 'suggestedReaction',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       reaction: apiReaction,
       ...(dark && { isDark: true }),
       ...(flipped && { isFlipped: true }),
@@ -213,37 +218,47 @@ export function buildApiMediaArea(area: GramJs.TypeMediaArea): ApiMediaArea | un
   }
 
   if (area instanceof GramJs.MediaAreaChannelPost) {
-    const { coordinates, channelId, msgId } = area;
+    const { channelId, msgId } = area;
 
     return {
       type: 'channelPost',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       channelId: buildApiPeerId(channelId, 'channel'),
       messageId: msgId,
     };
   }
 
   if (area instanceof GramJs.MediaAreaUrl) {
-    const { coordinates, url } = area;
+    const { url } = area;
 
     return {
       type: 'url',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       url,
     };
   }
 
   if (area instanceof GramJs.MediaAreaWeather) {
     const {
-      coordinates, emoji, temperatureC, color,
+      emoji, temperatureC, color,
     } = area;
 
     return {
       type: 'weather',
-      coordinates: buildApiMediaAreaCoordinates(coordinates),
+      coordinates,
       emoji,
       temperatureC,
       color,
+    };
+  }
+
+  if (area instanceof GramJs.MediaAreaStarGift) {
+    const { slug } = area;
+
+    return {
+      type: 'uniqueGift',
+      coordinates,
+      slug,
     };
   }
 
@@ -266,5 +281,25 @@ export function buildApiStoryForwardInfo(forwardHeader: GramJs.TypeStoryFwdHeade
     fromPeerId: from && getApiChatIdFromMtpPeer(from),
     fromName,
     isModified: modified,
+  };
+}
+
+export function buildApiStoryAlbum(album: GramJs.StoryAlbum): ApiStoryAlbum {
+  const {
+    albumId, title, iconPhoto, iconVideo,
+  } = album;
+
+  if (iconPhoto) {
+    addPhotoToLocalDb(iconPhoto);
+  }
+  if (iconVideo) {
+    addDocumentToLocalDb(iconVideo);
+  }
+
+  return {
+    albumId,
+    title,
+    iconPhoto: iconPhoto && iconPhoto instanceof GramJs.Photo ? buildApiPhoto(iconPhoto) : undefined,
+    iconVideo: iconVideo ? buildApiDocument(iconVideo) : undefined,
   };
 }

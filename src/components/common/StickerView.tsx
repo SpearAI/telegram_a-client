@@ -1,5 +1,5 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useMemo, useRef } from '../../lib/teact/teact';
+import type { ElementRef } from '../../lib/teact/teact';
+import { memo, useMemo, useRef } from '../../lib/teact/teact';
 import { getGlobal } from '../../global';
 
 import type { ApiSticker } from '../../api/types';
@@ -7,18 +7,19 @@ import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 
 import { getStickerMediaHash } from '../../global/helpers';
 import { selectIsAlwaysHighPriorityEmoji } from '../../global/selectors';
+import { IS_ANDROID, IS_IOS, IS_WEBM_SUPPORTED } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
 import * as mediaLoader from '../../util/mediaLoader';
-import { IS_ANDROID, IS_IOS, IS_WEBM_SUPPORTED } from '../../util/windowEnvironment';
 
+import useThumbnail from '../../hooks/media/useThumbnail';
 import useColorFilter from '../../hooks/stickers/useColorFilter';
 import useCoordsInSharedCanvas from '../../hooks/useCoordsInSharedCanvas';
 import useFlag from '../../hooks/useFlag';
 import { useIsIntersecting } from '../../hooks/useIntersectionObserver';
+import useLastCallback from '../../hooks/useLastCallback';
 import useMedia from '../../hooks/useMedia';
 import useMediaTransition from '../../hooks/useMediaTransition';
 import useMountAfterHeavyAnimation from '../../hooks/useMountAfterHeavyAnimation';
-import useThumbnail from '../../hooks/useThumbnail';
 import useUniqueId from '../../hooks/useUniqueId';
 import useDevicePixelRatio from '../../hooks/window/useDevicePixelRatio';
 
@@ -28,7 +29,7 @@ import AnimatedSticker from './AnimatedSticker';
 import styles from './StickerView.module.scss';
 
 type OwnProps = {
-  containerRef: React.RefObject<HTMLDivElement>;
+  containerRef: ElementRef<HTMLDivElement>;
   sticker: ApiSticker;
   thumbClassName?: string;
   fullMediaHash?: string;
@@ -39,24 +40,27 @@ type OwnProps = {
   loopLimit?: number;
   shouldLoop?: boolean;
   shouldPreloadPreview?: boolean;
+  skipPreview?: boolean;
   forceAlways?: boolean;
   forceOnHeavyAnimation?: boolean;
   observeIntersectionForLoading?: ObserveFn;
   observeIntersectionForPlaying?: ObserveFn;
   noLoad?: boolean;
   noPlay?: boolean;
+  forceAnimatedStickerOnEnd?: boolean;
   noVideoOnMobile?: boolean;
   withSharedAnimation?: boolean;
-  sharedCanvasRef?: React.RefObject<HTMLCanvasElement>;
   withTranslucentThumb?: boolean; // With shared canvas thumbs are opaque by default to provide better transition effect
   onVideoEnded?: AnyToVoidFunction;
   onAnimatedStickerLoop?: AnyToVoidFunction;
+  onAnimatedStickerFrame?: (frame: number) => void;
+  onAnimatedStickerLoad?: AnyToVoidFunction;
 };
 
 const SHARED_PREFIX = 'shared';
 const STICKER_SIZE = 24;
 
-const StickerView: FC<OwnProps> = ({
+const StickerView = ({
   containerRef,
   sticker,
   thumbClassName,
@@ -68,6 +72,7 @@ const StickerView: FC<OwnProps> = ({
   loopLimit,
   shouldLoop = false,
   shouldPreloadPreview,
+  skipPreview,
   forceAlways,
   forceOnHeavyAnimation,
   observeIntersectionForLoading,
@@ -75,12 +80,14 @@ const StickerView: FC<OwnProps> = ({
   noLoad,
   noPlay,
   noVideoOnMobile,
+  forceAnimatedStickerOnEnd,
   withSharedAnimation,
   withTranslucentThumb,
-  sharedCanvasRef,
   onVideoEnded,
   onAnimatedStickerLoop,
-}) => {
+  onAnimatedStickerFrame,
+  onAnimatedStickerLoad,
+}: OwnProps) => {
   const {
     id, isLottie, stickerSetInfo, emoji,
   } = sticker;
@@ -94,6 +101,7 @@ const StickerView: FC<OwnProps> = ({
   const previewMediaHash = getStickerMediaHash(sticker, 'preview');
 
   const dpr = useDevicePixelRatio();
+  const randomIdPrefix = useUniqueId();
 
   const filterStyle = useColorFilter(customColor);
 
@@ -110,45 +118,57 @@ const StickerView: FC<OwnProps> = ({
   }
 
   const cachedPreview = mediaLoader.getFromMemory(previewMediaHash);
-  const isReadyToMountFullMedia = useMountAfterHeavyAnimation(hasIntersectedForPlayingRef.current);
-  const shouldForcePreview = isUnsupportedVideo || (isStatic ? isSmall : noPlay);
-  const shouldLoadPreview = !customColor && !cachedPreview && (!isReadyToMountFullMedia || shouldForcePreview);
+  const isMountedAfterHeavyAnimation = useMountAfterHeavyAnimation(hasIntersectedForPlayingRef.current);
+  const isReadyToMountFullMedia = forceOnHeavyAnimation
+    ? hasIntersectedForPlayingRef.current
+    : isMountedAfterHeavyAnimation;
+  const shouldForcePreview = !skipPreview && (isUnsupportedVideo || (isStatic ? isSmall : noPlay));
+  const shouldLoadPreview = !skipPreview && (!customColor || shouldForcePreview) && !cachedPreview
+    && (!isReadyToMountFullMedia || shouldForcePreview);
   const previewMediaData = useMedia(previewMediaHash, !shouldLoadPreview);
-  const withPreview = shouldLoadPreview || cachedPreview;
+  const withPreview = !skipPreview && (shouldLoadPreview || cachedPreview);
+  const fullMediaHashForLoad = fullMediaHash || getStickerMediaHash(sticker, 'inline');
 
-  const shouldSkipFullMedia = Boolean(shouldForcePreview || (
-    fullMediaHash === previewMediaHash && (cachedPreview || previewMediaData)
+  const shouldSkipLoadingFullMedia = Boolean(shouldForcePreview || (
+    fullMediaHashForLoad === previewMediaHash && (cachedPreview || previewMediaData)
   ));
-  const fullMediaData = useMedia(fullMediaHash || `sticker${id}`, !shouldLoad || shouldSkipFullMedia);
-  const shouldRenderFullMedia = isReadyToMountFullMedia && !shouldSkipFullMedia && fullMediaData && !isVideoBroken;
+  const fullMediaData = useMedia(fullMediaHashForLoad, !shouldLoad || shouldSkipLoadingFullMedia);
+  const shouldRenderFullMedia = isReadyToMountFullMedia && Boolean(fullMediaData) && !isVideoBroken;
   const [isPlayerReady, markPlayerReady] = useFlag();
   const isFullMediaReady = shouldRenderFullMedia && (isStatic || isPlayerReady);
 
-  const thumbDataUri = useThumbnail(sticker);
-  const thumbData = cachedPreview || previewMediaData || thumbDataUri;
+  const thumbDataUri = useThumbnail(sticker.thumbnail);
+  const thumbData = !skipPreview ? (cachedPreview || previewMediaData || thumbDataUri) : undefined;
+  // Only Lottie animations draw on the shared canvas
+  const { sharedCanvasRef, coords } = useCoordsInSharedCanvas(containerRef, !isLottie);
   const isThumbOpaque = sharedCanvasRef && !withTranslucentThumb;
 
   const noCrossTransition = Boolean(isLottie && withPreview);
-  const thumbRef = useMediaTransition<HTMLImageElement>(thumbData && !isFullMediaReady, {
+  const { ref: thumbRef } = useMediaTransition<HTMLImageElement>({
+    hasMediaData: Boolean(thumbData && !isFullMediaReady),
     noCloseTransition: noCrossTransition,
   });
-  const fullMediaRef = useMediaTransition<HTMLElement>(isFullMediaReady, {
+  const { ref: fullMediaRef } = useMediaTransition<HTMLElement>({
+    hasMediaData: isFullMediaReady,
     noOpenTransition: noCrossTransition,
   });
-
-  const coords = useCoordsInSharedCanvas(containerRef, sharedCanvasRef);
 
   // Preload preview for Message Input and local message
   useMedia(previewMediaHash, !shouldLoad || !shouldPreloadPreview);
 
-  const randomIdPrefix = useUniqueId();
   const renderId = useMemo(() => ([
     (withSharedAnimation ? SHARED_PREFIX : randomIdPrefix),
     id,
     size,
     (withSharedAnimation ? customColor : undefined),
     dpr,
-  ].filter(Boolean).join('_')), [customColor, dpr, id, randomIdPrefix, size, withSharedAnimation]);
+  ].filter(Boolean).join('_')
+  ), [id, size, customColor, dpr, withSharedAnimation, randomIdPrefix]);
+
+  const handleAnimatedStickerLoad = useLastCallback(() => {
+    onAnimatedStickerLoad?.();
+    markPlayerReady();
+  });
 
   return (
     <>
@@ -168,7 +188,7 @@ const StickerView: FC<OwnProps> = ({
       />
       {shouldRenderFullMedia && (isLottie ? (
         <AnimatedSticker
-          ref={fullMediaRef as React.RefObject<HTMLDivElement>}
+          ref={fullMediaRef as ElementRef<HTMLDivElement>}
           key={renderId}
           renderId={renderId}
           size={size}
@@ -179,20 +199,22 @@ const StickerView: FC<OwnProps> = ({
           )}
           tgsUrl={fullMediaData}
           play={shouldPlay}
+          seekToEnd={forceAnimatedStickerOnEnd}
           noLoop={!shouldLoop}
           forceOnHeavyAnimation={forceAlways || forceOnHeavyAnimation}
           forceAlways={forceAlways}
           isLowPriority={isSmall && !selectIsAlwaysHighPriorityEmoji(getGlobal(), stickerSetInfo)}
           sharedCanvas={sharedCanvasRef?.current || undefined}
           sharedCanvasCoords={coords}
-          onLoad={markPlayerReady}
+          onLoad={handleAnimatedStickerLoad}
           onLoop={onAnimatedStickerLoop}
           onEnded={onAnimatedStickerLoop}
+          onFrame={onAnimatedStickerFrame}
           color={customColor}
         />
       ) : isVideo ? (
         <OptimizedVideo
-          ref={fullMediaRef as React.RefObject<HTMLVideoElement>}
+          ref={fullMediaRef as ElementRef<HTMLVideoElement>}
           canPlay={shouldPlay}
           className={buildClassName(styles.media, fullMediaClassName, 'sticker-media')}
           src={fullMediaData}
@@ -208,7 +230,7 @@ const StickerView: FC<OwnProps> = ({
         />
       ) : (
         <img
-          ref={fullMediaRef as React.RefObject<HTMLImageElement>}
+          ref={fullMediaRef as ElementRef<HTMLImageElement>}
           className={buildClassName(styles.media, fullMediaClassName, 'sticker-media')}
           src={fullMediaData}
           alt={emoji}

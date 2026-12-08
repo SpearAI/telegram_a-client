@@ -1,14 +1,15 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect,
   useRef, useState,
 } from '../../lib/teact/teact';
 
+import { requestMeasure } from '../../lib/fasterdom/fasterdom';
+import { IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
+import focusNoScroll from '../../util/focusNoScroll';
 import { CardType, detectCardType } from '../common/helpers/detectCardType';
 import { formatCardNumber } from '../middle/helpers/inputFormatters';
 
-import useFocusAfterAnimation from '../../hooks/useFocusAfterAnimation';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import InputText from '../ui/InputText';
 
@@ -24,14 +25,22 @@ export type OwnProps = {
   value: string;
   error?: string;
   onChange: (value: string) => void;
+  isActive?: boolean;
 };
 
-const CardInput : FC<OwnProps> = ({ value, error, onChange }) => {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const cardNumberRef = useRef<HTMLInputElement>(null);
+const CardInput = ({ value, error, onChange, isActive }: OwnProps) => {
+  const lang = useLang();
+  const cardNumberRef = useRef<HTMLInputElement>();
 
-  useFocusAfterAnimation(cardNumberRef);
+  useEffect(() => {
+    if (!isActive || IS_TOUCH_ENV) {
+      return;
+    }
+
+    requestMeasure(() => {
+      focusNoScroll(cardNumberRef.current);
+    });
+  }, [isActive]);
 
   const [cardType, setCardType] = useState<number>(CardType.Default);
   useEffect(() => {
@@ -62,6 +71,7 @@ const CardInput : FC<OwnProps> = ({ value, error, onChange }) => {
         tabIndex={0}
         maxLength={CARD_NUMBER_MAX_LENGTH}
         teactExperimentControlled
+        testId="payment-card-number"
       />
       <span className="right-addon">{cardIcon}</span>
     </div>

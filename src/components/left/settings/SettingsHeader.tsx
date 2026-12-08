@@ -1,52 +1,51 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useMemo, useState,
-} from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
+import type { Signal } from '../../../util/signals';
 import { SettingsScreens } from '../../../types';
 
 import useAppLayout from '../../../hooks/useAppLayout';
+import useLang from '../../../hooks/useLang';
 import useMultiClick from '../../../hooks/useMultiClick';
-import useOldLang from '../../../hooks/useOldLang';
 
 import Button from '../../ui/Button';
-import ConfirmDialog from '../../ui/ConfirmDialog';
 import DropdownMenu from '../../ui/DropdownMenu';
 import MenuItem from '../../ui/MenuItem';
+import SettingsSearchInput from './search/SettingsSearchInput';
 
 type OwnProps = {
   currentScreen: SettingsScreens;
   editedFolderId?: number;
+  hasProfileBackground?: boolean;
+  searchSessionId: number;
+  getSearchQuery: Signal<string>;
   onReset: () => void;
-  onScreenSelect: (screen: SettingsScreens) => void;
+  onSearchOpen: NoneToVoidFunction;
+  onSearchQueryChange: (query: string) => void;
 };
 
-const SettingsHeader: FC<OwnProps> = ({
+const SettingsHeader = ({
   currentScreen,
   editedFolderId,
+  hasProfileBackground,
+  searchSessionId,
+  getSearchQuery,
   onReset,
-  onScreenSelect,
-}) => {
+  onSearchOpen,
+  onSearchQueryChange,
+}: OwnProps) => {
   const {
-    signOut,
     openDeleteChatFolderModal,
+    openSettingsScreen,
+    openSettingsConfirmation,
   } = getActions();
 
+  const lang = useLang();
   const { isMobile } = useAppLayout();
-  const [isSignOutDialogOpen, setIsSignOutDialogOpen] = useState(false);
 
   const handleMultiClick = useMultiClick(5, () => {
-    onScreenSelect(SettingsScreens.Experimental);
+    openSettingsScreen({ screen: SettingsScreens.Experimental });
   });
-
-  const openSignOutConfirmation = useCallback(() => {
-    setIsSignOutDialogOpen(true);
-  }, []);
-
-  const closeSignOutConfirmation = useCallback(() => {
-    setIsSignOutDialogOpen(false);
-  }, []);
 
   const openDeleteFolderConfirmation = useCallback(() => {
     if (!editedFolderId) return;
@@ -54,13 +53,8 @@ const SettingsHeader: FC<OwnProps> = ({
     openDeleteChatFolderModal({ folderId: editedFolderId });
   }, [editedFolderId, openDeleteChatFolderModal]);
 
-  const handleSignOutMessage = useCallback(() => {
-    closeSignOutConfirmation();
-    signOut({ forceInitApi: true });
-  }, [closeSignOutConfirmation, signOut]);
-
-  const SettingsMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen }) => (
+  const SettingsMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen }: { onTrigger: () => void; isOpen?: boolean }) => (
       <Button
         round
         ripple={!isMobile}
@@ -68,19 +62,24 @@ const SettingsHeader: FC<OwnProps> = ({
         color="translucent"
         className={isOpen ? 'active' : ''}
         onClick={onTrigger}
-        ariaLabel="More actions"
-      >
-        <i className="icon icon-more" />
-      </Button>
+        ariaLabel={lang('AccDescrMoreOptions')}
+        iconName="more"
+      />
     );
-  }, [isMobile]);
-
-  const lang = useOldLang();
+  }, [isMobile, lang]);
 
   function renderHeaderContent() {
     switch (currentScreen) {
+      case SettingsScreens.Search:
+        return (
+          <SettingsSearchInput
+            key={searchSessionId}
+            getQuery={getSearchQuery}
+            onChange={onSearchQueryChange}
+          />
+        );
       case SettingsScreens.EditProfile:
-        return <h3>{lang('lng_settings_information')}</h3>;
+        return <h3>{lang('SettingsInformation')}</h3>;
       case SettingsScreens.General:
         return <h3>{lang('General')}</h3>;
       case SettingsScreens.QuickReaction:
@@ -93,14 +92,16 @@ const SettingsHeader: FC<OwnProps> = ({
         return <h3>{lang('DataSettings')}</h3>;
       case SettingsScreens.Privacy:
         return <h3>{lang('PrivacySettings')}</h3>;
+      case SettingsScreens.AutoDeleteMessages:
+        return <h3>{lang('AutoDeleteMessages')}</h3>;
       case SettingsScreens.Language:
         return <h3>{lang('Language')}</h3>;
       case SettingsScreens.DoNotTranslate:
         return <h3>{lang('DoNotTranslate')}</h3>;
       case SettingsScreens.Stickers:
-        return <h3>{lang('StickersName')}</h3>;
+        return <h3>{lang('Stickers')}</h3>;
       case SettingsScreens.Experimental:
-        return <h3>{lang('lng_settings_experimental')}</h3>;
+        return <h3>{lang('SettingsExperimental')}</h3>;
 
       case SettingsScreens.GeneralChatBackground:
         return <h3>{lang('ChatBackground')}</h3>;
@@ -112,11 +113,15 @@ const SettingsHeader: FC<OwnProps> = ({
       case SettingsScreens.PrivacyLastSeen:
         return <h3>{lang('PrivacyLastSeen')}</h3>;
       case SettingsScreens.PrivacyProfilePhoto:
-        return <h3>{lang('Privacy.ProfilePhoto')}</h3>;
+        return <h3>{lang('PrivacyProfilePhoto')}</h3>;
       case SettingsScreens.PrivacyBio:
         return <h3>{lang('PrivacyBio')}</h3>;
       case SettingsScreens.PrivacyBirthday:
         return <h3>{lang('PrivacyBirthday')}</h3>;
+      case SettingsScreens.PrivacyGifts:
+        return <h3>{lang('PrivacyGifts')}</h3>;
+      case SettingsScreens.PrivacySavedMusic:
+        return <h3>{lang('PrivacyMusic')}</h3>;
       case SettingsScreens.PrivacyForwarding:
         return <h3>{lang('PrivacyForwards')}</h3>;
       case SettingsScreens.PrivacyVoiceMessages:
@@ -128,31 +133,45 @@ const SettingsHeader: FC<OwnProps> = ({
       case SettingsScreens.PrivacyPhoneCall:
         return <h3>{lang('Calls')}</h3>;
 
-      case SettingsScreens.PrivacyPhoneNumberAllowedContacts:
       case SettingsScreens.PrivacyLastSeenAllowedContacts:
       case SettingsScreens.PrivacyProfilePhotoAllowedContacts:
       case SettingsScreens.PrivacyBioAllowedContacts:
-      case SettingsScreens.PrivacyBirthdayAllowedContacts:
-      case SettingsScreens.PrivacyForwardingAllowedContacts:
-      case SettingsScreens.PrivacyVoiceMessagesAllowedContacts:
       case SettingsScreens.PrivacyGroupChatsAllowedContacts:
-      case SettingsScreens.PrivacyPhoneCallAllowedContacts:
-      case SettingsScreens.PrivacyPhoneP2PAllowedContacts:
+      case SettingsScreens.PrivacySavedMusicAllowedContacts:
         return <h3>{lang('AlwaysShareWith')}</h3>;
-      case SettingsScreens.PrivacyPhoneNumberDeniedContacts:
+
       case SettingsScreens.PrivacyLastSeenDeniedContacts:
       case SettingsScreens.PrivacyProfilePhotoDeniedContacts:
       case SettingsScreens.PrivacyBioDeniedContacts:
-      case SettingsScreens.PrivacyBirthdayDeniedContacts:
-      case SettingsScreens.PrivacyForwardingDeniedContacts:
-      case SettingsScreens.PrivacyVoiceMessagesDeniedContacts:
       case SettingsScreens.PrivacyGroupChatsDeniedContacts:
-      case SettingsScreens.PrivacyPhoneCallDeniedContacts:
-      case SettingsScreens.PrivacyPhoneP2PDeniedContacts:
+      case SettingsScreens.PrivacySavedMusicDeniedContacts:
         return <h3>{lang('NeverShareWith')}</h3>;
 
+      case SettingsScreens.PrivacyPhoneNumberAllowedContacts:
+      case SettingsScreens.PrivacyBirthdayAllowedContacts:
+      case SettingsScreens.PrivacyGiftsAllowedContacts:
+      case SettingsScreens.PrivacyForwardingAllowedContacts:
+      case SettingsScreens.PrivacyVoiceMessagesAllowedContacts:
+      case SettingsScreens.PrivacyPhoneCallAllowedContacts:
+      case SettingsScreens.PrivacyPhoneP2PAllowedContacts:
+        return <h3>{lang('AlwaysAllow')}</h3>;
+
+      case SettingsScreens.PrivacyPhoneNumberDeniedContacts:
+      case SettingsScreens.PrivacyBirthdayDeniedContacts:
+      case SettingsScreens.PrivacyGiftsDeniedContacts:
+      case SettingsScreens.PrivacyForwardingDeniedContacts:
+      case SettingsScreens.PrivacyVoiceMessagesDeniedContacts:
+      case SettingsScreens.PrivacyPhoneCallDeniedContacts:
+      case SettingsScreens.PrivacyPhoneP2PDeniedContacts:
+        return <h3>{lang('NeverAllow')}</h3>;
+
+      case SettingsScreens.PrivacyNoPaidMessages:
+        return <h3>{lang('RemoveFeeTitle')}</h3>;
+
       case SettingsScreens.Performance:
-        return <h3>{lang('Animations and Performance')}</h3>;
+        return <h3>{lang('MenuAnimations')}</h3>;
+      case SettingsScreens.KeyboardShortcuts:
+        return <h3>{lang('KeyboardShortcuts')}</h3>;
 
       case SettingsScreens.ActiveSessions:
         return <h3>{lang('SessionsTitle')}</h3>;
@@ -178,7 +197,7 @@ const SettingsHeader: FC<OwnProps> = ({
         return <h3>{lang('RecoveryEmailTitle')}</h3>;
       case SettingsScreens.TwoFaNewPasswordEmailCode:
       case SettingsScreens.TwoFaRecoveryEmailCode:
-        return <h3>Recovery Email Code</h3>;
+        return <h3>{lang('RecoveryEmailCode')}</h3>;
       case SettingsScreens.TwoFaCongratulations:
         return <h3>{lang('TwoStepVerificationPasswordSet')}</h3>;
       case SettingsScreens.TwoFaChangePasswordCurrent:
@@ -190,31 +209,33 @@ const SettingsHeader: FC<OwnProps> = ({
       case SettingsScreens.PasscodeEnabled:
       case SettingsScreens.PasscodeNewPasscode:
       case SettingsScreens.PasscodeNewPasscodeConfirm:
+      case SettingsScreens.PasscodePasskeyAddConfirm:
+      case SettingsScreens.PasscodePasskeyRemoveConfirm:
       case SettingsScreens.PasscodeCongratulations:
         return <h3>{lang('Passcode')}</h3>;
 
       case SettingsScreens.PasscodeTurnOff:
-        return <h3>{lang('PasscodeController.Disable.Title')}</h3>;
+        return <h3>{lang('PasscodeControllerDisableTitle')}</h3>;
 
       case SettingsScreens.PasscodeChangePasscodeCurrent:
       case SettingsScreens.PasscodeChangePasscodeNew:
-        return <h3>{lang('PasscodeController.Change.Title')}</h3>;
+        return <h3>{lang('PasscodeControllerChangeTitle')}</h3>;
 
       case SettingsScreens.PasscodeChangePasscodeConfirm:
-        return <h3>{lang('PasscodeController.ReEnterPasscode.Placeholder')}</h3>;
+        return <h3>{lang('PasscodeControllerReEnterPasscodePlaceholder')}</h3>;
 
       case SettingsScreens.Folders:
         return <h3>{lang('Filters')}</h3>;
       case SettingsScreens.FoldersCreateFolder:
         return <h3>{lang('FilterNew')}</h3>;
       case SettingsScreens.FoldersShare:
-        return <h3>{lang('FolderLinkScreen.Title')}</h3>;
+        return <h3>{lang('FolderLinkScreenTitle')}</h3>;
       case SettingsScreens.FoldersEditFolder:
       case SettingsScreens.FoldersEditFolderFromChatList:
       case SettingsScreens.FoldersEditFolderInvites:
         return (
           <div className="settings-main-header">
-            <h3>{lang('FilterEdit')}</h3>
+            <h3>{lang('EditFolder')}</h3>
             {Boolean(editedFolderId) && (
               <DropdownMenu
                 className="settings-more-menu"
@@ -234,19 +255,20 @@ const SettingsHeader: FC<OwnProps> = ({
       case SettingsScreens.FoldersExcludedChatsFromChatList:
         return (
           <h3>
-            {lang(
-              currentScreen === SettingsScreens.FoldersIncludedChats
-                  || currentScreen === SettingsScreens.FoldersIncludedChatsFromChatList
-                ? 'FilterInclude' : 'FilterExclude',
-            )}
+            {lang(currentScreen === SettingsScreens.FoldersIncludedChats
+              || currentScreen === SettingsScreens.FoldersIncludedChatsFromChatList
+              ? 'FilterInclude' : 'FilterExclude')}
           </h3>
         );
+
+      case SettingsScreens.Passkeys:
+        return <h3>{lang('SettingsPasskeyTitle')}</h3>;
+
       default:
         return (
           <div className="settings-main-header">
-            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
             <h3 onClick={handleMultiClick}>
-              {lang('SETTINGS')}
+              {lang('Settings')}
             </h3>
 
             <Button
@@ -254,18 +276,27 @@ const SettingsHeader: FC<OwnProps> = ({
               ripple={!isMobile}
               size="smaller"
               color="translucent"
-              // eslint-disable-next-line react/jsx-no-bind
-              onClick={() => onScreenSelect(SettingsScreens.EditProfile)}
-              ariaLabel={lang('lng_settings_information')}
-            >
-              <i className="icon icon-edit" />
-            </Button>
+              onClick={onSearchOpen}
+              ariaLabel={lang('Search')}
+              iconName="search"
+            />
+            <Button
+              round
+              ripple={!isMobile}
+              size="smaller"
+              color="translucent"
+              onClick={() => openSettingsScreen({ screen: SettingsScreens.EditProfile })}
+              ariaLabel={lang('SettingsInformation')}
+              iconName="edit"
+            />
             <DropdownMenu
               className="settings-more-menu"
               trigger={SettingsMenuButton}
               positionX="right"
             >
-              <MenuItem icon="logout" onClick={openSignOutConfirmation}>{lang('LogOutTitle')}</MenuItem>
+              <MenuItem icon="logout" onClick={() => openSettingsConfirmation({ confirmation: 'logOut' })}>
+                {lang('LogOutTitle')}
+              </MenuItem>
             </DropdownMenu>
           </div>
         );
@@ -273,25 +304,21 @@ const SettingsHeader: FC<OwnProps> = ({
   }
 
   return (
-    <div className="left-header">
+    <div
+      className={hasProfileBackground && currentScreen === SettingsScreens.Main
+        ? 'left-header' : 'left-header secondary'}
+      data-testid="settings-header"
+    >
       <Button
         round
         size="smaller"
         color="translucent"
         onClick={onReset}
         ariaLabel={lang('AccDescrGoBack')}
-      >
-        <i className="icon icon-arrow-left" />
-      </Button>
-      {renderHeaderContent()}
-      <ConfirmDialog
-        isOpen={isSignOutDialogOpen}
-        onClose={closeSignOutConfirmation}
-        text={lang('lng_sure_logout')}
-        confirmLabel={lang('AccountSettings.Logout')}
-        confirmHandler={handleSignOutMessage}
-        confirmIsDestructive
+        iconName="arrow-left"
+        testId="settings-back"
       />
+      {renderHeaderContent()}
     </div>
   );
 };

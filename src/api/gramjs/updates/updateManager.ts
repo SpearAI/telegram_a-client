@@ -1,17 +1,24 @@
-import { Api as GramJs } from '../../../lib/gramjs';
-import { UpdateConnectionState, UpdateServerTimeOffset } from '../../../lib/gramjs/network';
+import { Api as GramJs, type Update } from '../../../lib/gramjs';
+import { FloodWaitError, RPCError } from '../../../lib/gramjs/errors';
+import {
+  UpdateConnectionState, UpdateServerTimeOffset, UpdateSessionGap,
+} from '../../../lib/gramjs/network';
+import type { Entity } from '../../../lib/gramjs/types';
 
 import type { ApiChat } from '../../types';
 import type { invokeRequest } from '../methods/client';
 
 import { DEBUG } from '../../../config';
 import SortedQueue from '../../../util/SortedQueue';
+import { buildApiMessage } from '../apiBuilders/messages';
 import { buildApiPeerId } from '../apiBuilders/peers';
-import { buildInputEntity, buildMtpPeerId } from '../gramjsBuilders';
+import { buildInputChannel, buildMtpPeerId } from '../gramjsBuilders';
+import { TERMINATED_SESSION_ERRORS } from '../helpers/misc';
 import localDb from '../localDb';
 import { sendApiUpdate } from './apiUpdateEmitter';
+import { sendDialogUpdates } from './dialogUpdates';
 import { processAndUpdateEntities } from './entityProcessor';
-import { type Update, updater } from './mtpUpdateHandler';
+import { updater } from './mtpUpdateHandler';
 
 import { buildLocalUpdatePts, type UpdatePts } from './UpdatePts';
 
@@ -23,22 +30,56 @@ export type State = {
 };
 type SeqUpdate = (GramJs.Updates | GramJs.UpdatesCombined) & { _isFromDifference?: true };
 type PtsUpdate = ((GramJs.TypeUpdate & { pts: number }) | UpdatePts) & { _isFromDifference?: true };
+type ChannelDifferenceReason = 'gapRecovery' | 'shortpoll';
+type ChannelScheduler = {
+  timeout?: number;
+  deadline?: number;
+  reason?: ChannelDifferenceReason;
+  isInFlight: boolean;
+  shortpollTimeoutMs?: number;
+  isShortpollEligible?: boolean;
+};
 
 const COMMON_BOX_QUEUE_ID = '0';
-const CHANNEL_DIFFERENCE_LIMIT = 1000;
+const STATE_KEYS = ['seq', 'date', 'pts', 'qts'] as const;
+
+const SHORTPOLL_CHANNEL_DIFFERENCE_LIMIT = 100;
+const CATCH_UP_CHANNEL_DIFFERENCE_LIMIT = 1000;
+
+const SHORTPOLL_DEFAULT_TIMEOUT_MS = 1000;
+const INITIAL_SHORTPOLL_TIMEOUT_MS = 10000;
+const DIFFERENCE_RETRY_TIMEOUT_MS = 5000;
+const DIFFERENCE_RETRY_BACKOFF_FACTOR = 2;
+const MAX_DIFFERENCE_RETRY_TIMEOUT_MS = 60000;
 const UPDATE_WAIT_TIMEOUT = 500;
+
+const BAD_REQUEST_ERROR_CODE = 400;
+const INVALID_STATE_ERROR_PREFIX = 'PERSISTENT_TIMESTAMP_';
+
+const TERMINAL_CHANNEL_DIFFERENCE_ERRORS = new Set([
+  'CHANNEL_INVALID',
+  'CHANNEL_PRIVATE',
+]);
 
 let invoke: typeof invokeRequest;
 let isInited = false;
 
-let seqTimeout: ReturnType<typeof setTimeout> | undefined;
-const PTS_TIMEOUTS = new Map<string, ReturnType<typeof setTimeout>>();
+let seqTimeout: number | undefined;
+let isDifferenceInFlight = false;
+let isDifferenceOutdated = false;
+let failedDifferencesCount = 0;
+let floodWaitEndAt = 0;
+let stopCount = 0;
+let responseWithProcessedEntities: Update | undefined;
+const CHANNEL_SCHEDULERS = new Map<string, ChannelScheduler>();
+const OPENED_CHANNEL_IDS = new Set<string>();
 
 const SEQ_QUEUE = new SortedQueue<SeqUpdate>(seqComparator);
 const PTS_QUEUE = new Map<string, SortedQueue<PtsUpdate>>();
 
 export async function init(invokeReq: typeof invokeRequest) {
   invoke = invokeReq;
+  failedDifferencesCount = 0;
 
   await loadRemoteState();
   isInited = true;
@@ -46,16 +87,30 @@ export async function init(invokeReq: typeof invokeRequest) {
   scheduleGetDifference();
 }
 
-export function applyState(state: State) {
+function applyState(state: State) {
   localDb.commonBoxState.seq = state.seq;
   localDb.commonBoxState.date = state.date;
   localDb.commonBoxState.pts = state.pts;
   localDb.commonBoxState.qts = state.qts;
 }
 
+// `invokeRequest` processes the entities of a response as soon as it arrives, so applying the response
+// in the same call skips that pass. A response left queued on a seq gap keeps it, since pushed updates
+// may overwrite its entities meanwhile.
+export function processResponseUpdate(update: Update) {
+  responseWithProcessedEntities = update;
+  try {
+    processUpdate(update);
+  } finally {
+    responseWithProcessedEntities = undefined;
+  }
+}
+
 export function processUpdate(update: Update, isFromDifference?: boolean, shouldOnlySave?: boolean) {
   if (update instanceof UpdateConnectionState) {
-    if (update.state === UpdateConnectionState.connected && isInited) {
+    if (update.state === UpdateConnectionState.connected) {
+      // A retry may be waiting for much longer
+      if (isInited && !isDifferenceInFlight && Date.now() >= floodWaitEndAt) clearDifferenceTimeout();
       scheduleGetDifference();
     }
 
@@ -68,6 +123,11 @@ export function processUpdate(update: Update, isFromDifference?: boolean, should
     return;
   }
 
+  if (update instanceof UpdateSessionGap || update instanceof GramJs.UpdatesTooLong) {
+    scheduleGetDifference();
+    return;
+  }
+
   if (localDb.commonBoxState.seq === undefined) {
     // Drop updates received before first sync
     return;
@@ -75,7 +135,6 @@ export function processUpdate(update: Update, isFromDifference?: boolean, should
 
   if (update instanceof GramJs.Updates || update instanceof GramJs.UpdatesCombined) {
     if (isFromDifference) {
-      // eslint-disable-next-line no-underscore-dangle
       (update as SeqUpdate)._isFromDifference = true;
     }
 
@@ -85,11 +144,10 @@ export function processUpdate(update: Update, isFromDifference?: boolean, should
 
   if ('pts' in update) {
     if (update instanceof GramJs.UpdateChannelTooLong) {
-      getChannelDifference(getUpdateChannelId(update));
+      scheduleChannelDifference(getUpdateChannelId(update), 'gapRecovery', 0);
       return;
     }
     if (isFromDifference) {
-      // eslint-disable-next-line no-underscore-dangle
       (update as PtsUpdate)._isFromDifference = true;
     }
     savePtsUpdate(update, shouldOnlySave);
@@ -119,6 +177,13 @@ export function updateChannelState(channelId: string, pts: number) {
   localDb.channelPtsById[channelId] = pts;
 }
 
+export function checkCommonBoxPts(pts: number) {
+  // Updates counted in `pts` may still be on their way
+  self.setTimeout(() => {
+    if (localDb.commonBoxState.pts < pts) scheduleGetDifference();
+  }, UPDATE_WAIT_TIMEOUT);
+}
+
 function applyUpdate(updateObject: SeqUpdate | PtsUpdate) {
   if ('seq' in updateObject && updateObject.seq) {
     localDb.commonBoxState.seq = updateObject.seq;
@@ -139,12 +204,15 @@ function applyUpdate(updateObject: SeqUpdate | PtsUpdate) {
   }
 
   if (updateObject instanceof GramJs.UpdatesCombined || updateObject instanceof GramJs.Updates) {
-    processAndUpdateEntities(updateObject);
-    const entities = updateObject.users.concat(updateObject.chats);
+    if (updateObject !== responseWithProcessedEntities) {
+      // An older queued update applied first overwrites the entities of the response, which then needs its pass
+      responseWithProcessedEntities = undefined;
+      processAndUpdateEntities(updateObject);
+    }
+    const entities = (updateObject.users as Entity[]).concat(updateObject.chats);
 
     updateObject.updates.forEach((update) => {
       if (entities) {
-        // eslint-disable-next-line no-underscore-dangle
         (update as any)._entities = entities;
       }
 
@@ -179,13 +247,7 @@ function popSeqQueue() {
   const localSeq = localDb.commonBoxState.seq;
   const seqStart = 'seqStart' in update ? update.seqStart : update.seq;
 
-  // eslint-disable-next-line no-underscore-dangle
-  if (seqStart === 0 || (update._isFromDifference && seqStart >= localSeq + 1)) {
-    applyUpdate(update);
-  } else if (seqStart === localSeq + 1) {
-    clearTimeout(seqTimeout);
-    seqTimeout = undefined;
-
+  if (seqStart === 0 || seqStart === localSeq + 1 || (update._isFromDifference && seqStart > localSeq + 1)) {
     applyUpdate(update);
   } else if (seqStart > localSeq + 1) {
     SEQ_QUEUE.add(update); // Return update to queue
@@ -209,18 +271,17 @@ function popPtsQueue(channelId: string) {
   if (localPts === undefined) {
     if (DEBUG) {
       // Uncomment to debug missing updates
-      // eslint-disable-next-line no-console
+
       // console.error('[UpdateManager] Got pts update without local state', channelId);
     }
     return;
   }
 
-  // eslint-disable-next-line no-underscore-dangle
   if (update._isFromDifference && pts >= localPts + ptsCount) {
     applyUpdate(update);
   } else if (pts === localPts + ptsCount) {
-    clearTimeout(PTS_TIMEOUTS.get(channelId));
-    PTS_TIMEOUTS.delete(channelId);
+    clearScheduledChannelDifference(channelId, 'gapRecovery');
+    scheduleShortpollFromNow(channelId);
 
     applyUpdate(update);
   } else if (pts > localPts + ptsCount) {
@@ -237,22 +298,160 @@ function popPtsQueue(channelId: string) {
 }
 
 export function scheduleGetChannelDifference(channelId: string) {
-  if (PTS_TIMEOUTS.has(channelId)) return;
-
-  const timeout = setTimeout(async () => {
-    await getChannelDifference(channelId);
-    PTS_TIMEOUTS.delete(channelId);
-  }, UPDATE_WAIT_TIMEOUT);
-  PTS_TIMEOUTS.set(channelId, timeout);
+  scheduleChannelDifference(channelId, 'gapRecovery', UPDATE_WAIT_TIMEOUT);
 }
 
-function scheduleGetDifference() {
-  if (seqTimeout) return;
+export function requestChannelDifference(channelId: string) {
+  scheduleChannelDifference(channelId, 'gapRecovery', 0);
+}
 
-  seqTimeout = setTimeout(async () => {
-    await getDifference();
-    seqTimeout = undefined;
-  }, UPDATE_WAIT_TIMEOUT);
+export function setOpenedChannelIds(channelIds: string[]) {
+  const nextOpenedChannelIds = new Set(channelIds);
+
+  OPENED_CHANNEL_IDS.forEach((channelId) => {
+    if (nextOpenedChannelIds.has(channelId)) {
+      return;
+    }
+
+    getOrCreateChannelScheduler(channelId).isShortpollEligible = false;
+    clearScheduledChannelDifference(channelId, 'shortpoll');
+  });
+
+  channelIds.forEach((channelId) => {
+    const scheduler = getOrCreateChannelScheduler(channelId);
+    const wasOpened = OPENED_CHANNEL_IDS.has(channelId);
+
+    scheduler.isShortpollEligible = true;
+
+    if (!wasOpened) {
+      if (scheduler.shortpollTimeoutMs !== undefined) {
+        restartShortpollFromNow(channelId);
+      } else {
+        scheduleChannelDifference(channelId, 'shortpoll', INITIAL_SHORTPOLL_TIMEOUT_MS);
+      }
+    }
+  });
+
+  OPENED_CHANNEL_IDS.clear();
+  channelIds.forEach((channelId) => {
+    OPENED_CHANNEL_IDS.add(channelId);
+  });
+}
+
+function getOrCreateChannelScheduler(channelId: string) {
+  const current = CHANNEL_SCHEDULERS.get(channelId);
+  if (current) {
+    return current;
+  }
+
+  const scheduler: ChannelScheduler = {
+    isInFlight: false,
+  };
+  CHANNEL_SCHEDULERS.set(channelId, scheduler);
+  return scheduler;
+}
+
+function scheduleChannelDifference(channelId: string, reason: ChannelDifferenceReason, timeoutMs: number) {
+  const scheduler = getOrCreateChannelScheduler(channelId);
+  const deadline = Date.now() + timeoutMs;
+  if (scheduler.deadline !== undefined && scheduler.deadline <= deadline) {
+    return;
+  }
+
+  clearScheduledChannelDifference(channelId);
+
+  scheduler.reason = reason;
+  scheduler.deadline = deadline;
+  scheduler.timeout = self.setTimeout(() => {
+    scheduler.timeout = undefined;
+    scheduler.deadline = undefined;
+    if (scheduler.isInFlight) {
+      scheduleChannelDifference(channelId, reason, UPDATE_WAIT_TIMEOUT);
+      return;
+    }
+
+    void runChannelDifference(channelId, reason);
+  }, timeoutMs);
+}
+
+function clearScheduledChannelDifference(channelId: string, reason?: ChannelDifferenceReason) {
+  const scheduler = CHANNEL_SCHEDULERS.get(channelId);
+  if (!scheduler?.timeout || (reason && scheduler.reason !== reason)) {
+    return;
+  }
+
+  clearTimeout(scheduler.timeout);
+  scheduler.timeout = undefined;
+  scheduler.deadline = undefined;
+  scheduler.reason = undefined;
+}
+
+function scheduleShortpollFromNow(channelId: string) {
+  const scheduler = CHANNEL_SCHEDULERS.get(channelId);
+  if (!scheduler?.isShortpollEligible || scheduler.shortpollTimeoutMs === undefined) {
+    return;
+  }
+
+  scheduleChannelDifference(channelId, 'shortpoll', scheduler.shortpollTimeoutMs);
+}
+
+function restartShortpollFromNow(channelId: string) {
+  const scheduler = CHANNEL_SCHEDULERS.get(channelId);
+  if (!scheduler?.isShortpollEligible || scheduler.shortpollTimeoutMs === undefined || scheduler.isInFlight) {
+    return;
+  }
+
+  if (scheduler.reason === 'shortpoll') {
+    clearScheduledChannelDifference(channelId);
+  }
+
+  scheduleChannelDifference(channelId, 'shortpoll', scheduler.shortpollTimeoutMs);
+}
+
+export function scheduleGetDifference(timeoutMs = UPDATE_WAIT_TIMEOUT) {
+  if (!isInited) return;
+
+  if (seqTimeout) {
+    isDifferenceOutdated = true;
+    return;
+  }
+
+  const timeout = self.setTimeout(async () => {
+    const getIsCurrent = () => seqTimeout === timeout;
+    let nextTimeoutMs: number | undefined;
+
+    isDifferenceInFlight = true;
+
+    try {
+      nextTimeoutMs = await getDifference(getIsCurrent);
+    } finally {
+      if (getIsCurrent()) {
+        clearDifferenceTimeout();
+        if (nextTimeoutMs !== undefined) scheduleGetDifference(nextTimeoutMs);
+      }
+    }
+  }, timeoutMs);
+  seqTimeout = timeout;
+}
+
+function clearDifferenceTimeout() {
+  clearTimeout(seqTimeout);
+  seqTimeout = undefined;
+  isDifferenceInFlight = false;
+}
+
+function getRetryTimeout(err?: unknown) {
+  const timeoutMs = Math.min(
+    DIFFERENCE_RETRY_TIMEOUT_MS * DIFFERENCE_RETRY_BACKOFF_FACTOR ** failedDifferencesCount,
+    MAX_DIFFERENCE_RETRY_TIMEOUT_MS,
+  );
+  failedDifferencesCount++;
+
+  if (!(err instanceof FloodWaitError)) return timeoutMs;
+
+  const floodWaitMs = err.seconds * 1000;
+  floodWaitEndAt = Date.now() + floodWaitMs;
+  return Math.max(timeoutMs, floodWaitMs);
 }
 
 function getUpdateChannelId(update: Update) {
@@ -268,14 +467,11 @@ function getUpdateChannelId(update: Update) {
   return COMMON_BOX_QUEUE_ID;
 }
 
-export async function getDifference() {
-  if (!isInited) {
-    throw new Error('UpdatesManager not initialized');
-  }
-
+// Returns the timeout of the next request if it is needed
+async function getDifference(getIsCurrent: () => boolean) {
   if (!localDb.commonBoxState?.date) {
     forceSync();
-    return;
+    return undefined;
   }
 
   sendApiUpdate({
@@ -283,46 +479,139 @@ export async function getDifference() {
     isFetching: true,
   });
 
-  const response = await invoke(new GramJs.updates.GetDifference({
-    pts: localDb.commonBoxState.pts,
-    date: localDb.commonBoxState.date,
-    qts: localDb.commonBoxState.qts,
-  }));
-
-  if (!response || response instanceof GramJs.updates.DifferenceTooLong) {
-    forceSync();
-    return;
-  }
-
-  if (response instanceof GramJs.updates.DifferenceEmpty) {
-    localDb.commonBoxState.seq = response.seq;
-    localDb.commonBoxState.date = response.date;
+  try {
+    return await requestDifference(getIsCurrent);
+  } finally {
     sendApiUpdate({
       '@type': 'updateFetchingDifference',
       isFetching: false,
     });
-    return;
+  }
+}
+
+async function requestDifference(getIsCurrent: () => boolean): Promise<number | undefined> {
+  const requestState = { ...localDb.commonBoxState };
+  let response: GramJs.updates.TypeDifference;
+
+  isDifferenceOutdated = false;
+
+  try {
+    const result = await invoke(new GramJs.updates.GetDifference({
+      pts: requestState.pts,
+      date: requestState.date,
+      qts: requestState.qts,
+    }), {
+      shouldThrow: true,
+    });
+    if (!result || !getIsCurrent()) return undefined;
+
+    response = result;
+  } catch (err) {
+    return getIsCurrent() ? handleDifferenceError(err) : undefined;
   }
 
-  processDifference(response);
+  if (response instanceof GramJs.updates.DifferenceTooLong) {
+    forceSync();
+    return undefined;
+  }
 
-  const newState = response instanceof GramJs.updates.DifferenceSlice ? response.intermediateState : response.state;
-  applyState(newState);
+  // Updates that went missing after the request was sent may not be in the response
+  const isResponseOutdated = isDifferenceOutdated;
+  isDifferenceOutdated = false;
+
+  if (response instanceof GramJs.updates.DifferenceEmpty) {
+    applyDifferenceState(requestState, { seq: response.seq, date: response.date });
+  } else {
+    const state = response instanceof GramJs.updates.DifferenceSlice ? response.intermediateState : response.state;
+    const { pts } = localDb.commonBoxState;
+    // Newer live updates have already delivered these messages, and possibly their edits and deletions
+    if (pts !== requestState.pts && pts > state.pts) response.newMessages = [];
+
+    processDifference(response);
+    applyDifferenceState(requestState, state);
+  }
+
+  // Continue processing updates in queue
+  popSeqQueue();
+  popPtsQueue(COMMON_BOX_QUEUE_ID);
 
   if (response instanceof GramJs.updates.DifferenceSlice) {
-    getDifference();
-    return;
+    return requestDifference(getIsCurrent);
   }
 
-  sendApiUpdate({
-    '@type': 'updateFetchingDifference',
-    isFetching: false,
+  // The server has not filled the gap yet
+  if (isDifferenceOutdated && !isResponseOutdated) return getRetryTimeout();
+
+  failedDifferencesCount = 0;
+  return isResponseOutdated ? UPDATE_WAIT_TIMEOUT : undefined;
+}
+
+function applyDifferenceState(requestState: Partial<State>, state: Partial<State>) {
+  const { commonBoxState } = localDb;
+
+  STATE_KEYS.forEach((key) => {
+    const value = state[key];
+    if (value === undefined) return;
+
+    // Live updates applied during the request may be newer than the response
+    commonBoxState[key] = commonBoxState[key] === requestState[key] ? value : Math.max(commonBoxState[key], value);
   });
 }
 
-async function getChannelDifference(channelId: string) {
+function handleDifferenceError(err: unknown) {
+  if (DEBUG) {
+    // eslint-disable-next-line no-console
+    console.warn('[UpdatesManager] Failed to get Difference', err);
+  }
+
+  if (checkTerminatedSession(err)) return undefined;
+
+  // The server rejects the local state, so the same request cannot succeed
+  if (
+    err instanceof RPCError && err.code === BAD_REQUEST_ERROR_CODE
+    && err.errorMessage.startsWith(INVALID_STATE_ERROR_PREFIX)
+  ) {
+    forceSync();
+    return undefined;
+  }
+
+  return getRetryTimeout(err);
+}
+
+function checkTerminatedSession(err: unknown) {
+  if (!(err instanceof RPCError) || !TERMINATED_SESSION_ERRORS.has(err.errorMessage)) return false;
+
+  sendApiUpdate({
+    '@type': 'updateConnectionState',
+    connectionState: 'connectionStateBroken',
+  });
+  return true;
+}
+
+async function runChannelDifference(channelId: string, reason: ChannelDifferenceReason) {
+  const scheduler = getOrCreateChannelScheduler(channelId);
+  if (scheduler.isInFlight) {
+    return;
+  }
+
+  scheduler.isInFlight = true;
+  scheduler.reason = reason;
+
+  try {
+    await requestChannelDifferenceInternal(channelId, reason);
+  } finally {
+    scheduler.isInFlight = false;
+  }
+}
+
+async function requestChannelDifferenceInternal(channelId: string, reason: ChannelDifferenceReason): Promise<void> {
   const channel = localDb.chats[channelId];
-  if (!channel || !(channel instanceof GramJs.Channel) || !channel.accessHash || !localDb.channelPtsById[channelId]) {
+  if (
+    !channel
+    || !(channel instanceof GramJs.Channel)
+    || !channel.accessHash
+    || localDb.channelPtsById[channelId] === undefined
+  ) {
     if (DEBUG) {
       // eslint-disable-next-line no-console
       console.error('[UpdateManager] Channel for difference not found', channelId, channel);
@@ -330,38 +619,99 @@ async function getChannelDifference(channelId: string) {
     return;
   }
 
-  const response = await invoke(new GramJs.updates.GetChannelDifference({
-    channel: buildInputEntity(channelId, channel.accessHash.toString()) as GramJs.InputChannel,
-    pts: localDb.channelPtsById[channelId],
-    filter: new GramJs.ChannelMessagesFilterEmpty(),
-    limit: CHANNEL_DIFFERENCE_LIMIT,
-  }));
+  const limit = reason === 'shortpoll' ? SHORTPOLL_CHANNEL_DIFFERENCE_LIMIT : CATCH_UP_CHANNEL_DIFFERENCE_LIMIT;
+  let response: GramJs.updates.TypeChannelDifference;
 
-  if (!response) {
-    if (DEBUG) {
-      // eslint-disable-next-line no-console
-      console.warn('[UpdatesManager] Failed to get ChannelDifference', channelId, channel);
+  try {
+    const result = await invoke(new GramJs.updates.GetChannelDifference({
+      channel: buildInputChannel(channelId, channel.accessHash.toString()),
+      pts: localDb.channelPtsById[channelId],
+      filter: new GramJs.ChannelMessagesFilterEmpty(),
+      limit,
+    }), {
+      shouldThrow: true,
+    });
+    if (!result) {
+      return;
     }
+
+    response = result;
+  } catch (err) {
+    handleChannelDifferenceError(channelId, reason, err);
     return;
   }
 
+  let pts: number;
   if (response instanceof GramJs.updates.ChannelDifferenceTooLong) {
-    forceSync();
-    return;
+    // Like other clients, skip the gap and continue from the dialog state instead of resyncing everything
+    const dialog = response.dialog instanceof GramJs.Dialog ? response.dialog : undefined;
+    if (!dialog?.pts) {
+      forceSync();
+      return;
+    }
+    pts = dialog.pts;
+    updateSkippedChannel(channelId, response, dialog);
+  } else {
+    // Apply `otherUpdates` against the old pts, so they are not dropped as already applied
+    if (response instanceof GramJs.updates.ChannelDifference) processDifference(response);
+    pts = response.pts;
   }
 
-  localDb.channelPtsById[channelId] = response.pts;
-
-  if (response instanceof GramJs.updates.ChannelDifferenceEmpty) {
-    popPtsQueue(channelId); // Continue processing updates in queue
-    return;
-  }
-
-  processDifference(response, channelId);
+  // Queued live updates may have been applied past `pts` while processing the difference
+  localDb.channelPtsById[channelId] = Math.max(localDb.channelPtsById[channelId], pts);
+  updateChannelShortpollTimeout(channelId, response);
+  popPtsQueue(channelId); // Continue processing updates in queue
 
   if (!response.final) {
-    getChannelDifference(channelId);
+    await requestChannelDifferenceInternal(channelId, 'gapRecovery');
+    return;
   }
+
+  scheduleShortpollIfEligible(channelId);
+}
+
+function updateSkippedChannel(
+  channelId: string, response: GramJs.updates.ChannelDifferenceTooLong, dialog: GramJs.Dialog,
+) {
+  // The skipped range is not delivered. The message lists are compared with the state before the new dialog.
+  sendApiUpdate({ '@type': 'requestChatSync', chatId: channelId });
+
+  const lastMessage = response.messages.find(({ id }) => id === dialog.topMessage);
+  sendDialogUpdates(dialog, lastMessage && buildApiMessage(lastMessage));
+}
+
+function updateChannelShortpollTimeout(channelId: string, response: GramJs.updates.TypeChannelDifference) {
+  const scheduler = getOrCreateChannelScheduler(channelId);
+  scheduler.shortpollTimeoutMs = ('timeout' in response && response.timeout)
+    ? response.timeout * 1000
+    : SHORTPOLL_DEFAULT_TIMEOUT_MS;
+}
+
+function scheduleShortpollIfEligible(channelId: string) {
+  const scheduler = getOrCreateChannelScheduler(channelId);
+  if (!scheduler.isShortpollEligible) {
+    return;
+  }
+
+  scheduleShortpollFromNow(channelId);
+}
+
+function handleChannelDifferenceError(channelId: string, reason: ChannelDifferenceReason, err: unknown) {
+  if (DEBUG) {
+    // eslint-disable-next-line no-console
+    console.warn('[UpdatesManager] Failed to get ChannelDifference', channelId, err);
+  }
+
+  const scheduler = getOrCreateChannelScheduler(channelId);
+  const errorMessage = err instanceof RPCError ? err.errorMessage : undefined;
+
+  if (errorMessage && TERMINAL_CHANNEL_DIFFERENCE_ERRORS.has(errorMessage)) {
+    scheduler.isShortpollEligible = false;
+    clearScheduledChannelDifference(channelId);
+    return;
+  }
+
+  scheduleChannelDifference(channelId, reason, DIFFERENCE_RETRY_TIMEOUT_MS);
 }
 
 function forceSync() {
@@ -371,28 +721,37 @@ function forceSync() {
     '@type': 'requestSync',
   });
 
-  loadRemoteState();
+  void reloadRemoteState();
 }
 
 export function reset() {
+  stop();
+
   PTS_QUEUE.clear();
   SEQ_QUEUE.clear();
 
-  clearTimeout(seqTimeout);
-  seqTimeout = undefined;
+  CHANNEL_SCHEDULERS.forEach(({ timeout }) => {
+    if (!timeout) {
+      return;
+    }
 
-  PTS_TIMEOUTS.forEach((timeout) => {
     clearTimeout(timeout);
   });
-  PTS_TIMEOUTS.clear();
+  CHANNEL_SCHEDULERS.clear();
+  OPENED_CHANNEL_IDS.clear();
 
   localDb.commonBoxState = {};
 
   Object.keys(localDb.channelPtsById).forEach((channelId) => {
     localDb.channelPtsById[channelId] = 0;
   });
+}
+
+export function stop() {
+  clearDifferenceTimeout();
 
   isInited = false;
+  stopCount++;
 }
 
 export function processAffectedHistory(
@@ -410,13 +769,39 @@ async function loadRemoteState() {
   if (!remoteState) return;
 
   applyState(remoteState);
+}
 
+async function reloadRemoteState(isRetry?: boolean) {
+  const currentStopCount = stopCount;
+  let remoteState: GramJs.updates.State | undefined;
+  let error: unknown;
+
+  try {
+    remoteState = await invoke(new GramJs.updates.GetState(), { shouldThrow: true });
+  } catch (err) {
+    error = err;
+  }
+
+  if (currentStopCount !== stopCount || checkTerminatedSession(error)) return;
+
+  if (!remoteState) {
+    seqTimeout = self.setTimeout(() => {
+      seqTimeout = undefined;
+      void reloadRemoteState(true);
+    }, getRetryTimeout(error));
+    return;
+  }
+
+  failedDifferencesCount = 0;
+  applyState(remoteState);
   isInited = true;
+
+  // Updates received after the lists were loaded and before the state was known are dropped
+  if (isRetry) sendApiUpdate({ '@type': 'requestSync' });
 }
 
 function processDifference(
   difference: GramJs.updates.Difference | GramJs.updates.DifferenceSlice | GramJs.updates.ChannelDifference,
-  channelId?: string,
 ) {
   difference.newMessages.forEach((message) => {
     updater(new GramJs.UpdateNewMessage({
@@ -442,13 +827,6 @@ function processDifference(
     const shouldApplyImmediately = !channelTooLongIds.has(updateChannelId);
     processUpdate(update, shouldApplyImmediately, !shouldApplyImmediately);
   });
-
-  // Continue processing updates in queues
-  if (channelId) {
-    popPtsQueue(channelId);
-  } else {
-    popSeqQueue();
-  }
 }
 
 function getPtsCount(update: PtsUpdate) {

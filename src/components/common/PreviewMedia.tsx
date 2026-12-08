@@ -1,16 +1,14 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useRef } from '../../lib/teact/teact';
+import { memo, useRef } from '../../lib/teact/teact';
 
 import type { ApiBotPreviewMedia } from '../../api/types';
 import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 
-import {
-  getMessageMediaHash, getMessageMediaThumbDataUri,
-} from '../../global/helpers';
 import buildClassName from '../../util/buildClassName';
-import { formatMediaDuration } from '../../util/dates/dateFormat';
+import { formatMediaDuration } from '../../util/dates/duration';
 import stopEvent from '../../util/stopEvent';
 
+import useMessageMediaHash from '../../hooks/media/useMessageMediaHash';
+import useThumbnail from '../../hooks/media/useThumbnail';
 import { useIsIntersecting } from '../../hooks/useIntersectionObserver';
 import useLastCallback from '../../hooks/useLastCallback';
 import useMedia from '../../hooks/useMedia';
@@ -21,27 +19,29 @@ import './Media.scss';
 type OwnProps = {
   media: ApiBotPreviewMedia;
   idPrefix?: string;
+  className?: string;
   isProtected?: boolean;
   observeIntersection?: ObserveFn;
   onClick: (index: number) => void;
   index: number;
 };
 
-const PreviewMedia: FC<OwnProps> = ({
+const PreviewMedia = ({
   media,
   idPrefix = 'preview-media',
+  className,
   isProtected,
   observeIntersection,
   onClick,
   index,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  const ref = useRef<HTMLDivElement>();
 
   const isIntersecting = useIsIntersecting(ref, observeIntersection);
-  const thumbDataUri = getMessageMediaThumbDataUri(media);
+  const thumbDataUri = useThumbnail(media);
 
-  const mediaBlobUrl = useMedia(getMessageMediaHash(media, 'preview'), !isIntersecting);
+  const mediaHash = useMessageMediaHash(media, 'preview');
+  const mediaBlobUrl = useMedia(mediaHash, !isIntersecting);
   const transitionClassNames = useMediaTransitionDeprecated(mediaBlobUrl);
 
   const video = media.content.video;
@@ -54,7 +54,7 @@ const PreviewMedia: FC<OwnProps> = ({
     <div
       ref={ref}
       id={`${idPrefix}${index}`}
-      className="Media scroll-item"
+      className={buildClassName('Media scroll-item', className)}
       onClick={handleClick}
     >
       <img

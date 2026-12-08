@@ -1,8 +1,8 @@
 import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../lib/teact/teact';
+import { memo, useMemo } from '../../../lib/teact/teact';
 
 import type { ApiDocument } from '../../../api/types';
-import type { ISettings } from '../../../types';
+import type { ThemeKey } from '../../../types';
 import { ApiMediaFormat } from '../../../api/types';
 
 import { getDocumentMediaHash } from '../../../global/helpers';
@@ -15,12 +15,14 @@ import styles from './AttachBotIcon.module.scss';
 
 type OwnProps = {
   icon: ApiDocument;
-  theme: ISettings['theme'];
+  theme: ThemeKey;
 };
 
 const ADDITIONAL_STROKE_WIDTH = '0.5px';
-const DARK_THEME_COLOR = 'rgb(170, 170, 170)';
-const LIGHT_THEME_COLOR = 'rgb(112, 117, 121)';
+// The icon is an `<img>` fed a data URI, so it cannot inherit `currentColor` from the menu item.
+// These mirror `--color-text` per theme and have to be updated alongside it
+const DARK_THEME_COLOR = 'rgb(255, 255, 255)';
+const LIGHT_THEME_COLOR = 'rgb(0, 0, 0)';
 const COLOR_REPLACE_PATTERN = /#fff/gi;
 
 const AttachBotIcon: FC<OwnProps> = ({

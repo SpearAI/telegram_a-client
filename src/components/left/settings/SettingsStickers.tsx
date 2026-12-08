@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -10,7 +9,7 @@ import type {
   ApiSticker,
   ApiStickerSet,
 } from '../../../api/types';
-import type { ISettings } from '../../../types';
+import type { AccountSettings } from '../../../types';
 import { SettingsScreens } from '../../../types';
 
 import { selectCanPlayAnimatedEmojis } from '../../../global/selectors';
@@ -20,23 +19,23 @@ import renderText from '../../common/helpers/renderText';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import ReactionStaticEmoji from '../../common/reactions/ReactionStaticEmoji';
 import StickerSetCard from '../../common/StickerSetCard';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 
 const DEFAULT_REACTION_SIZE = 1.5 * REM;
 
 type OwnProps = {
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
 type StateProps =
-  Pick<ISettings, (
+  Pick<AccountSettings, (
     'shouldSuggestStickers' | 'shouldUpdateStickerSetOrder'
   )> & {
     addedSetIds?: string[];
@@ -47,7 +46,7 @@ type StateProps =
     canPlayAnimatedEmojis: boolean;
   };
 
-const SettingsStickers: FC<OwnProps & StateProps> = ({
+const SettingsStickers = ({
   isActive,
   addedSetIds,
   customEmojiSetIds,
@@ -58,16 +57,15 @@ const SettingsStickers: FC<OwnProps & StateProps> = ({
   availableReactions,
   canPlayAnimatedEmojis,
   onReset,
-  onScreenSelect,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     setSettingOption,
     openStickerSet,
+    openSettingsScreen,
   } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
-  // eslint-disable-next-line no-null/no-null
-  const stickerSettingsRef = useRef<HTMLDivElement>(null);
+  const stickerSettingsRef = useRef<HTMLDivElement>();
   const { observe: observeIntersectionForCovers } = useIntersectionObserver({ rootRef: stickerSettingsRef });
 
   const handleStickerSetClick = useCallback((sticker: ApiSticker) => {
@@ -95,78 +93,82 @@ const SettingsStickers: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="settings-content custom-scroll">
-      <div className="settings-item">
+      <Island>
         <Checkbox
           label={lang('SuggestStickers')}
           checked={shouldSuggestStickers}
           onCheck={handleSuggestStickersChange}
         />
-        <ListItem
-          narrow
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.CustomEmoji)}
-          icon="smile"
-        >
-          {lang('StickersList.EmojiItem')}
-          {customEmojiSetIds && <span className="settings-item__current-value">{customEmojiSetIds.length}</span>}
-        </ListItem>
+        <Row
+          before={<RowIcon name="smile" />}
+          title={lang('StickersListEmojiItem')}
+          after={customEmojiSetIds?.length}
+          afterClassName="settings-item__current-value"
+          dividerInset={RowDividerInset.IconCompact}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.CustomEmoji })}
+        />
         {defaultReaction && (
-          <ListItem
+          <Row
+            before={(
+              <RowIcon>
+                <ReactionStaticEmoji
+                  reaction={defaultReaction}
+                  size={DEFAULT_REACTION_SIZE}
+                  availableReactions={availableReactions}
+                />
+              </RowIcon>
+            )}
+            title={lang('DoubleTapSetting')}
+            dividerInset={RowDividerInset.IconCompact}
             className="SettingsDefaultReaction"
-            narrow
-            // eslint-disable-next-line react/jsx-no-bind
-            onClick={() => onScreenSelect(SettingsScreens.QuickReaction)}
-          >
-            <ReactionStaticEmoji
-              reaction={defaultReaction}
-              className="current-default-reaction"
-              size={DEFAULT_REACTION_SIZE}
-              availableReactions={availableReactions}
-            />
-            <div className="title">{lang('DoubleTapSetting')}</div>
-          </ListItem>
+            onClick={() => openSettingsScreen({ screen: SettingsScreens.QuickReaction })}
+          />
         )}
-      </div>
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('InstalledStickers.DynamicPackOrder')}
-        </h4>
+      </Island>
+
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('InstalledStickersDynamicPackOrder')}
+      </IslandTitle>
+      <Island>
         <Checkbox
-          label={lang('InstalledStickers.DynamicPackOrder')}
+          label={lang('InstalledStickersDynamicPackOrder')}
           checked={shouldUpdateStickerSetOrder}
           onCheck={handleSuggestStickerSetOrderChange}
         />
-        <p className="settings-item-description mt-3" dir="auto">
-          {lang('InstalledStickers.DynamicPackOrderInfo')}
-        </p>
-      </div>
+      </Island>
+      <IslandDescription dir="auto">
+        {lang('InstalledStickersDynamicPackOrderInfo')}
+      </IslandDescription>
+
       {stickerSets && (
-        <div className="settings-item">
-          <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
+        <>
+          <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
             {lang('ChooseStickerMyStickerSets')}
-          </h4>
-          <div ref={stickerSettingsRef}>
-            {stickerSets.map((stickerSet: ApiStickerSet) => (
-              <StickerSetCard
-                key={stickerSet.id}
-                stickerSet={stickerSet}
-                observeIntersection={observeIntersectionForCovers}
-                onClick={handleStickerSetClick}
-                noPlay={!canPlayAnimatedEmojis}
-              />
-            ))}
-          </div>
-          <p className="settings-item-description mt-3" dir="auto">
+          </IslandTitle>
+          <Island>
+            <div ref={stickerSettingsRef}>
+              {stickerSets.map((stickerSet: ApiStickerSet) => (
+                <StickerSetCard
+                  key={stickerSet.id}
+                  stickerSet={stickerSet}
+                  observeIntersection={observeIntersectionForCovers}
+                  onClick={handleStickerSetClick}
+                  noPlay={!canPlayAnimatedEmojis}
+                />
+              ))}
+            </div>
+          </Island>
+          <IslandDescription dir="auto">
             {renderText(lang('StickersBotInfo'), ['links'])}
-          </p>
-        </div>
+          </IslandDescription>
+        </>
       )}
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return {
       ...pick(global.settings.byKey, [
         'shouldSuggestStickers',

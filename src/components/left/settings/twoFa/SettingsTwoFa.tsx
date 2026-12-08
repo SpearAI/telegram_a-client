@@ -1,12 +1,11 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useCallback, useEffect } from '../../../../lib/teact/teact';
+import { memo, useCallback, useEffect } from '../../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../../global';
 
 import type { GlobalState } from '../../../../global/types';
 import type { TwoFaDispatch, TwoFaState } from '../../../../hooks/reducers/useTwoFaReducer';
 import { SettingsScreens } from '../../../../types';
 
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
 
 import SettingsTwoFaPassword from '../SettingsPasswordForm';
 import SettingsTwoFaCongratulations from './SettingsTwoFaCongratulations';
@@ -21,25 +20,23 @@ export type OwnProps = {
   shownScreen: SettingsScreens;
   dispatch: TwoFaDispatch;
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
 type StateProps = GlobalState['twoFaSettings'];
 
-const SettingsTwoFa: FC<OwnProps & StateProps> = ({
+const SettingsTwoFa = ({
   currentScreen,
   shownScreen,
   state,
   hint,
   isLoading,
-  error,
+  errorKey,
   waitingEmailCodeLength,
   dispatch,
   isActive,
-  onScreenSelect,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     updatePassword,
     checkPassword,
@@ -47,36 +44,39 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
     updateRecoveryEmail,
     provideTwoFaEmailCode,
     clearPassword,
+    openSettingsScreen,
   } = getActions();
+
+  const lang = useLang();
 
   useEffect(() => {
     if (waitingEmailCodeLength) {
       if (currentScreen === SettingsScreens.TwoFaNewPasswordEmail) {
-        onScreenSelect(SettingsScreens.TwoFaNewPasswordEmailCode);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaNewPasswordEmailCode });
       } else if (currentScreen === SettingsScreens.TwoFaRecoveryEmail) {
-        onScreenSelect(SettingsScreens.TwoFaRecoveryEmailCode);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaRecoveryEmailCode });
       }
     }
-  }, [currentScreen, onScreenSelect, waitingEmailCodeLength]);
+  }, [currentScreen, waitingEmailCodeLength, openSettingsScreen]);
 
   const handleStartWizard = useCallback(() => {
     dispatch({ type: 'reset' });
-    onScreenSelect(SettingsScreens.TwoFaNewPassword);
-  }, [dispatch, onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaNewPassword });
+  }, [dispatch, openSettingsScreen]);
 
   const handleNewPassword = useCallback((value: string) => {
     dispatch({ type: 'setPassword', payload: value });
-    onScreenSelect(SettingsScreens.TwoFaNewPasswordConfirm);
-  }, [dispatch, onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaNewPasswordConfirm });
+  }, [dispatch, openSettingsScreen]);
 
   const handleNewPasswordConfirm = useCallback(() => {
-    onScreenSelect(SettingsScreens.TwoFaNewPasswordHint);
-  }, [onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaNewPasswordHint });
+  }, [openSettingsScreen]);
 
   const handleNewPasswordHint = useCallback((value?: string) => {
     dispatch({ type: 'setHint', payload: value });
-    onScreenSelect(SettingsScreens.TwoFaNewPasswordEmail);
-  }, [dispatch, onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaNewPasswordEmail });
+  }, [dispatch, openSettingsScreen]);
 
   const handleNewPasswordEmail = useCallback((value?: string) => {
     dispatch({ type: 'setEmail', payload: value });
@@ -84,29 +84,29 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       ...state,
       email: value,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.TwoFaCongratulations);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaCongratulations });
       },
     });
-  }, [dispatch, onScreenSelect, state, updatePassword]);
+  }, [dispatch, state, updatePassword, openSettingsScreen]);
 
   const handleChangePasswordCurrent = useCallback((value: string) => {
     dispatch({ type: 'setCurrentPassword', payload: value });
     checkPassword({
       currentPassword: value,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.TwoFaChangePasswordNew);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaChangePasswordNew });
       },
     });
-  }, [checkPassword, dispatch, onScreenSelect]);
+  }, [checkPassword, dispatch, openSettingsScreen]);
 
   const handleChangePasswordNew = useCallback((value: string) => {
     dispatch({ type: 'setPassword', payload: value });
-    onScreenSelect(SettingsScreens.TwoFaChangePasswordConfirm);
-  }, [dispatch, onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaChangePasswordConfirm });
+  }, [dispatch, openSettingsScreen]);
 
   const handleChangePasswordConfirm = useCallback(() => {
-    onScreenSelect(SettingsScreens.TwoFaChangePasswordHint);
-  }, [onScreenSelect]);
+    openSettingsScreen({ screen: SettingsScreens.TwoFaChangePasswordHint });
+  }, [openSettingsScreen]);
 
   const handleChangePasswordHint = useCallback((value?: string) => {
     dispatch({ type: 'setHint', payload: value });
@@ -114,29 +114,29 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       ...state,
       hint: value,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.TwoFaCongratulations);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaCongratulations });
       },
     });
-  }, [dispatch, onScreenSelect, state, updatePassword]);
+  }, [dispatch, state, updatePassword, openSettingsScreen]);
 
   const handleTurnOff = useCallback((value: string) => {
     clearPassword({
       currentPassword: value,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.Privacy);
+        openSettingsScreen({ screen: SettingsScreens.Privacy });
       },
     });
-  }, [clearPassword, onScreenSelect]);
+  }, [clearPassword, openSettingsScreen]);
 
   const handleRecoveryEmailCurrentPassword = useCallback((value: string) => {
     dispatch({ type: 'setCurrentPassword', payload: value });
     checkPassword({
       currentPassword: value,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.TwoFaRecoveryEmail);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaRecoveryEmail });
       },
     });
-  }, [checkPassword, dispatch, onScreenSelect]);
+  }, [checkPassword, dispatch, openSettingsScreen]);
 
   const handleRecoveryEmail = useCallback((value?: string) => {
     dispatch({ type: 'setEmail', payload: value });
@@ -144,16 +144,14 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       ...state,
       email: value!,
       onSuccess: () => {
-        onScreenSelect(SettingsScreens.TwoFaCongratulations);
+        openSettingsScreen({ screen: SettingsScreens.TwoFaCongratulations });
       },
     });
-  }, [dispatch, onScreenSelect, state, updateRecoveryEmail]);
+  }, [dispatch, state, updateRecoveryEmail, openSettingsScreen]);
 
   const handleEmailCode = useCallback((code: string) => {
     provideTwoFaEmailCode({ code });
   }, [provideTwoFaEmailCode]);
-
-  const lang = useOldLang();
 
   switch (currentScreen) {
     case SettingsScreens.TwoFaDisabled:
@@ -227,7 +225,7 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
           icon="email"
           type="email"
           isLoading={isLoading}
-          error={error}
+          error={errorKey && lang.withRegular(errorKey)}
           clearError={clearTwoFaError}
           placeholder={lang('RecoveryEmailTitle')}
           shouldConfirm
@@ -244,7 +242,7 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaEmailCode
           isLoading={isLoading}
-          error={error}
+          error={errorKey && lang.withRegular(errorKey)}
           clearError={clearTwoFaError}
           onSubmit={handleEmailCode}
           isActive={isActive || shownScreen === SettingsScreens.TwoFaCongratulations}
@@ -255,7 +253,6 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
     case SettingsScreens.TwoFaCongratulations:
       return (
         <SettingsTwoFaCongratulations
-          onScreenSelect={onScreenSelect}
           isActive={isActive}
           onReset={onReset}
         />
@@ -264,7 +261,6 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
     case SettingsScreens.TwoFaEnabled:
       return (
         <SettingsTwoFaEnabled
-          onScreenSelect={onScreenSelect}
           isActive={isActive || [
             SettingsScreens.TwoFaChangePasswordCurrent,
             SettingsScreens.TwoFaChangePasswordNew,
@@ -284,8 +280,8 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaPassword
           isLoading={isLoading}
-          error={error}
-          clearError={clearTwoFaError}
+          error={errorKey && lang.withRegular(errorKey)}
+          onClearError={clearTwoFaError}
           hint={hint}
           onSubmit={handleChangePasswordCurrent}
           isActive={isActive || [
@@ -330,7 +326,7 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaSkippableForm
           isLoading={isLoading}
-          error={error}
+          error={errorKey && lang.withRegular(errorKey)}
           clearError={clearTwoFaError}
           icon="hint"
           placeholder={lang('PasswordHintPlaceholder')}
@@ -344,8 +340,8 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaPassword
           isLoading={isLoading}
-          error={error}
-          clearError={clearTwoFaError}
+          error={errorKey && lang.withRegular(errorKey)}
+          onClearError={clearTwoFaError}
           hint={hint}
           onSubmit={handleTurnOff}
           isActive={isActive}
@@ -357,8 +353,8 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaPassword
           isLoading={isLoading}
-          error={error}
-          clearError={clearTwoFaError}
+          error={errorKey && lang.withRegular(errorKey)}
+          onClearError={clearTwoFaError}
           hint={hint}
           onSubmit={handleRecoveryEmailCurrentPassword}
           isActive={isActive || [
@@ -389,7 +385,7 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
       return (
         <SettingsTwoFaEmailCode
           isLoading={isLoading}
-          error={error}
+          error={errorKey && lang.withRegular(errorKey)}
           clearError={clearTwoFaError}
           onSubmit={handleEmailCode}
           isActive={isActive || shownScreen === SettingsScreens.TwoFaCongratulations}
@@ -403,5 +399,5 @@ const SettingsTwoFa: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => ({ ...global.twoFaSettings }),
+  (global): Complete<StateProps> => ({ ...global.twoFaSettings } as Complete<StateProps>),
 )(SettingsTwoFa));

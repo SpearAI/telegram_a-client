@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -11,7 +10,8 @@ import { STICKER_SIZE_INVITES, TME_LINK_PREFIX } from '../../../config';
 import { getMainUsername, isChatChannel } from '../../../global/helpers';
 import { selectChat, selectTabState } from '../../../global/selectors';
 import { copyTextToClipboard } from '../../../util/clipboard';
-import { formatCountdown, MILLISECONDS_IN_DAY } from '../../../util/dates/dateFormat';
+import { MILLISECONDS_IN_DAY } from '../../../util/dates/dateMath';
+import { formatCountdown } from '../../../util/dates/duration';
 import { getServerTime } from '../../../util/serverTime';
 import { LOCAL_TGS_URLS } from '../../common/helpers/animatedAssets';
 
@@ -19,14 +19,19 @@ import useInterval from '../../../hooks/schedulers/useInterval';
 import useFlag from '../../../hooks/useFlag';
 import useForceUpdate from '../../../hooks/useForceUpdate';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
-import AnimatedIcon from '../../common/AnimatedIcon';
+import AnimatedIconWithPreview from '../../common/AnimatedIconWithPreview';
+import Icon from '../../common/icons/Icon';
 import LinkField from '../../common/LinkField';
 import NothingFound from '../../common/NothingFound';
-import Button from '../../ui/Button';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import ContextMenuRow from '../../gili/templates/ContextMenuRow';
 import ConfirmDialog from '../../ui/ConfirmDialog';
-import ListItem, { type MenuItemContextAction } from '../../ui/ListItem';
+import { type MenuItemContextAction } from '../../ui/ListItem';
+
+import styles from './ManageInvites.module.scss';
 
 type OwnProps = {
   chatId: string;
@@ -52,7 +57,7 @@ function inviteComparator(i1: ApiExportedInvite, i2: ApiExportedInvite) {
   return i2Date - i1Date;
 }
 
-const ManageInvites: FC<OwnProps & StateProps> = ({
+const ManageInvites = ({
   chatId,
   chat,
   exportedInvites,
@@ -61,7 +66,7 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
   isChannel,
   onClose,
   onScreenSelect,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     setEditingExportedInvite,
     showNotification,
@@ -71,7 +76,7 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
     setOpenedInviteInfo,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [isDeleteRevokeAllDialogOpen, openDeleteRevokeAllDialog, closeDeleteRevokeAllDialog] = useFlag();
   const [isRevokeDialogOpen, openRevokeDialog, closeRevokeDialog] = useFlag();
@@ -98,9 +103,9 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
   const primaryInvite = exportedInvites?.find(({ isPermanent }) => isPermanent);
   const primaryInviteLink = chatMainUsername ? `${TME_LINK_PREFIX}${chatMainUsername}` : primaryInvite?.link;
   const temporalInvites = useMemo(() => {
-    const invites = chat?.usernames ? exportedInvites : exportedInvites?.filter(({ isPermanent }) => !isPermanent);
+    const invites = chat?.hasUsername ? exportedInvites : exportedInvites?.filter(({ isPermanent }) => !isPermanent);
     return invites?.sort(inviteComparator);
-  }, [chat?.usernames, exportedInvites]);
+  }, [chat?.hasUsername, exportedInvites]);
 
   const editInvite = (invite: ApiExportedInvite) => {
     setEditingExportedInvite({ chatId, invite });
@@ -179,13 +184,13 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
 
   const prepareUsageText = (invite: ApiExportedInvite) => {
     const {
-      usage = 0, usageLimit, expireDate, isPermanent, requested, isRevoked,
+      usage = 0, usageLimit, expireDate, isPermanent, requested, isRevoked, isRequestNeeded,
     } = invite;
-    let text = '';
+    let text;
     if (!isRevoked && usageLimit && usage < usageLimit) {
-      text = lang('CanJoin', usageLimit - usage);
+      text = lang('CanJoin', { count: usageLimit - usage }, { pluralValue: usageLimit - usage });
     } else if (usage) {
-      text = lang('PeopleJoined', usage);
+      text = lang('PeopleJoined', { count: usage }, { pluralValue: usage });
     } else {
       text = lang('NoOneJoined');
     }
@@ -196,21 +201,25 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
     }
 
     if (requested) {
-      text += ` ${BULLET} ${lang('JoinRequests', requested)}`;
+      text += ` ${BULLET} ${lang('JoinRequests', { count: requested }, { pluralValue: requested })}`;
     }
 
     if (usageLimit !== undefined && usage === usageLimit) {
       text += ` ${BULLET} ${lang('LinkLimitReached')}`;
     } else if (expireDate) {
-      const diff = (expireDate - getServerTime()) * 1000;
+      const diff = expireDate - getServerTime();
       text += ` ${BULLET} `;
       if (diff > 0) {
-        text += lang('InviteLink.ExpiresIn', formatCountdown(lang, diff));
+        text += lang('InviteLinkExpiresIn', { time: formatCountdown(lang, diff) });
       } else {
-        text += lang('InviteLink.Expired');
+        text += lang('InviteLinkExpired');
       }
     } else if (isPermanent) {
-      text += ` ${BULLET} ${lang('Permanent')}`;
+      text += ` ${BULLET} ${lang('CreatePermanentLinkTitle')}`;
+    }
+
+    if (isRequestNeeded) {
+      text += ` ${BULLET} ${lang('InviteLinkApprovalRequired')}`;
     }
 
     return text;
@@ -271,75 +280,85 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="Management ManageInvites">
-      <div className="custom-scroll">
-        <div className="section">
-          <AnimatedIcon
+      <div className="panel-content custom-scroll">
+        <Island>
+          <AnimatedIconWithPreview
             tgsUrl={LOCAL_TGS_URLS.Invite}
             size={STICKER_SIZE_INVITES}
             className="section-icon"
           />
-          <p className="text-muted">{isChannel ? lang('PrimaryLinkHelpChannel') : lang('PrimaryLinkHelp')}</p>
-        </div>
+          <IslandDescription>
+            {isChannel ? lang('PrimaryLinkHelpChannel') : lang('PrimaryLinkHelp')}
+          </IslandDescription>
+        </Island>
         {primaryInviteLink && (
-          <LinkField
-            className="section"
-            link={primaryInviteLink}
-            withShare
-            onRevoke={!chat?.usernames ? handlePrimaryRevoke : undefined}
-            title={chat?.usernames ? lang('PublicLink') : lang('lng_create_permanent_link_title')}
-          />
+          <>
+            <IslandTitle>
+              {chat?.usernames ? lang('PublicLink') : lang('CreatePermanentLinkTitle')}
+            </IslandTitle>
+            <Island>
+              <LinkField
+                className="settings-input"
+                link={primaryInviteLink}
+                noTitle
+                withShare
+                onRevoke={!chat?.usernames ? handlePrimaryRevoke : undefined}
+              />
+            </Island>
+          </>
         )}
-        <div className="section" teactFastList>
-          <Button isText key="create" className="create-link" onClick={handleCreateNewClick}>
-            {lang('CreateNewLink')}
-          </Button>
-          {(!temporalInvites || !temporalInvites.length) && <NothingFound text="No links found" key="nothing" />}
+        <Island teactFastList>
+          <Row
+            key="create"
+            before={<RowIcon name="add" />}
+            title={lang('CreateNewLink')}
+            dividerInset={RowDividerInset.IconRegular}
+            tone="primary"
+            className="create-item"
+            onClick={handleCreateNewClick}
+          />
+          {(!temporalInvites || !temporalInvites.length) && <NothingFound text={lang('NoLinksFound')} key="nothing" />}
           {temporalInvites?.map((invite) => (
-            <ListItem
-              leftElement={<i className={`icon icon-link link-status-icon ${getInviteIconClass(invite)}`} />}
-              secondaryIcon="more"
-              multiline
-              // eslint-disable-next-line react/jsx-no-bind
+            <ContextMenuRow
+              key={invite.link}
+              before={<Icon name="link" className={`link-status-icon ${getInviteIconClass(invite)}`} />}
+              title={invite.title || invite.link}
+              titleClassName="invite-title"
+              subtitle={prepareUsageText(invite)}
+              subtitleDir="auto"
+              dividerInset={RowDividerInset.WideRegular}
+              withMenuButton
               onClick={() => showInviteInfo(invite)}
               contextActions={prepareContextActions(invite)}
-              key={invite.link}
-            >
-              <span className="title invite-title">{invite.title || invite.link}</span>
-              <span className="subtitle" dir="auto">
-                {prepareUsageText(invite)}
-              </span>
-            </ListItem>
+            />
           ))}
-          <p className="text-muted hint" key="links-hint">{lang('ManageLinksInfoHelp')}</p>
-        </div>
+        </Island>
+        <IslandDescription>{lang('ManageLinksInfoHelp')}</IslandDescription>
         {revokedExportedInvites && Boolean(revokedExportedInvites.length) && (
-          <div className="section" teactFastList>
-            <p className="text-muted" key="title">{lang('RevokedLinks')}</p>
-            <ListItem
-              icon="delete"
-              destructive
+          <Island teactFastList>
+            <IslandDescription key="title">{lang('RevokedLinks')}</IslandDescription>
+            <Row
               key="delete"
+              before={<RowIcon name="delete" className={styles.revokedLinksIcon} />}
+              title={lang('DeleteAllRevokedLinks')}
+              dividerInset={RowDividerInset.IconRegular}
+              tone="destructive"
               onClick={openDeleteRevokeAllDialog}
-            >
-              <span className="title">{lang('DeleteAllRevokedLinks')}</span>
-            </ListItem>
+            />
             {revokedExportedInvites?.map((invite) => (
-              <ListItem
-                leftElement={<i className={`icon icon-link link-status-icon ${getInviteIconClass(invite)}`} />}
-                secondaryIcon="more"
-                multiline
-                // eslint-disable-next-line react/jsx-no-bind
+              <ContextMenuRow
+                key={invite.link}
+                before={<Icon name="link" className={`link-status-icon ${getInviteIconClass(invite)}`} />}
+                title={invite.title || invite.link}
+                subtitle={prepareUsageText(invite)}
+                subtitleDir="auto"
+                dividerInset={RowDividerInset.WideRegular}
+                withMenuButton
                 onClick={() => showInviteInfo(invite)}
                 contextActions={prepareContextActions(invite)}
-                key={invite.link}
-              >
-                <span className="title">{invite.title || invite.link}</span>
-                <span className="subtitle" dir="auto">
-                  {prepareUsageText(invite)}
-                </span>
-              </ListItem>
+              />
             ))}
-          </div>
+          </Island>
         )}
       </div>
       <ConfirmDialog
@@ -374,7 +393,7 @@ const ManageInvites: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const { invites, revokedInvites } = selectTabState(global).management.byChatId[chatId] || {};
     const chat = selectChat(global, chatId);
     const isChannel = chat && isChatChannel(chat);

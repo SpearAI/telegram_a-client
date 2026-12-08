@@ -1,37 +1,45 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useMemo } from '../../lib/teact/teact';
+import { memo, useMemo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type { ActiveDownloads, MessageListType } from '../../global/types';
-import type { MediaViewerOrigin } from '../../types';
+import type { ApiChat, ApiChatFullInfo } from '../../api/types';
+import type { ActiveDownloads, MediaViewerMedia, MediaViewerOrigin, MessageListType } from '../../types';
+import type { IconName } from '../../types/icons';
 import type { MenuItemProps } from '../ui/MenuItem';
 import type { MediaViewerItem } from './helpers/getViewableMedia';
 
 import {
+  canEditMediaInEditor,
+  getAllowedAttachmentOptions,
   getIsDownloading,
   getMediaFilename,
   getMediaFormat,
   getMediaHash,
-  isUserId,
 } from '../../global/helpers';
 import {
   selectActiveDownloads,
-  selectAllowedMessageActionsSlow,
+  selectAllowedMessageActionsSlow, selectCanForwardMessage,
+  selectCanPostInMessageList,
+  selectChatFullInfo, selectCurrentChat,
   selectCurrentMessageList,
   selectIsChatProtected,
   selectIsMessageProtected,
+  selectPerformanceSettingsValue,
   selectTabState,
 } from '../../global/selectors';
-import getViewableMedia from './helpers/getViewableMedia';
+import { isUserId } from '../../util/entities/ids';
+import selectViewableMedia from './helpers/getViewableMedia';
+import { getMediaViewerMedia } from './helpers/ghostAnimation';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useMediaWithLoadProgress from '../../hooks/useMediaWithLoadProgress';
-import useOldLang from '../../hooks/useOldLang';
 import useZoomChange from './hooks/useZoomChangeSignal';
 
 import DeleteProfilePhotoModal from '../common/DeleteProfilePhotoModal';
+import Icon from '../common/icons/Icon';
 import Button from '../ui/Button';
 import DropdownMenu from '../ui/DropdownMenu';
 import MenuItem from '../ui/MenuItem';
@@ -39,15 +47,8 @@ import ProgressSpinner from '../ui/ProgressSpinner';
 
 import './MediaViewerActions.scss';
 
-type StateProps = {
-  activeDownloads: ActiveDownloads;
-  isProtected?: boolean;
-  isChatProtected?: boolean;
-  canDelete?: boolean;
-  canUpdate?: boolean;
-  messageListType?: MessageListType;
-  origin?: MediaViewerOrigin;
-};
+// Safety fallback: if the editor never opens to take over closing the viewer, close it ourselves
+const EDITOR_OPEN_TIMEOUT = 3000;
 
 type OwnProps = {
   item?: MediaViewerItem;
@@ -62,39 +63,77 @@ type OwnProps = {
   onForward: NoneToVoidFunction;
 };
 
-const MediaViewerActions: FC<OwnProps & StateProps> = ({
+type StateProps = {
+  activeDownloads: ActiveDownloads;
+  isProtected?: boolean;
+  isChatProtected?: boolean;
+  canDelete?: boolean;
+  canForward?: boolean;
+  canReportMessage?: boolean;
+  canPost?: boolean;
+  chat?: ApiChat;
+  chatFullInfo?: ApiChatFullInfo;
+  canUpdate?: boolean;
+  withAnimation?: boolean;
+  messageListType?: MessageListType;
+  origin?: MediaViewerOrigin;
+  media?: MediaViewerMedia;
+};
+
+const MediaViewerActions = ({
   item,
   mediaData,
   isVideo,
+  chat,
+  chatFullInfo,
   isChatProtected,
   isProtected,
   canReportAvatar,
+  canReportMessage,
   canDelete,
+  canForward,
+  canPost,
   canUpdate,
+  withAnimation,
   messageListType,
   activeDownloads,
   origin,
+  media,
   onReportAvatar: onReport,
   onCloseMediaViewer,
   onBeforeDelete,
   onForward,
-}) => {
-  const [isDeleteModalOpen, openDeleteModal, closeDeleteModal] = useFlag(false);
-  const [getZoomChange, setZoomChange] = useZoomChange();
-  const { isMobile } = useAppLayout();
-
+}: OwnProps & StateProps) => {
   const {
     downloadMedia,
     cancelMediaDownload,
     updateProfilePhoto,
     updateChatPhoto,
     openMediaViewer,
+    closeMediaViewer,
     openDeleteMessageModal,
+    deleteEphemeralMessage,
+    reportMessages,
+    requestMessageMediaEditor,
   } = getActions();
 
-  const isMessage = item?.type === 'message';
+  const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeMediaViewer');
+  const [isDeleteModalOpen, openDeleteModal, closeDeleteModal] = useFlag(false);
+  const [getZoomChange, setZoomChange] = useZoomChange();
+  const { isMobile } = useAppLayout();
 
-  const { media } = getViewableMedia(item) || {};
+  const isMessage = item?.type === 'message';
+  const message = item?.type === 'message' ? item.message : undefined;
+
+  const { canSendPhotos, canSendVideos } = getAllowedAttachmentOptions(chat, chatFullInfo);
+  const canEditViewedMedia = Boolean(
+    message && !message.isEphemeral && !message.isScheduled && !isMobile && !isProtected && !isChatProtected
+    && message.chatId === chat?.id && canPost
+    && (message.content.video ? canSendVideos : canSendPhotos)
+    && canEditMediaInEditor(message),
+  );
+
   const fileName = media && getMediaFilename(media);
   const isDownloading = media && getIsDownloading(activeDownloads, media);
 
@@ -110,7 +149,6 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
     if (isDownloading) {
       cancelMediaDownload({ media });
     } else {
-      const message = item?.type === 'message' ? item.message : undefined;
       downloadMedia({ media, originMessage: message });
     }
   });
@@ -127,10 +165,33 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
     setZoomChange(change + 1);
   });
 
+  const handleEditClick = useLastCallback(() => {
+    if (!message) return;
+    const mediaEl = getMediaViewerMedia();
+    requestMessageMediaEditor({
+      chatId: message.chatId,
+      messageId: message.id,
+      videoTime: mediaEl instanceof HTMLVideoElement ? mediaEl.currentTime : undefined,
+    });
+    if (!withAnimation) {
+      closeMediaViewer();
+      return;
+    }
+    // Keep the viewer open as an opaque backdrop: the editor fades in above it (as a top-layer
+    // popover) and closes it once its canvas is ready (see `MediaEditor`). Safety net closes the
+    // viewer in case the editor never opens (e.g. the media fails to load) — guarded so it only
+    // acts while a viewer is still on screen.
+    setTimeout(() => {
+      if (document.getElementById('MediaViewer')) {
+        closeMediaViewer();
+      }
+    }, EDITOR_OPEN_TIMEOUT);
+  });
+
   const handleUpdate = useLastCallback(() => {
     if (item?.type !== 'avatar') return;
     const { avatarOwner, profilePhotos, mediaIndex } = item;
-    const avatarPhoto = profilePhotos?.photos[mediaIndex]!;
+    const avatarPhoto = profilePhotos?.photos[mediaIndex];
     if (isUserId(avatarOwner.id)) {
       updateProfilePhoto({ photo: avatarPhoto });
     } else {
@@ -147,22 +208,19 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
     });
   });
 
-  const lang = useOldLang();
-
-  const MenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen }) => (
+  const MenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen }: { onTrigger: () => void; isOpen?: boolean }) => (
       <Button
         round
         size="smaller"
         color="translucent"
         className={isOpen ? 'active' : undefined}
         onClick={onTrigger}
-        ariaLabel="More actions"
-      >
-        <i className="icon icon-more" />
-      </Button>
+        ariaLabel={lang('AriaLabelOpenMenu')}
+        iconName="more"
+      />
     );
-  }, []);
+  }, [lang]);
 
   function renderDeleteModal() {
     return (item?.type === 'avatar') ? (
@@ -171,7 +229,7 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
         onClose={closeDeleteModal}
         onConfirm={onBeforeDelete}
         profileId={item.avatarOwner.id}
-        photo={item.profilePhotos.photos[item.mediaIndex!]}
+        photo={item.profilePhotos.photos[item.mediaIndex]}
       />
     ) : undefined;
   }
@@ -192,7 +250,7 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
         {isDownloading ? (
           <ProgressSpinner progress={downloadProgress} size="s" onClick={handleDownloadClick} />
         ) : (
-          <i className="icon icon-download" />
+          <Icon name="download" />
         )}
       </Button>
     ) : (
@@ -203,17 +261,26 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
         size="smaller"
         color="translucent-white"
         ariaLabel={lang('AccActionDownload')}
-      >
-        <i className="icon icon-download" />
-      </Button>
+        iconName="download"
+      />
     ));
   }
 
   const openDeleteModalHandler = useLastCallback(() => {
-    if (item?.type === 'message') {
+    if (item?.type === 'message' && chat) {
+      if (item.message.isEphemeral) {
+        deleteEphemeralMessage({
+          chatId: item.message.chatId,
+          messageId: item.message.id,
+        });
+        onBeforeDelete();
+        return;
+      }
+
       openDeleteMessageModal({
+        chatId: chat?.id,
+        messageIds: [item.message.id],
         isSchedule: messageListType === 'scheduled',
-        message: item.message,
         onConfirm: onBeforeDelete,
       });
     } else {
@@ -221,9 +288,17 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
     }
   });
 
+  const handleReportMessage = useLastCallback(() => {
+    if (!message) return;
+    reportMessages({
+      chatId: message.chatId,
+      messageIds: [message.id],
+    });
+  });
+
   if (isMobile) {
     const menuItems: MenuItemProps[] = [];
-    if (isMessage && item.message.isForwardingAllowed && !item.message.content.action && !isChatProtected) {
+    if (isMessage && canForward) {
       menuItems.push({
         icon: 'forward',
         onClick: onForward,
@@ -235,7 +310,9 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
         menuItems.push({
           icon: isDownloading ? 'close' : 'download',
           onClick: handleDownloadClick,
-          children: isDownloading ? `${Math.round(downloadProgress * 100)}% Downloading...` : 'Download',
+          children: isDownloading
+            ? lang('MediaViewDownloading', { count: lang.number(Math.round(downloadProgress * 100)) })
+            : lang('AccActionDownload'),
         });
       } else {
         menuItems.push({
@@ -251,7 +328,15 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
       menuItems.push({
         icon: 'flag',
         onClick: onReport,
-        children: lang('ReportPeer.Report'),
+        children: lang('ReportPeerReport'),
+      });
+    }
+
+    if (canReportMessage) {
+      menuItems.push({
+        icon: 'flag',
+        onClick: handleReportMessage,
+        children: lang('ReportPeerReport'),
       });
     }
 
@@ -259,7 +344,7 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
       menuItems.push({
         icon: 'copy-media',
         onClick: handleUpdate,
-        children: lang('ProfilePhoto.SetMainPhoto'),
+        children: lang('ProfilePhotoSetMainPhoto'),
       });
     }
 
@@ -287,7 +372,7 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
           }) => (
             <MenuItem
               key={icon}
-              icon={icon}
+              icon={icon as IconName}
               href={href}
               download={download}
               onClick={onClick}
@@ -305,16 +390,25 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="MediaViewerActions">
-      {isMessage && item.message.isForwardingAllowed && !isChatProtected && (
+      {canEditViewedMedia && (
+        <Button
+          round
+          size="smaller"
+          color="translucent-white"
+          ariaLabel={lang('Edit')}
+          onClick={handleEditClick}
+          iconName="edit"
+        />
+      )}
+      {isMessage && canForward && (
         <Button
           round
           size="smaller"
           color="translucent-white"
           ariaLabel={lang('Forward')}
           onClick={onForward}
-        >
-          <i className="icon icon-forward" />
-        </Button>
+          iconName="forward"
+        />
       )}
       {renderDownloadButton()}
       <Button
@@ -323,39 +417,45 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
         color="translucent-white"
         ariaLabel={lang('MediaZoomOut')}
         onClick={handleZoomOut}
-      >
-        <i className="icon icon-zoom-out" />
-      </Button>
+        iconName="zoom-out"
+      />
       <Button
         round
         size="smaller"
         color="translucent-white"
         ariaLabel={lang('MediaZoomIn')}
         onClick={handleZoomIn}
-      >
-        <i className="icon icon-zoom-in" />
-      </Button>
+        iconName="zoom-in"
+      />
       {canReportAvatar && (
         <Button
           round
           size="smaller"
           color="translucent-white"
-          ariaLabel={lang(isVideo ? 'PeerInfo.ReportProfileVideo' : 'PeerInfo.ReportProfilePhoto')}
+          ariaLabel={lang(isVideo ? 'PeerInfoReportProfileVideo' : 'PeerInfoReportProfilePhoto')}
           onClick={onReport}
-        >
-          <i className="icon icon-flag" />
-        </Button>
+          iconName="flag"
+        />
+      )}
+      {canReportMessage && (
+        <Button
+          round
+          size="smaller"
+          color="translucent-white"
+          ariaLabel={lang('ReportPeerReport')}
+          onClick={handleReportMessage}
+          iconName="flag"
+        />
       )}
       {canUpdate && (
         <Button
           round
           size="smaller"
           color="translucent-white"
-          ariaLabel={lang('ProfilePhoto.SetMainPhoto')}
+          ariaLabel={lang('ProfilePhotoSetMainPhoto')}
           onClick={handleUpdate}
-        >
-          <i className="icon icon-copy-media" />
-        </Button>
+          iconName="copy-media"
+        />
       )}
       {canDelete && (
         <Button
@@ -364,19 +464,18 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
           color="translucent-white"
           ariaLabel={lang('Delete')}
           onClick={openDeleteModalHandler}
-        >
-          <i className="icon icon-delete" />
-        </Button>
+          iconName="delete"
+        />
       )}
       <Button
         round
         size="smaller"
         color="translucent-white"
-        ariaLabel={lang('Close')}
+        ariaLabel={closeLabel}
         onClick={onCloseMediaViewer}
-      >
-        <i className="icon icon-close" />
-      </Button>
+        iconName="close"
+        testId="media-viewer-close"
+      />
       {canDelete && renderDeleteModal()}
     </div>
   );
@@ -385,35 +484,51 @@ const MediaViewerActions: FC<OwnProps & StateProps> = ({
 export default memo(withGlobal<OwnProps>(
   (global, {
     item, canUpdateMedia,
-  }): StateProps => {
+  }): Complete<StateProps> => {
     const tabState = selectTabState(global);
     const { origin } = tabState.mediaViewer;
 
     const message = item?.type === 'message' ? item.message : undefined;
+    const pageMedia = item?.type === 'pageBlock' ? item.pageMedia : undefined;
     const avatarOwner = item?.type === 'avatar' ? item.avatarOwner : undefined;
     const avatarPhoto = item?.type === 'avatar' && item.profilePhotos.photos[item.mediaIndex];
 
+    const chat = selectCurrentChat(global);
+    const chatFullInfo = chat && !isUserId(chat.id) ? selectChatFullInfo(global, chat.id) : undefined;
     const currentMessageList = selectCurrentMessageList(global);
     const { threadId } = selectCurrentMessageList(global) || {};
-    const isProtected = selectIsMessageProtected(global, message);
+    const isProtected = pageMedia?.isProtected || selectIsMessageProtected(global, message);
     const activeDownloads = selectActiveDownloads(global);
     const isChatProtected = message && selectIsChatProtected(global, message?.chatId);
     const { canDelete: canDeleteMessage } = (threadId
       && message && selectAllowedMessageActionsSlow(global, message, threadId)) || {};
     const isCurrentAvatar = avatarPhoto && (avatarPhoto.id === avatarOwner?.avatarPhotoId);
     const canDeleteAvatar = canUpdateMedia && Boolean(avatarPhoto);
-    const canDelete = canDeleteMessage || canDeleteAvatar;
+    const canDelete = message?.isEphemeral || canDeleteMessage || canDeleteAvatar;
+    const canForward = message && selectCanForwardMessage(global, message);
     const canUpdate = canUpdateMedia && Boolean(avatarPhoto) && !isCurrentAvatar;
     const messageListType = currentMessageList?.type;
+    const canPost = Boolean(currentMessageList && selectCanPostInMessageList(
+      global, currentMessageList.chatId, currentMessageList.threadId, currentMessageList.type,
+    ));
+    const media = selectViewableMedia(global, item)?.media;
+    const withAnimation = selectPerformanceSettingsValue(global, 'mediaViewerAnimations');
 
     return {
       activeDownloads,
       isProtected,
+      chat,
+      chatFullInfo,
       isChatProtected,
       canDelete,
+      canForward,
+      canReportMessage: Boolean(message?.isEphemeral && !message.isOutgoing),
+      canPost,
       canUpdate,
+      withAnimation,
       messageListType,
       origin,
+      media,
     };
   },
 )(MediaViewerActions));

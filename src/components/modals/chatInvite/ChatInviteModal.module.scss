@@ -2,10 +2,13 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  padding-top: 2rem;
 }
 
 .title {
-  font-size: 1.5rem;
+  max-width: 100%;
+  padding-top: 1.125rem;
+  font-size: 1.375rem;
 }
 
 .participantCount {
@@ -13,15 +16,15 @@
 }
 
 .participants {
-  display: flex;
   overflow-x: scroll;
+  display: flex;
   gap: 0.5rem;
   align-self: stretch;
 }
 
 .participant {
-  min-width: 4.5rem;
   width: 4.5rem;
+  min-width: 4.5rem;
   margin-inline: auto;
 }
 

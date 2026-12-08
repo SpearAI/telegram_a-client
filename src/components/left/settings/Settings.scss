@@ -1,24 +1,94 @@
 @use "../../../styles/mixins";
 
 #Settings {
+  // Rows lie on translucent cards, so hover and pressed fills are translucent too
+  @include mixins.with-glass {
+    --color-chat-hover: var(--color-interactive-element-hover);
+    --color-item-active: var(--color-interactive-element-active);
+  }
+
   height: 100%;
 
+  // Chat previews outside the content keep the opaque `--color-item-hover` for their avatar cut-out rings
+  .settings-content,
+  .settings-picker-islands {
+    @include mixins.with-glass {
+      --color-item-hover: var(--color-interactive-element-hover);
+    }
+  }
+
+  .title-with-date {
+    display: flex;
+    justify-content: space-between;
+
+    .date {
+      flex-shrink: 0;
+
+      margin-inline-start: 1rem;
+
+      font-size: 0.75rem;
+      font-weight: normal;
+      color: var(--color-text-secondary);
+    }
+  }
+
+  .chat-list {
+    padding-bottom: 0;
+
+    @media (max-width: 600px) {
+      padding-block: 0;
+    }
+  }
+
+  .with-notch::before {
+    top: var(--column-header-height);
+  }
+
   > .Transition_slide {
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
   }
 
   .left-header {
     padding-right: 0.8125rem;
+
+    // The profile and scrolled headers lift as a lighter glass band, which turns opaque with the column
+    &:not(.secondary),
+    &:has(~ .scrolled),
+    &:has(~ .settings-fab-wrapper .scrolled) {
+      background-color: color-mix(in srgb, var(--color-background) var(--left-column-glass-tint), transparent);
+    }
   }
 }
 
 .settings-main-header {
   display: flex;
   flex-grow: 1;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+}
+
+.settings-highlight:not([data-list-row]) {
+  border-radius: var(--border-radius-default);
+  animation: settings-highlight 1.6s ease-in-out 0.2s;
+
+  body.no-page-transitions & {
+    background-color: var(--color-primary-opacity);
+    animation: none;
+  }
+}
+
+@keyframes settings-highlight {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+
+  15%,
+  70% {
+    background-color: var(--color-primary-opacity);
+  }
 }
 
 .settings-more-menu {
@@ -26,30 +96,63 @@
     width: auto;
 
     .MenuItem button {
-      padding-left: 1rem !important;
       padding-right: 2rem !important;
+      padding-left: 1rem !important;
     }
   }
 }
 
 .settings-content {
-  border-top: 1px solid var(--color-borders);
-  height: calc(100% - var(--header-height));
-
   overflow-y: scroll;
 
-  &.no-border, &.two-fa, &.local-passcode, &.password-form {
-    border-top: none;
+  height: calc(100% - var(--column-header-height));
+  padding: 1rem;
+  padding-top: 0;
+
+  background-color: var(--color-background-secondary);
+
+  @include mixins.adapt-padding-to-scrollbar(1rem);
+
+  // Shows the column glass, also through the gili `Surface` fill
+  #Settings & {
+    @include mixins.with-glass {
+      background-color: transparent;
+    }
   }
 
   &.password-form .input-group.error label::first-letter {
     text-transform: uppercase;
   }
 
+  // `.settings-input > :last-child` zeroes `--input-group-margin` on the wrapping `<form>`,
+  // which cascades into the inner input and collapses the gap before the submit button
+  &.password-form .settings-input .input-group {
+    --input-group-margin: 1.125rem;
+  }
+
+  &.password-form .description {
+    margin: 0 1rem 1rem;
+    font-size: 0.875rem;
+  }
+
+  .passcode-strength {
+    &.low {
+      color: var(--color-error);
+    }
+
+    &.medium {
+      color: var(--color-warning);
+    }
+
+    &.high {
+      color: var(--color-text-green);
+    }
+  }
+
   &.infinite-scroll {
+    overflow-y: hidden;
     display: flex;
     flex-direction: column;
-    overflow-y: hidden;
 
     & > .custom-scroll {
       flex: 1 1 auto;
@@ -78,10 +181,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0 1.5rem 1rem;
-  text-align: center;
 
-  @include mixins.side-panel-section;
+  margin-bottom: 1rem;
+  padding-block: 0;
+  padding-inline: 1.5rem;
+
+  text-align: center;
 
   &.no-border {
     margin-bottom: 0;
@@ -102,53 +207,55 @@
   }
 }
 
-.settings-main-menu {
-  padding: 0.5rem;
-
-  @include mixins.side-panel-section;
-
-  > .ChatExtra {
-    padding: 0 0.5rem 0.3125rem;
-    margin: 0 -0.5rem 0.625rem;
-
-    @include mixins.side-panel-section;
-
-    .ListItem.narrow {
-      margin-bottom: 0.25rem;
-    }
-  }
-
-  .ListItem.narrow:not(.multiline) {
-    margin-bottom: 0;
-
-    .ListItem-button {
-      padding: 1rem;
-    }
-  }
+.settings-range-value {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 2rem;
+  color: var(--color-primary);
 }
 
 .settings-item-simple,
 .settings-item {
+  padding: 0.5rem 0.5rem 1rem;
   text-align: initial;
-  padding: 1.5rem 0.5rem 1rem;
 
   @include mixins.adapt-padding-to-scrollbar(0.5rem);
   @include mixins.side-panel-section;
 }
 
+.settings-unlock-button {
+  margin-top: 0.5rem;
+}
+
+.fluid-container {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-unlock-button-title {
+  display: flex;
+  align-items: center;
+}
+
+.settings-unlock-button-icon {
+  margin-inline-start: 0.25rem;
+}
+
 .settings-item {
   &.no-border {
     margin-bottom: 0;
-    box-shadow: none;
     border-bottom: none;
+    box-shadow: none;
   }
 
   &-header {
-    font-size: 1rem;
-    color: var(--color-text-secondary);
-    margin-bottom: 1.25rem;
-    padding-inline-start: 1rem;
     position: relative;
+
+    padding-inline-start: 1rem;
+
+    font-size: 1rem;
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text-secondary);
   }
 
   &-slider {
@@ -156,11 +263,12 @@
   }
 
   &-description {
+    margin-block: 0;
+    margin-inline: 1rem;
+
     font-size: 0.875rem;
+    line-height: 1.3125;
     color: var(--color-text-secondary);
-    margin-top: -0.5rem;
-    margin-bottom: 1rem;
-    padding-inline-start: 1rem;
 
     .settings-content.two-fa &,
     .settings-content.password-form &,
@@ -168,24 +276,20 @@
       font-size: 1rem;
     }
 
-    .settings-edit-profile & {
-      margin-bottom: 0;
-      padding-bottom: 1.5rem;
-    }
-
     &[dir="rtl"] {
-      text-align: right;
       unicode-bidi: plaintext;
+      text-align: right;
     }
   }
 
   &-description-larger {
-    font-size: 1rem;
-    line-height: 1.3125rem;
-    color: var(--color-text-secondary);
     margin-top: 1rem;
     margin-bottom: 0.75rem;
     padding-inline-start: 1rem;
+
+    font-size: 1rem;
+    line-height: 1.3125rem;
+    color: var(--color-text-secondary);
 
     &.premium-info {
       margin-top: 1rem;
@@ -194,121 +298,10 @@
     &[dir="rtl"] {
       text-align: right;
     }
-  }
 
-  .ListItem {
-    &.narrow {
-      margin-bottom: 0;
+    .gift-icon {
+      vertical-align: text-top;
     }
-
-    .multiline-menu-item {
-      white-space: initial;
-      flex-grow: 1;
-
-      &.full-size {
-        width: 100%;
-        overflow: hidden;
-      }
-
-      .date {
-        float: right;
-        font-size: 0.75rem;
-        margin-left: 1rem;
-        color: var(--color-text-secondary);
-      }
-
-      .title,
-      .subtitle {
-        display: block;
-        text-align: left;
-      }
-
-      .title {
-        line-height: 1.25rem;
-      }
-
-      .subtitle {
-        font-size: 0.875rem;
-        line-height: 1.5rem;
-        color: var(--color-text-secondary);
-
-        & + .subtitle {
-          margin-top: -0.25rem;
-        }
-
-        &.black {
-          color: var(--color-text);
-        }
-
-        &.tight {
-          line-height: 1.3125rem;
-          margin-bottom: 0.1875rem;
-        }
-      }
-    }
-
-    &.destructive {
-      .ListItem-button {
-        color: var(--color-error);
-
-        .icon {
-          color: inherit;
-        }
-      }
-    }
-
-    &.blocked-list-item {
-      margin-bottom: 0.5rem;
-
-      .ListItem-button {
-        align-items: center;
-        text-align: left;
-        padding: 0.5rem;
-      }
-
-      .Avatar {
-        width: 3rem;
-        height: 3rem;
-        margin-right: 1rem;
-      }
-
-      .contact-info {
-        overflow: hidden;
-      }
-
-      .contact-name {
-        font-size: 1rem;
-        line-height: 1rem;
-        margin-bottom: 0.25rem;
-        font-weight: 500;
-      }
-
-      .contact-phone {
-        font-size: 0.875rem;
-        line-height: 1rem;
-        color: var(--color-text-secondary);
-      }
-    }
-
-    &[dir="rtl"] {
-      .multiline-menu-item {
-        .title,
-        .subtitle {
-          text-align: right;
-        }
-
-        .date {
-          float: left;
-          margin-left: 0;
-          margin-right: 1rem;
-        }
-      }
-    }
-  }
-
-  .RangeSlider {
-    margin-bottom: 1.0625rem;
-    padding-inline: 1rem;
   }
 
   .radio-group {
@@ -321,35 +314,88 @@
     }
   }
 
-  .Radio + .Radio,
-  .Checkbox + .Checkbox {
-    margin-top: 2rem;
-  }
-
-  > .Checkbox, > .Radio {
-    padding-inline-start: 4.25rem;
-  }
-
   &__current-value {
-    margin-inline-start: auto;
     padding-inline-start: 0.5rem;
     font-size: 0.9375rem;
+    line-height: 1rem;
     color: var(--color-text-secondary);
   }
+}
+
+.settings-language-transition {
+  height: auto;
+  margin-top: 1rem;
+}
+
+.settings-custom-language {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
 }
 
 .settings-picker {
   padding-block: 0;
 }
 
-.settings-picker-title {
-  margin-inline-start: var(--picker-title-shift);
+.settings-picker-islands {
+  padding: 1rem;
+
+  @include mixins.without-glass {
+    background-color: var(--color-background-secondary);
+  }
+}
+
+.settings-input {
+  // Floated labels and length counters stand out of their fields, so they keep clear of the island edges
+  padding: 0.5rem 0.125rem;
+}
+
+.settings-input > :last-child {
+  --input-group-margin: 0;
+}
+
+.settings-group {
+  padding: 1rem 1.5rem;
+}
+
+.ListItem.blocked-list-item {
+  .ListItem-button {
+    align-items: center;
+    padding: 0.5rem;
+    text-align: left;
+  }
+
+  .Avatar {
+    width: 3rem;
+    height: 3rem;
+    margin-right: 1rem;
+  }
+
+  .contact-info {
+    overflow: hidden;
+  }
+
+  .contact-name {
+    margin-bottom: 0.25rem;
+    font-size: 1rem;
+    font-weight: var(--font-weight-medium);
+    line-height: 1rem;
+  }
+
+  .contact-phone {
+    font-size: 0.875rem;
+    line-height: 1rem;
+    color: var(--color-text-secondary);
+  }
 }
 
 .settings-fab-wrapper {
-  height: calc(100% - var(--header-height));
   position: relative;
-  overflow: hidden;
+  height: calc(100% - var(--column-header-height));
+
+  .with-notch::before {
+    top: 0 !important;
+  }
 
   .settings-content {
     height: 100%;
@@ -365,35 +411,30 @@
   }
 }
 
-.settings-edit-profile {
-  padding: 0 1.5rem;
-}
-
 .settings-quick-reaction {
+  .Radio.with-icon {
+    padding-inline-start: 0.75rem;
+  }
+
   .Radio-main .label {
     display: flex;
     align-items: center;
   }
 
   .ReactionStaticEmoji {
-    margin-inline-end: 1rem;
     width: 1.5rem;
+    margin-inline-end: 1rem;
   }
 }
 
 .settings-dropdown-section {
   .DropdownList {
     position: relative;
+    padding: 0 0 0 2.375rem;
 
     &--open {
       transform: translate(0, 0);
     }
-  }
-}
-
-.SettingsDefaultReaction {
-  .current-default-reaction {
-    margin-inline-end: 1.75rem;
   }
 }
 
@@ -411,4 +452,13 @@
 
 .block-user-button {
   z-index: var(--z-chat-float-button);
+}
+
+.settings-button {
+  font-weight: var(--font-weight-semibold);
+}
+
+.settings-birthday-date {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
 }

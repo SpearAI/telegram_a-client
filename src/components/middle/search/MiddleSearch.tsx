@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useLayoutEffect,
   useMemo,
   useRef, useState,
@@ -16,7 +15,7 @@ import type {
 import { ANONYMOUS_USER_ID } from '../../../config';
 import { requestMeasure, requestMutation, requestNextMutation } from '../../../lib/fasterdom/fasterdom';
 import {
-  getIsSavedDialog, getReactionKey, isSameReaction, isSystemBot,
+  getIsSavedDialog, getReactionKey, isChatGroup, isSameReaction, isSystemBot,
 } from '../../../global/helpers';
 import {
   selectChat,
@@ -26,17 +25,20 @@ import {
   selectForwardedSender,
   selectIsChatWithSelf,
   selectIsCurrentUserPremium,
+  selectMonoforumChannel,
+  selectPeer,
   selectSender,
   selectTabState,
 } from '../../../global/selectors';
+import { IS_IOS } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import captureEscKeyListener from '../../../util/captureEscKeyListener';
-import { getDayStartAt } from '../../../util/dates/dateFormat';
+import { getDayStartAt } from '../../../util/dates/dateMath';
 import focusEditableElement from '../../../util/focusEditableElement';
+import focusNoScroll from '../../../util/focusNoScroll';
 import { getSearchResultKey, parseSearchResultKey, type SearchResultKey } from '../../../util/keys/searchResultKey';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
 import { debounce, fastRaf } from '../../../util/schedulers';
-import { IS_IOS } from '../../../util/windowEnvironment';
 
 import { useClickOutside } from '../../../hooks/events/useOutsideClick';
 import useAppLayout from '../../../hooks/useAppLayout';
@@ -47,13 +49,13 @@ import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
 import useKeyboardListNavigation from '../../../hooks/useKeyboardListNavigation';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import usePeerSearch, { prepareChatMemberSearch } from '../../../hooks/usePeerSearch';
 
 import Avatar from '../../common/Avatar';
-import Icon from '../../common/icons/Icon';
-import PickerSelectedItem from '../../common/pickers/PickerSelectedItem';
+import PeerChip from '../../common/PeerChip';
 import Button from '../../ui/Button';
 import InfiniteScroll from '../../ui/InfiniteScroll';
+import Loading from '../../ui/Loading';
 import SearchInput from '../../ui/SearchInput';
 import SavedTagButton from '../message/reactions/SavedTagButton';
 import MiddleSearchResult from './MiddleSearchResult';
@@ -65,8 +67,8 @@ export type OwnProps = {
 };
 
 type StateProps = {
-  isActive?: boolean;
   chat?: ApiChat;
+  monoforumChat?: ApiChat;
   threadId?: ThreadId;
   requestedQuery?: string;
   savedTags?: Record<ApiReactionKey, ApiSavedReactionTag>;
@@ -81,22 +83,27 @@ type StateProps = {
   isHashtagQuery?: boolean;
   searchType?: MiddleSearchType;
   currentUserId?: string;
+  fromPeerId?: string;
+  isGroupChat?: boolean;
 };
 
 const CHANNELS_PEER: CustomPeer = {
   isCustomPeer: true,
-  avatarIcon: 'channel-filled',
-  titleKey: 'SearchPublicPosts',
+  avatarIcon: 'megaphone-filled',
+  titleKey: 'PublicPosts',
 };
 const FOCUSED_SEARCH_TRIGGER_OFFSET = 5;
 const HIDE_TIMEOUT = 200;
 const RESULT_ITEM_CLASS_NAME = 'MiddleSearchResult';
+const FROM_FILTER_PREFIX = 'from:';
+const INLINE_MEMBER_COUNT = 5;
 
 const runDebouncedForSearch = debounce((cb) => cb(), 200, false);
 
-const MiddleSearch: FC<StateProps> = ({
+const MiddleSearch = ({
   isActive,
   chat,
+  monoforumChat,
   threadId,
   requestedQuery,
   savedTags,
@@ -111,7 +118,9 @@ const MiddleSearch: FC<StateProps> = ({
   isHashtagQuery,
   searchType = 'chat',
   currentUserId,
-}) => {
+  fromPeerId,
+  isGroupChat,
+}: OwnProps & StateProps) => {
   const {
     updateMiddleSearch,
     resetMiddleSearch,
@@ -123,15 +132,13 @@ const MiddleSearch: FC<StateProps> = ({
     loadSavedReactionTags,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
+  const inputRef = useRef<HTMLInputElement>();
+  const containerRef = useRef<HTMLDivElement>();
+  const shouldCancelSearchRef = useRef(false);
 
   const { isMobile } = useAppLayout();
-  const oldLang = useOldLang();
+
   const lang = useLang();
 
   const [query, setQuery] = useState(requestedQuery || '');
@@ -146,6 +153,28 @@ const MiddleSearch: FC<StateProps> = ({
   const [isFocused, markFocused, markBlurred] = useFlag();
   const [isViewAsList, setIsViewAsList] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
+  const [isFromFilterMode, setIsFromFilterMode] = useState(Boolean(fromPeerId));
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (fromPeerId) {
+      setIsFromFilterMode(true);
+      focusInput();
+    }
+  }, [fromPeerId]);
+
+  const memberSearchFn = useMemo(
+    () => (chat && isGroupChat ? prepareChatMemberSearch(chat) : undefined),
+    [chat, isGroupChat],
+  );
+
+  const hasMemberDropdown = isFromFilterMode && !fromPeerId;
+
+  const { result: memberSearchResults, isLoading: isMemberSearchLoading } = usePeerSearch({
+    query: hasMemberDropdown ? (memberSearchQuery || ' ') : query,
+    queryFn: memberSearchFn,
+    isDisabled: !isGroupChat || Boolean(fromPeerId) || (!isFromFilterMode && (!query || isHashtagQuery)),
+  });
 
   const handleClickOutside = useLastCallback((event: MouseEvent) => {
     if (maybeLongPressActiveRef.current) return;
@@ -155,17 +184,11 @@ const MiddleSearch: FC<StateProps> = ({
   });
   useClickOutside([ref], handleClickOutside);
 
-  const hasResultsContainer = Boolean((query && foundIds) || isHashtagQuery);
+  const hasResultsContainer = Boolean(((query || fromPeerId) && foundIds) || isHashtagQuery);
   const isOnlyHash = isHashtagQuery && !query;
-  const areResultsEmpty = Boolean(query && foundIds && !foundIds.length && !isLoading && !isOnlyHash);
-  const hasResultsPlaceholder = areResultsEmpty || isOnlyHash;
   const isNonFocusedDropdownForced = searchType === 'myChats' || searchType === 'channels';
-  const hasResultsDropdown = isActive && (isViewAsList || !isMobile) && (isFocused || isNonFocusedDropdownForced)
-    && Boolean(
-      hasResultsContainer || hasResultsPlaceholder || savedTags,
-    );
-
-  const hasQueryData = Boolean((query && !isOnlyHash) || savedTag);
+  const hasMemberResults = !isHashtagQuery && Boolean(memberSearchResults?.length);
+  const hasQueryData = Boolean((query && !isOnlyHash) || savedTag || fromPeerId);
   const hasNavigationButtons = searchType === 'chat' && Boolean(foundIds?.length);
 
   const handleClose = useLastCallback(() => {
@@ -174,7 +197,7 @@ const MiddleSearch: FC<StateProps> = ({
 
   const focusInput = useLastCallback(() => {
     requestMeasure(() => {
-      inputRef.current?.focus();
+      focusNoScroll(inputRef.current);
     });
   });
 
@@ -215,18 +238,10 @@ const MiddleSearch: FC<StateProps> = ({
     };
   }, []);
 
-  // Focus message
+  // Reset focus on query result
   useEffect(() => {
-    if (foundIds?.length) {
-      if (searchType === 'chat') {
-        const [chatId, messageId] = parseSearchResultKey(foundIds[0]);
-        focusMessage({ chatId, messageId, threadId });
-      }
-      setFocusedIndex(0);
-    } else {
-      setFocusedIndex(-1);
-    }
-  }, [searchType, focusMessage, foundIds, threadId]);
+    setFocusedIndex(-1);
+  }, [lastSearchQuery]);
 
   // Disable native up/down buttons on iOS
   useLayoutEffect(() => {
@@ -244,6 +259,8 @@ const MiddleSearch: FC<StateProps> = ({
       setIsViewAsList(true);
       setFocusedIndex(0);
       setQuery('');
+      setIsFromFilterMode(false);
+      setMemberSearchQuery('');
       hiddenTimerRef.current = window.setTimeout(() => setIsFullyHidden(true), HIDE_TIMEOUT);
     } else {
       setIsFullyHidden(false);
@@ -282,13 +299,15 @@ const MiddleSearch: FC<StateProps> = ({
   }, [isHistoryCalendarOpen, isActive]);
 
   const handleReset = useLastCallback(() => {
-    if (!query?.length && !savedTag) {
+    if (!query?.length && !savedTag && !fromPeerId && !isFromFilterMode) {
       handleClose();
       return;
     }
 
     setQuery('');
     setIsLoading(false);
+    setIsFromFilterMode(false);
+    setMemberSearchQuery('');
     resetMiddleSearch();
     focusInput();
   });
@@ -313,10 +332,15 @@ const MiddleSearch: FC<StateProps> = ({
       return;
     }
 
-    runDebouncedForSearch(() => performMiddleSearch({ chatId, threadId, query }));
+    runDebouncedForSearch(() => {
+      if (shouldCancelSearchRef.current) return;
+      performMiddleSearch({ chatId, threadId, query });
+    });
   });
 
   const handleQueryChange = useLastCallback((newQuery: string) => {
+    shouldCancelSearchRef.current = false;
+
     if (newQuery.startsWith('#') && !isHashtagQuery) {
       updateMiddleSearch({ chatId: chat!.id, threadId, update: { isHashtag: true } });
       setQuery(newQuery.slice(1));
@@ -324,19 +348,34 @@ const MiddleSearch: FC<StateProps> = ({
       return;
     }
 
+    if (isGroupChat && newQuery.toLowerCase().startsWith(FROM_FILTER_PREFIX) && !fromPeerId && !isFromFilterMode) {
+      setIsFromFilterMode(true);
+      const memberQuery = newQuery.slice(FROM_FILTER_PREFIX.length).trim();
+      setMemberSearchQuery(memberQuery);
+      return;
+    }
+
+    // When in from filter mode (selecting a member), update member search query
+    if (isFromFilterMode && !fromPeerId) {
+      setMemberSearchQuery(newQuery);
+      return;
+    }
+
+    // Normal query update (including when fromPeerId is set - query is separate)
     setQuery(newQuery);
 
-    if (!newQuery) {
+    if (!newQuery && !fromPeerId) {
       setIsLoading(false);
       resetMiddleSearch();
+      shouldCancelSearchRef.current = true;
     }
   });
 
   useEffect(() => {
-    if (query) {
+    if (isActive && (query || fromPeerId)) {
       handleSearch();
     }
-  }, [query]);
+  }, [isActive, query, fromPeerId]);
 
   useEffect(() => {
     setIsLoading(Boolean(fetchingQuery));
@@ -374,6 +413,7 @@ const MiddleSearch: FC<StateProps> = ({
     }
 
     window.addEventListener('touchend', focus);
+
     window.addEventListener('mouseup', focus);
 
     window.addEventListener('touchstart', removeListeners);
@@ -393,8 +433,16 @@ const MiddleSearch: FC<StateProps> = ({
 
   const [viewportIds, getMore, viewportOffset = 0] = useInfiniteScroll(handleSearch, foundIds);
 
+  const [viewportMemberIds, getMoreMembers] = useInfiniteScroll(
+    undefined,
+    hasMemberDropdown ? memberSearchResults : undefined,
+  );
+
+  const displayedMembers = (hasMemberResults
+    && (hasMemberDropdown ? viewportMemberIds : memberSearchResults.slice(0, INLINE_MEMBER_COUNT))) || undefined;
+
   const viewportResults = useMemo(() => {
-    if ((!query && !savedTag) || !viewportIds?.length) {
+    if ((!query && !savedTag && !fromPeerId) || !viewportIds?.length) {
       return MEMO_EMPTY_ARRAY;
     }
     const global = getGlobal();
@@ -420,7 +468,16 @@ const MiddleSearch: FC<StateProps> = ({
         senderPeer,
       };
     }).filter(Boolean);
-  }, [query, savedTag, viewportIds, isSavedMessages]);
+  }, [query, savedTag, fromPeerId, viewportIds, isSavedMessages]);
+
+  const areResultsEmpty = Boolean(
+    (query || fromPeerId) && !isLoading && !viewportResults.length && !isOnlyHash && !hasMemberResults,
+  );
+  const hasResultsPlaceholder = areResultsEmpty || isOnlyHash;
+  const hasResultsDropdown = isActive && (isViewAsList || !isMobile) && (isFocused || isNonFocusedDropdownForced)
+    && Boolean(
+      hasResultsContainer || hasResultsPlaceholder || savedTags || hasMemberResults,
+    );
 
   const handleMessageClick = useLastCallback((message: ApiMessage) => {
     const searchResultKey = getSearchResultKey(message);
@@ -446,13 +503,33 @@ const MiddleSearch: FC<StateProps> = ({
     markFocused();
   });
 
-  const handleKeyDown = useKeyboardListNavigation(containerRef, hasResultsContainer, (index) => {
-    const foundResult = viewportResults?.[index === -1 ? 0 : index];
-    if (foundResult) {
-      handleMessageClick(foundResult.message);
-      setFocusedIndex(index + viewportOffset);
-    }
-  }, `.${RESULT_ITEM_CLASS_NAME}`, true);
+  const handleKeyDown = useKeyboardListNavigation(
+    containerRef,
+    hasResultsContainer || hasMemberResults,
+    (index) => {
+      const actualIndex = index === -1 ? 0 : index;
+      const membersCount = displayedMembers?.length || 0;
+
+      // Member selection
+      if (actualIndex < membersCount && displayedMembers) {
+        const memberId = displayedMembers[actualIndex];
+        if (memberId) {
+          handleSelectFromMember(memberId);
+        }
+        return;
+      }
+
+      // Message selection
+      const messageIndex = actualIndex - membersCount;
+      const foundResult = viewportResults?.[messageIndex];
+      if (foundResult) {
+        handleMessageClick(foundResult.message);
+        setFocusedIndex(messageIndex + viewportOffset);
+      }
+    },
+    `.${RESULT_ITEM_CLASS_NAME}`,
+    true,
+  );
 
   const updateSearchParams = useLastCallback((update: Partial<MiddleSearchParams>) => {
     updateMiddleSearch({ chatId: chat!.id, threadId, update });
@@ -476,6 +553,18 @@ const MiddleSearch: FC<StateProps> = ({
   });
 
   const handleDeleteTag = useLastCallback(() => {
+    if (fromPeerId) {
+      updateSearchParams({ fromPeerId: undefined });
+      setMemberSearchQuery('');
+      return;
+    }
+
+    if (isFromFilterMode) {
+      setIsFromFilterMode(false);
+      setMemberSearchQuery('');
+      return;
+    }
+
     if (isHashtagQuery) {
       updateSearchParams({ isHashtag: false });
       return;
@@ -489,6 +578,19 @@ const MiddleSearch: FC<StateProps> = ({
   const handleChangeSearchType = useLastCallback((type: MiddleSearchType) => {
     updateSearchParams({ type });
     setIsViewAsList(true);
+  });
+
+  const handleFromFilterClick = useLastCallback(() => {
+    setIsFromFilterMode(true);
+    setMemberSearchQuery('');
+    focusInput();
+  });
+
+  const handleSelectFromMember = useLastCallback((peerId: string) => {
+    updateMiddleSearch({ chatId: chat!.id, threadId, update: { fromPeerId: peerId } });
+    setMemberSearchQuery('');
+    setQuery('');
+    focusInput();
   });
 
   const handleFocusOlder = useLastCallback(() => {
@@ -520,34 +622,31 @@ const MiddleSearch: FC<StateProps> = ({
     switch (type) {
       case 'chat':
         return (
-          <PickerSelectedItem
+          <PeerChip
             className={buildClassName(styles.searchType, isSelected && styles.selectedType)}
-            fluid
             peerId={chat?.id}
-            title={oldLang('SearchThisChat')}
+            title={lang('SearchThisChat')}
             clickArg="chat"
             onClick={isForTag ? handleDeleteTag : handleChangeSearchType}
           />
         );
       case 'myChats':
         return (
-          <PickerSelectedItem
+          <PeerChip
             className={buildClassName(styles.searchType, isSelected && styles.selectedType)}
-            fluid
             peerId={currentUserId}
             forceShowSelf
-            title={oldLang('SearchMyMessages')}
+            title={lang('SearchMyMessages')}
             clickArg="myChats"
             onClick={isForTag ? handleDeleteTag : handleChangeSearchType}
           />
         );
       case 'channels':
         return (
-          <PickerSelectedItem
+          <PeerChip
             className={buildClassName(styles.searchType, isSelected && styles.selectedType)}
-            fluid
             customPeer={CHANNELS_PEER}
-            title={oldLang('SearchPublicPosts')}
+            title={lang('ProfileTabPublicPosts')}
             clickArg="channels"
             onClick={isForTag ? handleDeleteTag : handleChangeSearchType}
           />
@@ -556,11 +655,25 @@ const MiddleSearch: FC<StateProps> = ({
     return undefined;
   }
 
+  function renderMemberItem(peerId: string) {
+    const peer = selectPeer(getGlobal(), peerId);
+    if (!peer) return undefined;
+
+    return (
+      <MiddleSearchResult
+        key={`member-${peerId}`}
+        className={RESULT_ITEM_CLASS_NAME}
+        peer={peer}
+        onClick={handleSelectFromMember}
+      />
+    );
+  }
+
   function renderDropdown() {
     return (
       <div className={buildClassName(styles.dropdown, !hasResultsDropdown && styles.dropdownHidden)}>
         {!isMobile && <div className={styles.separator} />}
-        {hasSavedTags && !isHashtagQuery && (
+        {hasSavedTags && !isHashtagQuery && !hasMemberDropdown && (
           <div
             className={buildClassName(
               styles.savedTags,
@@ -585,7 +698,7 @@ const MiddleSearch: FC<StateProps> = ({
             })}
           </div>
         )}
-        {isHashtagQuery && (
+        {isHashtagQuery && !hasMemberDropdown && (
           <div
             className={buildClassName(styles.searchTypes, 'no-scrollbar')}
           >
@@ -594,26 +707,32 @@ const MiddleSearch: FC<StateProps> = ({
             {renderTypeTag('channels')}
           </div>
         )}
-        {hasResultsContainer && (
+        {Boolean(hasResultsContainer || hasMemberResults) && (
           <InfiniteScroll
             ref={containerRef}
             className={buildClassName(styles.results, 'custom-scroll')}
-            items={viewportResults}
+            items={hasMemberDropdown ? displayedMembers : viewportResults}
+            itemSelector={`.${RESULT_ITEM_CLASS_NAME}`}
             preloadBackwards={0}
-            onLoadMore={getMore}
+            onLoadMore={hasMemberDropdown ? getMoreMembers : getMore}
             onKeyDown={handleKeyDown}
           >
+            {isMemberSearchLoading && hasMemberDropdown && <Loading />}
+            {displayedMembers?.map(renderMemberItem)}
+            {hasMemberDropdown && !isMemberSearchLoading && !memberSearchResults?.length && (
+              <span className={styles.placeholder}>{lang('ChatListSearchNoResults')}</span>
+            )}
             {areResultsEmpty && (
               <span key="nothing" className={styles.placeholder}>
-                {oldLang('NoResultFoundFor', query)}
+                {lang('NoResultFoundFor', { query })}
               </span>
             )}
             {isOnlyHash && (
               <span key="enterhash" className={styles.placeholder}>
-                {oldLang('HashtagSearchPlaceholder')}
+                {lang('HashtagSearchPlaceholder')}
               </span>
             )}
-            {viewportResults?.map(({
+            {!hasMemberDropdown && viewportResults?.map(({
               message, senderPeer, messageChat, searchResultKey,
             }, i) => (
               <MiddleSearchResult
@@ -622,7 +741,7 @@ const MiddleSearch: FC<StateProps> = ({
                 className={RESULT_ITEM_CLASS_NAME}
                 query={query}
                 message={message}
-                senderPeer={senderPeer}
+                peer={senderPeer}
                 messageChat={messageChat}
                 shouldShowChat={isHashtagQuery}
                 isActive={focusedIndex - viewportOffset === i}
@@ -651,14 +770,14 @@ const MiddleSearch: FC<StateProps> = ({
         {!isMobile && (
           <Avatar
             className={styles.avatar}
-            peer={chat}
+            peer={monoforumChat || chat}
             size="medium"
             isSavedMessages={isSavedMessages}
           />
         )}
         <SearchInput
           ref={inputRef}
-          value={query}
+          value={isFromFilterMode && !fromPeerId ? memberSearchQuery : query}
           className={buildClassName(
             styles.input,
             hasResultsDropdown && styles.withDropdown,
@@ -669,7 +788,7 @@ const MiddleSearch: FC<StateProps> = ({
           resultsItemSelector={`.${styles.results} .${RESULT_ITEM_CLASS_NAME}`}
           hasUpButton={hasNavigationButtons && !isMobile}
           hasDownButton={hasNavigationButtons && !isMobile}
-          placeholder={isHashtagQuery ? oldLang('SearchHashtagsHint') : oldLang('Search')}
+          placeholder={isHashtagQuery ? lang('SearchHashtagsHint') : lang('Search')}
           teactExperimentControlled
           onChange={handleQueryChange}
           onStartBackspace={handleDeleteTag}
@@ -691,43 +810,65 @@ const MiddleSearch: FC<StateProps> = ({
               />
             )}
             {isHashtagQuery && <div className={styles.hash}>#</div>}
+            {(isFromFilterMode || fromPeerId) && (
+              <div className={styles.fromTag}>
+                {lang('SearchFilterFrom')}
+                {fromPeerId && <PeerChip peerId={fromPeerId} forceShowSelf canClose onClick={handleDeleteTag} />}
+              </div>
+            )}
           </div>
           {!isMobile && renderDropdown()}
         </SearchInput>
         {!isMobile && (
           <div className={styles.icons}>
+            {isGroupChat && !isFromFilterMode && !fromPeerId && (
+              <Button
+                round
+                size="smaller"
+                color="translucent"
+                onClick={handleFromFilterClick}
+                ariaLabel={lang('SearchFilterByUser')}
+                iconName="user"
+              />
+            )}
             <Button
               round
               size="smaller"
               color="translucent"
-              // eslint-disable-next-line react/jsx-no-bind
               onClick={() => openHistoryCalendar({ selectedAt: getDayStartAt(Date.now()) })}
-              ariaLabel={oldLang('JumpToDate')}
-            >
-              <Icon name="calendar" />
-            </Button>
+              ariaLabel={lang('JumpToDate')}
+              iconName="calendar"
+            />
           </div>
         )}
       </div>
       {isMobile && renderDropdown()}
       {isMobile && (
         <div className={styles.footer}>
+          {isGroupChat && !isFromFilterMode && !fromPeerId && (
+            <Button
+              round
+              size="smaller"
+              color="translucent"
+              onClick={handleFromFilterClick}
+              ariaLabel={lang('SearchFilterByUser')}
+              iconName="user"
+            />
+          )}
           <Button
             round
             size="smaller"
             color="translucent"
-            // eslint-disable-next-line react/jsx-no-bind
             onClick={() => openHistoryCalendar({ selectedAt: getDayStartAt(Date.now()) })}
-            ariaLabel={oldLang('JumpToDate')}
-          >
-            <Icon name="calendar" />
-          </Button>
+            ariaLabel={lang('JumpToDate')}
+            iconName="calendar"
+          />
           <div className={styles.counter}>
             {hasQueryData && (
               foundIds?.length ? (
-                oldLang('Of', [focusedIndex + 1, totalCount])
+                lang('GiftAuctionRoundValue', { current: Math.max(focusedIndex + 1, 1), total: totalCount })
               ) : foundIds && !foundIds.length && (
-                oldLang('NoResult')
+                lang('ChatListSearchNoResults')
               )
             )}
           </div>
@@ -740,7 +881,7 @@ const MiddleSearch: FC<StateProps> = ({
               noForcedUpperCase
               onClick={handleTriggerViewStyle}
             >
-              {isViewAsList ? oldLang('SearchAsChat') : oldLang('SearchAsList')}
+              {isViewAsList ? lang('SearchAsChat') : lang('SearchAsList')}
             </Button>
           )}
           {hasNavigationButtons && !hasResultsDropdown && (
@@ -753,9 +894,8 @@ const MiddleSearch: FC<StateProps> = ({
                 onClick={handleFocusOlder}
                 nonInteractive={!canFocusOlder}
                 ariaLabel={lang('AriaSearchOlderResult')}
-              >
-                <Icon name="up" />
-              </Button>
+                iconName="up"
+              />
               <Button
                 className={buildClassName(styles.navigationButton, !canFocusNewer && styles.navigationDisabled)}
                 round
@@ -764,9 +904,8 @@ const MiddleSearch: FC<StateProps> = ({
                 onClick={handleFocusNewer}
                 nonInteractive={!canFocusNewer}
                 ariaLabel={lang('AriaSearchNewerResult')}
-              >
-                <Icon name="down" />
-              </Button>
+                iconName="down"
+              />
             </div>
           )}
         </div>
@@ -776,20 +915,20 @@ const MiddleSearch: FC<StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const currentMessageList = selectCurrentMessageList(global);
     if (!currentMessageList) {
-      return {};
+      return {} as Complete<StateProps>;
     }
     const { chatId, threadId } = currentMessageList;
 
     const chat = selectChat(global, chatId);
     if (!chat) {
-      return {};
+      return {} as Complete<StateProps>;
     }
 
     const {
-      requestedQuery, savedTag, results, fetchingQuery, isHashtag, type,
+      requestedQuery, savedTag, results, fetchingQuery, isHashtag, type, fromPeerId,
     } = selectCurrentMiddleSearch(global) || {};
     const { totalCount, foundIds, query: lastSearchQuery } = results || {};
 
@@ -799,8 +938,11 @@ export default memo(withGlobal<OwnProps>(
 
     const savedTags = isSavedMessages && !isSavedDialog ? global.savedReactionTags?.byKey : undefined;
 
+    const monoforumChat = selectMonoforumChannel(global, chatId);
+
     return {
       chat,
+      monoforumChat,
       requestedQuery,
       totalCount,
       threadId,
@@ -815,6 +957,8 @@ export default memo(withGlobal<OwnProps>(
       currentUserId,
       searchType: type,
       lastSearchQuery,
+      fromPeerId,
+      isGroupChat: isChatGroup(chat),
     };
   },
 )(MiddleSearch));

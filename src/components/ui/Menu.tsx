@@ -1,13 +1,11 @@
-import React, {
-  beginHeavyAnimation,
-  type FC, memo, useEffect, useRef,
+import {
+  beginHeavyAnimation, type ElementRef, memo, useEffect, useRef,
 } from '../../lib/teact/teact';
 
 import type { MenuPositionOptions } from '../../hooks/useMenuPosition';
 
 import buildClassName from '../../util/buildClassName';
-import captureEscKeyListener from '../../util/captureEscKeyListener';
-import { IS_BACKDROP_BLUR_SUPPORTED } from '../../util/windowEnvironment';
+import captureKeyboardListeners from '../../util/captureKeyboardListeners';
 import { preventMessageInputBlurWithBubbling } from '../middle/helpers/preventMessageInputBlur';
 
 import useAppLayout from '../../hooks/useAppLayout';
@@ -18,6 +16,7 @@ import useLastCallback from '../../hooks/useLastCallback';
 import useMenuPosition from '../../hooks/useMenuPosition';
 import useShowTransition from '../../hooks/useShowTransition';
 import useVirtualBackdrop from '../../hooks/useVirtualBackdrop';
+import useWindow from '../../hooks/useWindow';
 
 import Portal from './Portal';
 
@@ -27,12 +26,13 @@ export type { MenuPositionOptions } from '../../hooks/useMenuPosition';
 
 type OwnProps =
   {
-    ref?: React.RefObject<HTMLDivElement>;
+    ref?: ElementRef<HTMLDivElement>;
     isOpen: boolean;
     shouldCloseFast?: boolean;
     id?: string;
     className?: string;
     bubbleClassName?: string;
+    ariaLabel?: string;
     ariaLabelledBy?: string;
     autoClose?: boolean;
     footer?: string;
@@ -46,19 +46,21 @@ type OwnProps =
     onMouseEnterBackdrop?: (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => void;
     onMouseLeave?: (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => void;
     withPortal?: boolean;
+    nested?: boolean;
     children?: React.ReactNode;
   }
   & MenuPositionOptions;
 
 const ANIMATION_DURATION = 200;
 
-const Menu: FC<OwnProps> = ({
+const Menu = ({
   ref: externalRef,
   shouldCloseFast,
   isOpen,
   id,
   className,
   bubbleClassName,
+  ariaLabel,
   ariaLabelledBy,
   children,
   autoClose = false,
@@ -72,12 +74,13 @@ const Menu: FC<OwnProps> = ({
   onMouseLeave,
   withPortal,
   onMouseEnterBackdrop,
+  nested,
   ...positionOptions
-}) => {
+}: OwnProps) => {
   const { isTouchScreen } = useAppLayout();
+  const targetDocument = useWindow().document;
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
   const { ref: bubbleRef } = useShowTransition({
     isOpen,
@@ -87,13 +90,18 @@ const Menu: FC<OwnProps> = ({
 
   useMenuPosition(isOpen, containerRef, bubbleRef, positionOptions);
 
+  const handleEsc = useLastCallback((event: KeyboardEvent) => {
+    event.preventDefault();
+    onClose();
+  });
+
   useEffect(
-    () => (isOpen ? captureEscKeyListener(onClose) : undefined),
-    [isOpen, onClose],
+    () => (isOpen ? captureKeyboardListeners({ onEsc: handleEsc }, targetDocument) : undefined),
+    [isOpen, handleEsc, targetDocument],
   );
 
   useHistoryBack({
-    isActive: isOpen,
+    isActive: isOpen && targetDocument === document,
     onBack: onClose,
     shouldBeReplaced: true,
   });
@@ -104,14 +112,32 @@ const Menu: FC<OwnProps> = ({
     }
   }, [isOpen]);
 
-  const handleKeyDown = useKeyboardListNavigation(bubbleRef, isOpen, autoClose ? onClose : undefined, undefined, true);
+  const navigateWithKeyboard = useKeyboardListNavigation(
+    bubbleRef, isOpen, undefined, '.MenuItem:not(.disabled), [role="menuitemradio"]:not(:disabled)', true,
+  );
+
+  const handleKeyDown = useLastCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    navigateWithKeyboard(e);
+    if (!autoClose || (e.key !== 'Enter' && e.key !== ' ')) {
+      return;
+    }
+
+    const menuItem = (e.target as HTMLElement).closest('.MenuItem');
+    if (menuItem && !menuItem.classList.contains('submenu')) {
+      onClose();
+    }
+  });
+
+  const fullExcludedSelector = backdropExcludedSelector
+    ? `${backdropExcludedSelector}, .submenu`
+    : '.submenu';
 
   useVirtualBackdrop(
     isOpen,
     containerRef,
     noCloseOnBackdrop ? undefined : onClose,
     undefined,
-    backdropExcludedSelector,
+    fullExcludedSelector,
   );
 
   const bubbleFullClassName = buildClassName(
@@ -135,17 +161,17 @@ const Menu: FC<OwnProps> = ({
       className={buildClassName(
         'Menu',
         !noCompact && !isTouchScreen && 'compact',
-        !IS_BACKDROP_BLUR_SUPPORTED && 'no-blur',
         withPortal && 'in-portal',
         className,
       )}
+      aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
-      role={ariaLabelledBy ? 'menu' : undefined}
+      role={ariaLabel || ariaLabelledBy ? 'menu' : undefined}
       onKeyDown={isOpen ? handleKeyDown : undefined}
       onMouseEnter={onMouseEnter}
       onMouseLeave={isOpen ? onMouseLeave : undefined}
     >
-      {isOpen && (
+      {isOpen && !nested && (
         // This only prevents click events triggering on underlying elements
         <div
           className="backdrop"
@@ -166,7 +192,7 @@ const Menu: FC<OwnProps> = ({
   );
 
   if (withPortal) {
-    return <Portal>{menu}</Portal>;
+    return <Portal className="MenuPortal">{menu}</Portal>;
   }
 
   return menu;

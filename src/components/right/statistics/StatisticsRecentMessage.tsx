@@ -1,24 +1,22 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiMessage, StatisticsMessageInteractionCounter } from '../../../api/types';
-import type { OldLangFn } from '../../../hooks/useOldLang';
+import type { GlobalState } from '../../../global/types';
 
-import {
-  getMessageMediaHash,
-  getMessageMediaThumbDataUri,
-  getMessageRoundVideo,
-  getMessageVideo,
-} from '../../../global/helpers';
+import { getMessagePreviewMedia, hasStaticPicture } from '../../../global/helpers/preview/messagePreview';
+import { selectWebPageFromMessage } from '../../../global/selectors';
+import { selectIsMediaNsfw } from '../../../global/selectors/media';
 import buildClassName from '../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../util/dates/dateFormat';
-import { renderMessageSummary } from '../../common/helpers/renderMessageText';
+import { formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
+import { REM } from '../../common/helpers/mediaDimensions';
 
-import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
+import useSelector from '../../../hooks/data/useSelector';
+import useLang from '../../../hooks/useLang';
 
+import CompactMediaPreview from '../../common/CompactMediaPreview';
 import Icon from '../../common/icons/Icon';
+import MessagePreview from '../../common/MessagePreview';
 import StatisticsRecentPostMeta from './StatisticsRecentPostMeta';
 
 import styles from './StatisticsRecentPost.module.scss';
@@ -28,13 +26,21 @@ export type OwnProps = {
   message: ApiMessage;
 };
 
-const StatisticsRecentMessage: FC<OwnProps> = ({ postStatistic, message }) => {
-  const lang = useOldLang();
+const IMAGE_SIZE = 2.5 * REM;
+
+const StatisticsRecentMessage = ({ postStatistic, message }: OwnProps) => {
   const { toggleMessageStatistics } = getActions();
 
-  const mediaThumbnail = getMessageMediaThumbDataUri(message);
-  const mediaBlobUrl = useMedia(getMessageMediaHash(message, 'micro'));
-  const isRoundVideo = Boolean(getMessageRoundVideo(message));
+  const lang = useLang();
+
+  const selectWebPage = useCallback((global: GlobalState) => selectWebPageFromMessage(global, message), [message]);
+  const webPage = useSelector(selectWebPage);
+  const selectIsNsfw = useCallback((global: GlobalState) => selectIsMediaNsfw(global, message), [message]);
+  const isMediaNsfw = useSelector(selectIsNsfw);
+  const previewMedia = useMemo(() => {
+    const media = getMessagePreviewMedia(message, { webPage });
+    return media && hasStaticPicture(media) ? media : undefined;
+  }, [message, webPage]);
 
   const handleClick = useCallback(() => {
     toggleMessageStatistics({ messageId: message.id });
@@ -44,46 +50,43 @@ const StatisticsRecentMessage: FC<OwnProps> = ({ postStatistic, message }) => {
     <div
       className={buildClassName(
         styles.root,
-        Boolean(mediaBlobUrl || mediaThumbnail) && styles.withImage,
+        previewMedia && styles.withImage,
       )}
       onClick={handleClick}
     >
+      {previewMedia && (
+        <div className={buildClassName(styles.image, previewMedia.isRound && styles.circle)}>
+          <CompactMediaPreview
+            media={previewMedia.media}
+            size={IMAGE_SIZE}
+            isRound={previewMedia.isRound}
+            isSpoiler={previewMedia.isSpoiler || isMediaNsfw}
+            isStatic
+          />
+          {previewMedia.hasPlay && <Icon name="play" className={styles.play} />}
+        </div>
+      )}
       <div className={styles.title}>
-        <div className={styles.summary}>
-          {renderSummary(lang, message, mediaBlobUrl || mediaThumbnail, isRoundVideo)}
+        <div className={buildClassName(styles.summary, 'shared-canvas-container')}>
+          <MessagePreview message={message} thumbs={previewMedia ? 'external' : undefined} />
         </div>
         <div className={styles.meta}>
-          {lang('ChannelStats.ViewsCount', postStatistic.viewsCount, 'i')}
+          {lang(
+            'ChannelStatsViewsCount',
+            { count: postStatistic.viewsCount },
+            { pluralValue: postStatistic.viewsCount },
+          )}
         </div>
       </div>
 
       <div className={styles.info}>
         <div className={styles.date}>
-          {formatDateTimeToString(message.date * 1000, lang.code)}
+          {formatDateTime(lang, secondsToDate(message.date), { date: 'short', time: 'short' })}
         </div>
         <StatisticsRecentPostMeta postStatistic={postStatistic} />
       </div>
     </div>
   );
 };
-
-function renderSummary(lang: OldLangFn, message: ApiMessage, blobUrl?: string, isRoundVideo?: boolean) {
-  if (!blobUrl) {
-    return renderMessageSummary(lang, message);
-  }
-
-  return (
-    <span>
-      <img
-        src={blobUrl}
-        alt=""
-        draggable={false}
-        className={buildClassName(styles.image, isRoundVideo && styles.round)}
-      />
-      {getMessageVideo(message) && <Icon name="play" />}
-      {renderMessageSummary(lang, message, true)}
-    </span>
-  );
-}
 
 export default memo(StatisticsRecentMessage);

@@ -7,7 +7,7 @@ import useHeavyAnimation from './useHeavyAnimation';
 import useRunDebounced from './useRunDebounced';
 import useSyncEffect from './useSyncEffect';
 
-export default function useDebouncedMemo<R extends any, D extends any[]>(
+export default function useDebouncedMemo<R, D extends unknown[]>(
   resolverFn: () => R, ms: number, dependencies: D,
 ): R | undefined {
   const [value, setValue] = useState<R>();
@@ -30,19 +30,19 @@ export default function useDebouncedMemo<R extends any, D extends any[]>(
 }
 
 function useHeavyAnimationFreeze() {
-  const isPending = useRef(false);
+  const isPendingRef = useRef(false);
 
   const updateWhenUnfrozen = useCallback(() => {
-    isPending.current = true;
+    isPendingRef.current = true;
   }, []);
 
   const forceUpdate = useForceUpdate();
   const handleUnfreeze = useCallback(() => {
-    if (!isPending.current) {
+    if (!isPendingRef.current) {
       return;
     }
 
-    isPending.current = false;
+    isPendingRef.current = false;
     forceUpdate();
   }, [forceUpdate]);
   useHeavyAnimation(noop, handleUnfreeze);

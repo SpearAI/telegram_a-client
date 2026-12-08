@@ -1,53 +1,72 @@
-import BigInt from 'big-integer';
 import { Api as GramJs } from '../../../lib/gramjs';
+import { RPCError } from '../../../lib/gramjs/errors';
 
-import type { LANG_PACKS } from '../../../config';
-import type { ApiInputPrivacyRules, ApiPrivacyKey } from '../../../types';
 import type {
-  ApiAppConfig,
-  ApiConfig,
-  ApiError,
+  ApiAccountConnection,
+  ApiAvatarUpload,
+  ApiBirthday,
+  ApiChat,
+  ApiDisallowedGiftsSettings,
+  ApiInputPrivacyRules,
   ApiLanguage,
-  ApiNotifyException,
+  ApiNotifyPeerType,
+  ApiPasskeyRegistrationOption,
+  ApiPeer,
+  ApiPeerNotifySettings,
   ApiPhoto,
+  ApiPrivacyKey,
+  ApiRequestInputShareTheme,
   ApiUser,
 } from '../../types';
 
 import {
   ACCEPTABLE_USERNAME_ERRORS,
-  BLOCKED_LIST_LIMIT,
-  MAX_INT_32,
-  OLD_DEFAULT_LANG_PACK,
+  DEBUG,
+  LANG_PACK,
+  MUTE_INDEFINITE_TIMESTAMP,
+  UNMUTE_TIMESTAMP,
 } from '../../../config';
 import { buildCollectionByKey } from '../../../util/iteratees';
-import { getServerTime } from '../../../util/serverTime';
-import { buildAppConfig } from '../apiBuilders/appConfig';
+import { toJSNumber } from '../../../util/numbers';
+import { BLOCKED_LIST_LIMIT } from '../../../limits';
 import { buildApiPhoto, buildPrivacyRules } from '../apiBuilders/common';
+import { buildApiDisallowedGiftsSettings, buildApiShareThemeBackdrop } from '../apiBuilders/gifts';
 import {
-  buildApiConfig,
+  buildApiChatTheme,
   buildApiCountryList,
   buildApiLanguage,
-  buildApiNotifyException,
-  buildApiPeerColors,
+  buildApiPasskey,
   buildApiSession,
   buildApiTimezone,
   buildApiWallpaper,
   buildApiWebSession,
   buildLangStrings,
-  oldBuildLangPack,
-  oldBuildLangPackString,
 } from '../apiBuilders/misc';
-import { getApiChatIdFromMtpPeer } from '../apiBuilders/peers';
 import {
-  buildInputEntity, buildInputPeer, buildInputPhoto,
+  buildApiPeerColors,
+  buildApiPeerId,
+  buildApiPeerNotifySettings,
+  buildApiPeerProfileColors,
+  getApiChatIdFromMtpPeer,
+} from '../apiBuilders/peers';
+import {
+  buildDisallowedGiftsSettings,
+  buildInputBirthday,
+  buildInputChannel,
+  buildInputPeer,
+  buildInputPhoto,
   buildInputPrivacyKey,
   buildInputPrivacyRules,
+  buildInputShareTheme,
+  buildInputUser,
+  DEFAULT_PRIMITIVES,
 } from '../gramjsBuilders';
-import { addPhotoToLocalDb } from '../helpers';
+import { buildInputPasskeyCredential } from '../gramjsBuilders/passkeys';
+import { addPhotoToLocalDb } from '../helpers/localDb';
 import localDb from '../localDb';
-import { getClient, invokeRequest, uploadFile } from './client';
-
-const BETA_LANG_CODES = ['ar', 'fa', 'id', 'ko', 'uz', 'en'];
+import {
+  invokeRequest, invokeWithAccount, uploadAvatar, uploadFile,
+} from './client';
 
 export function updateProfile({
   firstName,
@@ -59,9 +78,9 @@ export function updateProfile({
   about?: string;
 }) {
   return invokeRequest(new GramJs.account.UpdateProfile({
-    firstName: firstName || '',
-    lastName: lastName || '',
-    about: about || '',
+    firstName,
+    lastName,
+    about,
   }), {
     shouldReturnTrue: true,
   });
@@ -76,17 +95,15 @@ export async function checkUsername(username: string) {
     });
 
     return { result, error: undefined };
-  } catch (error) {
-    const errorMessage = (error as ApiError).message;
-
-    if (ACCEPTABLE_USERNAME_ERRORS.has(errorMessage)) {
+  } catch (err: unknown) {
+    if (err instanceof RPCError && ACCEPTABLE_USERNAME_ERRORS.has(err.errorMessage)) {
       return {
         result: false,
-        error: errorMessage,
+        error: err.errorMessage,
       };
     }
 
-    throw error;
+    throw err;
   }
 }
 
@@ -96,10 +113,37 @@ export function updateUsername(username: string) {
   });
 }
 
+export function updateBirthday(birthday?: ApiBirthday) {
+  return invokeRequest(new GramJs.account.UpdateBirthday({
+    birthday: birthday ? buildInputBirthday(birthday) : undefined,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export async function fetchAdminedPersonalChannelIds() {
+  const result = await invokeRequest(new GramJs.channels.GetAdminedPublicChannels({
+    forPersonal: true,
+  }));
+  if (!result) return undefined;
+
+  return result.chats.map(({ id }) => buildApiPeerId(id, 'channel'));
+}
+
+export function updatePersonalChannel(channel?: ApiChat) {
+  return invokeRequest(new GramJs.account.UpdatePersonalChannel({
+    channel: channel
+      ? buildInputChannel(channel.id, channel.accessHash)
+      : new GramJs.InputChannelEmpty(),
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
 export async function updateProfilePhoto(photo?: ApiPhoto, isFallback?: boolean) {
-  const photoId = photo ? buildInputPhoto(photo) : new GramJs.InputPhotoEmpty();
+  const photoId = photo && buildInputPhoto(photo);
   const result = await invokeRequest(new GramJs.photos.UpdateProfilePhoto({
-    id: photoId,
+    id: photoId || new GramJs.InputPhotoEmpty(),
     ...(isFallback ? { fallback: true } : undefined),
   }));
   if (!result) return undefined;
@@ -113,14 +157,20 @@ export async function updateProfilePhoto(photo?: ApiPhoto, isFallback?: boolean)
   return undefined;
 }
 
-export async function uploadProfilePhoto(
-  file: File, isFallback?: boolean, isVideo = false, videoTs = 0, bot?: ApiUser,
-) {
-  const inputFile = await uploadFile(file);
+export async function uploadProfilePhoto({
+  photo, isFallback, bot,
+}: {
+  photo: ApiAvatarUpload;
+  isFallback?: boolean;
+  bot?: ApiUser;
+}) {
+  const { file, video, videoStartTs } = await uploadAvatar(photo);
   const result = await invokeRequest(new GramJs.photos.UploadProfilePhoto({
-    ...(bot ? { bot: buildInputPeer(bot.id, bot.accessHash) } : undefined),
-    ...(isVideo ? { video: inputFile, videoStartTs: videoTs } : { file: inputFile }),
-    ...(isFallback ? { fallback: true } : undefined),
+    file,
+    video,
+    videoStartTs,
+    bot: bot ? buildInputUser(bot.id, bot.accessHash) : undefined,
+    fallback: isFallback || undefined,
   }));
 
   if (!result) return undefined;
@@ -135,17 +185,20 @@ export async function uploadProfilePhoto(
 }
 
 export async function uploadContactProfilePhoto({
-  file, isSuggest, user,
+  photo, isSuggest, user,
 }: {
-  file?: File;
+  photo?: ApiAvatarUpload;
   isSuggest?: boolean;
   user: ApiUser;
 }) {
-  const inputFile = file ? await uploadFile(file) : undefined;
+  const inputPhoto = photo && await uploadAvatar(photo);
   const result = await invokeRequest(new GramJs.photos.UploadContactProfilePhoto({
-    userId: buildInputEntity(user.id, user.accessHash) as GramJs.InputUser,
-    file: inputFile,
-    ...(isSuggest ? { suggest: true } : { save: true }),
+    userId: buildInputUser(user.id, user.accessHash),
+    file: inputPhoto?.file,
+    video: inputPhoto?.video,
+    videoStartTs: inputPhoto?.videoStartTs,
+    suggest: isSuggest || undefined,
+    save: !isSuggest || undefined,
   }));
 
   if (!result) return undefined;
@@ -182,23 +235,26 @@ export async function fetchWallpapers() {
     return undefined;
   }
 
-  const filteredWallpapers = result.wallpapers.filter((wallpaper) => {
-    if (
-      !(wallpaper instanceof GramJs.WallPaper)
-      || !(wallpaper.document instanceof GramJs.Document)
-    ) {
-      return false;
+  result.wallpapers.forEach((wallpaper) => {
+    if (wallpaper instanceof GramJs.WallPaper && wallpaper.document instanceof GramJs.Document) {
+      localDb.documents[String(wallpaper.document.id)] = wallpaper.document;
     }
-
-    return !wallpaper.pattern && wallpaper.document.mimeType !== 'application/x-tgwallpattern';
-  }) as GramJs.WallPaper[];
-
-  filteredWallpapers.forEach((wallpaper) => {
-    localDb.documents[String(wallpaper.document.id)] = wallpaper.document as GramJs.Document;
   });
 
   return {
-    wallpapers: filteredWallpapers.map(buildApiWallpaper).filter(Boolean),
+    wallpapers: result.wallpapers.map(buildApiWallpaper).filter(Boolean),
+  };
+}
+
+export async function fetchChatThemes() {
+  const result = await invokeRequest(new GramJs.account.GetChatThemes({ hash: BigInt('0') }));
+
+  if (!result || result instanceof GramJs.account.ThemesNotModified) {
+    return undefined;
+  }
+
+  return {
+    chatThemes: result.themes.map(buildApiChatTheme).filter(Boolean),
   };
 }
 
@@ -227,11 +283,14 @@ export async function uploadWallpaper(file: File) {
 
 export async function fetchBlockedUsers({
   isOnlyStories,
+  offset = DEFAULT_PRIMITIVES.INT,
 }: {
   isOnlyStories?: true;
+  offset?: number;
 }) {
   const result = await invokeRequest(new GramJs.contacts.GetBlocked({
     myStoriesFrom: isOnlyStories,
+    offset,
     limit: BLOCKED_LIST_LIMIT,
   }));
   if (!result) {
@@ -325,20 +384,26 @@ export async function fetchNotificationExceptions() {
       return acc;
     }
 
-    acc.push(buildApiNotifyException(update.notifySettings, update.peer.peer));
+    const peerId = getApiChatIdFromMtpPeer(update.peer.peer);
+
+    acc[peerId] = buildApiPeerNotifySettings(update.notifySettings);
 
     return acc;
-  }, [] as ApiNotifyException[]);
+  }, {} as Record<string, ApiPeerNotifySettings>);
 }
 
-export async function fetchNotificationSettings() {
+export async function fetchContactSignUpSetting() {
+  const hasContactJoinedNotifications = await invokeRequest(new GramJs.account.GetContactSignUpNotification());
+
+  return hasContactJoinedNotifications;
+}
+
+export async function fetchNotifyDefaultSettings() {
   const [
-    isMutedContactSignUpNotification,
-    privateContactNotificationsSettings,
-    groupNotificationsSettings,
-    broadcastNotificationsSettings,
+    usersSettings,
+    groupsSettings,
+    channelsSettings,
   ] = await Promise.all([
-    invokeRequest(new GramJs.account.GetContactSignUpNotification()),
     invokeRequest(new GramJs.account.GetNotifySettings({
       peer: new GramJs.InputNotifyUsers(),
     })),
@@ -350,37 +415,14 @@ export async function fetchNotificationSettings() {
     })),
   ]);
 
-  if (!privateContactNotificationsSettings || !groupNotificationsSettings || !broadcastNotificationsSettings) {
-    return false;
+  if (!usersSettings || !groupsSettings || !channelsSettings) {
+    return undefined;
   }
 
-  const {
-    silent: privateSilent, muteUntil: privateMuteUntil, showPreviews: privateShowPreviews,
-  } = privateContactNotificationsSettings;
-  const {
-    silent: groupSilent, muteUntil: groupMuteUntil, showPreviews: groupShowPreviews,
-  } = groupNotificationsSettings;
-  const {
-    silent: broadcastSilent, muteUntil: broadcastMuteUntil, showPreviews: broadcastShowPreviews,
-  } = broadcastNotificationsSettings;
-
   return {
-    hasContactJoinedNotifications: !isMutedContactSignUpNotification,
-    hasPrivateChatsNotifications: !(
-      privateSilent
-      || (typeof privateMuteUntil === 'number' && getServerTime() < privateMuteUntil)
-    ),
-    hasPrivateChatsMessagePreview: privateShowPreviews,
-    hasGroupNotifications: !(
-      groupSilent || (typeof groupMuteUntil === 'number'
-        && getServerTime() < groupMuteUntil)
-    ),
-    hasGroupMessagePreview: groupShowPreviews,
-    hasBroadcastNotifications: !(
-      broadcastSilent || (typeof broadcastMuteUntil === 'number'
-        && getServerTime() < broadcastMuteUntil)
-    ),
-    hasBroadcastMessagePreview: broadcastShowPreviews,
+    users: buildApiPeerNotifySettings(usersSettings),
+    groups: buildApiPeerNotifySettings(groupsSettings),
+    channels: buildApiPeerNotifySettings(channelsSettings),
   };
 }
 
@@ -388,17 +430,17 @@ export function updateContactSignUpNotification(isSilent: boolean) {
   return invokeRequest(new GramJs.account.SetContactSignUpNotification({ silent: isSilent }));
 }
 
-export function updateNotificationSettings(peerType: 'contact' | 'group' | 'broadcast', {
-  isSilent,
+export function updateNotificationSettings(peerType: ApiNotifyPeerType, {
+  isMuted,
   shouldShowPreviews,
 }: {
-  isSilent?: boolean;
+  isMuted?: boolean;
   shouldShowPreviews?: boolean;
 }) {
   let peer: GramJs.TypeInputNotifyPeer;
-  if (peerType === 'contact') {
+  if (peerType === 'users') {
     peer = new GramJs.InputNotifyUsers();
-  } else if (peerType === 'group') {
+  } else if (peerType === 'groups') {
     peer = new GramJs.InputNotifyChats();
   } else {
     peer = new GramJs.InputNotifyBroadcasts();
@@ -406,8 +448,7 @@ export function updateNotificationSettings(peerType: 'contact' | 'group' | 'broa
 
   const settings = {
     showPreviews: shouldShowPreviews,
-    silent: isSilent,
-    muteUntil: isSilent ? MAX_INT_32 : 0,
+    muteUntil: isMuted ? MUTE_INDEFINITE_TIMESTAMP : UNMUTE_TIMESTAMP,
   };
 
   return invokeRequest(new GramJs.account.UpdateNotifySettings({
@@ -434,6 +475,8 @@ export async function fetchLangPack({
   const { strings, keysToRemove } = buildLangStrings(result.strings);
 
   return {
+    langCode: result.langCode,
+    fromVersion: result.fromVersion,
     version: result.version,
     strings,
     keysToRemove,
@@ -461,6 +504,8 @@ export async function fetchLangDifference({
   const { strings, keysToRemove } = buildLangStrings(result.strings);
 
   return {
+    langCode: result.langCode,
+    fromVersion: result.fromVersion,
     version: result.version,
     strings,
     keysToRemove,
@@ -469,7 +514,7 @@ export async function fetchLangDifference({
 
 export async function fetchLanguages(): Promise<ApiLanguage[] | undefined> {
   const result = await invokeRequest(new GramJs.langpack.GetLanguages({
-    langPack: OLD_DEFAULT_LANG_PACK,
+    langPack: LANG_PACK,
   }));
   if (!result) {
     return undefined;
@@ -488,7 +533,7 @@ export async function fetchLanguage({
   const result = await invokeRequest(new GramJs.langpack.GetLanguage({
     langPack,
     langCode,
-  }));
+  }), { shouldThrow: true });
   if (!result) {
     return undefined;
   }
@@ -496,43 +541,31 @@ export async function fetchLanguage({
   return buildApiLanguage(result);
 }
 
-export async function oldFetchLangPack({ sourceLangPacks, langCode }: {
-  sourceLangPacks: typeof LANG_PACKS;
+export async function fetchLangStrings({
+  langPack,
+  langCode,
+  keys,
+}: {
+  langPack: string;
   langCode: string;
-}) {
-  const results = await Promise.all(sourceLangPacks.map((langPack) => {
-    return invokeRequest(new GramJs.langpack.GetLangPack({
-      langPack,
-      langCode: BETA_LANG_CODES.includes(langCode) ? `${langCode}-raw` : langCode,
-    }));
-  }));
-
-  const collections = results.filter(Boolean).map(oldBuildLangPack);
-  if (!collections.length) {
-    return undefined;
-  }
-
-  return { langPack: Object.assign({}, ...collections.reverse()) as typeof collections[0] };
-}
-
-export async function oldFetchLangStrings({ langPack, langCode, keys }: {
-  langPack: string; langCode: string; keys: string[];
+  keys: string[];
 }) {
   const result = await invokeRequest(new GramJs.langpack.GetStrings({
     langPack,
-    langCode: BETA_LANG_CODES.includes(langCode) ? `${langCode}-raw` : langCode,
+    langCode,
     keys,
   }));
-
   if (!result) {
     return undefined;
   }
 
-  return result.map(oldBuildLangPackString);
+  return buildLangStrings(result);
 }
 
 export async function fetchPrivacySettings(privacyKey: ApiPrivacyKey) {
   const key = buildInputPrivacyKey(privacyKey);
+  if (!key) return undefined;
+
   const result = await invokeRequest(new GramJs.account.GetPrivacy({ key }));
 
   if (!result) {
@@ -544,24 +577,27 @@ export async function fetchPrivacySettings(privacyKey: ApiPrivacyKey) {
   };
 }
 
-export function registerDevice(token: string) {
-  const client = getClient();
-  const secret = client.session.getAuthKey().getKey();
-  return invokeRequest(new GramJs.account.RegisterDevice({
+export function registerDevice({ token, otherIds, secret, connection }: {
+  token: string; otherIds: string[]; secret: Uint8Array<ArrayBuffer>; connection?: ApiAccountConnection;
+}) {
+  return invokeWithAccount(new GramJs.account.RegisterDevice({
     tokenType: 10,
-    secret,
     appSandbox: false,
-    otherUids: [],
+    secret,
+    noMuted: true,
+    otherUids: otherIds.map(BigInt),
     token,
-  }));
+  }), connection);
 }
 
-export function unregisterDevice(token: string) {
-  return invokeRequest(new GramJs.account.UnregisterDevice({
+export function unregisterDevice({ token, otherIds, connection }: {
+  token: string; otherIds: string[]; connection?: ApiAccountConnection;
+}) {
+  return invokeWithAccount(new GramJs.account.UnregisterDevice({
     tokenType: 10,
-    otherUids: [],
+    otherUids: otherIds.map(BigInt),
     token,
-  }));
+  }), connection);
 }
 
 export async function setPrivacySettings(
@@ -569,6 +605,7 @@ export async function setPrivacySettings(
 ) {
   const key = buildInputPrivacyKey(privacyKey);
   const privacyRules = buildInputPrivacyRules(rules);
+  if (!key) return undefined;
 
   const result = await invokeRequest(new GramJs.account.SetPrivacy({ key, rules: privacyRules }));
 
@@ -603,24 +640,9 @@ export function updateContentSettings(isEnabled: boolean) {
   }));
 }
 
-export async function fetchAppConfig(hash?: number): Promise<ApiAppConfig | undefined> {
-  const result = await invokeRequest(new GramJs.help.GetAppConfig({ hash }));
-  if (!result || result instanceof GramJs.help.AppConfigNotModified) return undefined;
-
-  const { config, hash: resultHash } = result;
-  return buildAppConfig(config, resultHash);
-}
-
-export async function fetchConfig(): Promise<ApiConfig | undefined> {
-  const result = await invokeRequest(new GramJs.help.GetConfig());
-  if (!result) return undefined;
-
-  return buildApiConfig(result);
-}
-
 export async function fetchPeerColors(hash?: number) {
   const result = await invokeRequest(new GramJs.help.GetPeerColors({
-    hash,
+    hash: hash ?? DEFAULT_PRIMITIVES.INT,
   }));
   if (!result) return undefined;
 
@@ -635,9 +657,45 @@ export async function fetchPeerColors(hash?: number) {
   };
 }
 
+export async function fetchPeerProfileColors(hash?: number) {
+  const result = await invokeRequest(new GramJs.help.GetPeerProfileColors({
+    hash: hash ?? DEFAULT_PRIMITIVES.INT,
+  }));
+  if (!result) return undefined;
+
+  const colors = buildApiPeerProfileColors(result);
+  if (!colors) return undefined;
+
+  const newHash = result instanceof GramJs.help.PeerColors ? result.hash : undefined;
+
+  return {
+    colors,
+    hash: newHash,
+  };
+}
+
+export async function fetchShareThemeBackdrops(hash?: number) {
+  const result = await invokeRequest(new GramJs.messages.GetShareThemeBackdrops({
+    hash: hash ?? DEFAULT_PRIMITIVES.INT,
+  }));
+  if (!result || result instanceof GramJs.ShareThemeBackdropsNotModified) return undefined;
+
+  return {
+    backdrops: result.backdrops.map(buildApiShareThemeBackdrop),
+    hash: result.hash,
+  };
+}
+
+export function setShareTheme({ peer, theme }: { peer: ApiPeer; theme?: ApiRequestInputShareTheme }) {
+  return invokeRequest(new GramJs.messages.SetShareTheme({
+    peer: buildInputPeer(peer.id, peer.accessHash),
+    theme: buildInputShareTheme(theme),
+  }));
+}
+
 export async function fetchTimezones(hash?: number) {
   const result = await invokeRequest(new GramJs.help.GetTimezonesList({
-    hash,
+    hash: hash ?? DEFAULT_PRIMITIVES.INT,
   }));
   if (!result || result instanceof GramJs.help.TimezonesListNotModified) return undefined;
 
@@ -652,12 +710,26 @@ export async function fetchTimezones(hash?: number) {
 export async function fetchCountryList({ langCode = 'en' }: { langCode?: string }) {
   const countryList = await invokeRequest(new GramJs.help.GetCountriesList({
     langCode,
+    hash: DEFAULT_PRIMITIVES.INT,
   }));
 
   if (!(countryList instanceof GramJs.help.CountriesList)) {
     return undefined;
   }
   return buildApiCountryList(countryList.countries);
+}
+
+export async function fetchDefaultHistoryTtl() {
+  const result = await invokeRequest(new GramJs.messages.GetDefaultHistoryTTL());
+  if (!result) return undefined;
+
+  return result.period;
+}
+
+export function setDefaultHistoryTtl({ period }: { period: number }) {
+  return invokeRequest(new GramJs.messages.SetDefaultHistoryTTL({ period }), {
+    shouldReturnTrue: true,
+  });
 }
 
 export async function fetchGlobalPrivacySettings() {
@@ -671,6 +743,9 @@ export async function fetchGlobalPrivacySettings() {
     shouldArchiveAndMuteNewNonContact: Boolean(result.archiveAndMuteNewNoncontactPeers),
     shouldHideReadMarks: Boolean(result.hideReadMarks),
     shouldNewNonContactPeersRequirePremium: Boolean(result.newNoncontactPeersRequirePremium),
+    nonContactPeersPaidStars: toJSNumber(result.noncontactPeersPaidStars),
+    shouldDisplayGiftsButton: Boolean(result.displayGiftsButton),
+    disallowedGifts: result.disallowedGifts && buildApiDisallowedGiftsSettings(result.disallowedGifts),
   };
 }
 
@@ -678,16 +753,25 @@ export async function updateGlobalPrivacySettings({
   shouldArchiveAndMuteNewNonContact,
   shouldHideReadMarks,
   shouldNewNonContactPeersRequirePremium,
+  nonContactPeersPaidStars,
+  shouldDisplayGiftsButton,
+  disallowedGifts,
 }: {
   shouldArchiveAndMuteNewNonContact?: boolean;
   shouldHideReadMarks?: boolean;
   shouldNewNonContactPeersRequirePremium?: boolean;
+  nonContactPeersPaidStars?: number | null;
+  shouldDisplayGiftsButton?: boolean;
+  disallowedGifts?: ApiDisallowedGiftsSettings;
 }) {
   const result = await invokeRequest(new GramJs.account.SetGlobalPrivacySettings({
     settings: new GramJs.GlobalPrivacySettings({
       ...(shouldArchiveAndMuteNewNonContact && { archiveAndMuteNewNoncontactPeers: true }),
       ...(shouldHideReadMarks && { hideReadMarks: true }),
       ...(shouldNewNonContactPeersRequirePremium && { newNoncontactPeersRequirePremium: true }),
+      displayGiftsButton: shouldDisplayGiftsButton || undefined,
+      noncontactPeersPaidStars: BigInt(nonContactPeersPaidStars || 0),
+      disallowedGifts: disallowedGifts && buildDisallowedGiftsSettings(disallowedGifts),
     }),
   }));
 
@@ -699,6 +783,9 @@ export async function updateGlobalPrivacySettings({
     shouldArchiveAndMuteNewNonContact: Boolean(result.archiveAndMuteNewNoncontactPeers),
     shouldHideReadMarks: Boolean(result.hideReadMarks),
     shouldNewNonContactPeersRequirePremium: Boolean(result.newNoncontactPeersRequirePremium),
+    nonContactPeersPaidStars: toJSNumber(result.noncontactPeersPaidStars),
+    shouldDisplayGiftsButton,
+    disallowedGifts,
   };
 }
 
@@ -712,7 +799,7 @@ export function toggleUsername({
 }) {
   if (chatId) {
     return invokeRequest(new GramJs.channels.ToggleUsername({
-      channel: buildInputEntity(chatId, accessHash) as GramJs.InputChannel,
+      channel: buildInputChannel(chatId, accessHash),
       username,
       active: isActive,
     }));
@@ -731,7 +818,7 @@ export function reorderUsernames({ chatId, accessHash, usernames }: {
 }) {
   if (chatId) {
     return invokeRequest(new GramJs.channels.ReorderUsernames({
-      channel: buildInputEntity(chatId, accessHash) as GramJs.InputChannel,
+      channel: buildInputChannel(chatId, accessHash),
       order: usernames,
     }));
   }
@@ -739,4 +826,49 @@ export function reorderUsernames({ chatId, accessHash, usernames }: {
   return invokeRequest(new GramJs.account.ReorderUsernames({
     order: usernames,
   }));
+}
+
+export async function fetchPasskeys() {
+  const result = await invokeRequest(new GramJs.account.GetPasskeys());
+  if (!result) {
+    return undefined;
+  }
+
+  return {
+    passkeys: result.passkeys.map(buildApiPasskey),
+  };
+}
+
+export async function initPasskeyRegistration() {
+  const result = await invokeRequest(new GramJs.account.InitPasskeyRegistration());
+  if (!result) {
+    return undefined;
+  }
+
+  try {
+    return JSON.parse(result.options.data) as ApiPasskeyRegistrationOption;
+  } catch (err: unknown) {
+    if (DEBUG) {
+      // eslint-disable-next-line no-console
+      console.warn('Failed to parse passkey registration options:', err);
+    }
+  }
+  return undefined;
+}
+
+export async function registerPasskey(credentialJson: RegistrationResponseJSON) {
+  const result = await invokeRequest(new GramJs.account.RegisterPasskey({
+    credential: buildInputPasskeyCredential(credentialJson),
+  }));
+  if (!result) {
+    return undefined;
+  }
+
+  return buildApiPasskey(result);
+}
+
+export function deletePasskey({ id }: { id: string }) {
+  return invokeRequest(new GramJs.account.DeletePasskey({ id }), {
+    shouldReturnTrue: true,
+  });
 }

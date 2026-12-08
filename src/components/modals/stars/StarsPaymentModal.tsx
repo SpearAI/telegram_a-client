@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo } from '../../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type {
@@ -11,16 +11,19 @@ import {
   selectChat, selectChatMessage, selectUser,
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
+import { formatStarsAsIcon } from '../../../util/localization/format';
+import { formatInteger } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 import usePrevious from '../../../hooks/usePrevious';
 
 import Avatar from '../../common/Avatar';
 import StarIcon from '../../common/icons/StarIcon';
+import PeerBadge from '../../common/PeerBadge';
+import PeerChip from '../../common/PeerChip';
 import SafeLink from '../../common/SafeLink';
 import Button from '../../ui/Button';
 import Modal from '../../ui/Modal';
@@ -29,7 +32,7 @@ import PaidMediaThumb from './transaction/PaidMediaThumb';
 
 import styles from './StarsBalanceModal.module.scss';
 
-import StarsBackground from '../../../assets/stars-bg.png';
+import StarsBackground from '../../../assets/stars-bg.svg';
 
 export type OwnProps = {
   modal: TabState['starsPayment'];
@@ -57,38 +60,46 @@ const StarPaymentModal = ({
   const renderingModal = modal || prevModal;
 
   const { form, subscriptionInfo } = renderingModal || {};
+  const formId = form?.formId || subscriptionInfo?.subscriptionFormId;
   const amount = form?.invoice?.totalAmount || subscriptionInfo?.subscriptionPricing?.amount;
+  const isBotSubscription = Boolean(form?.invoice.subscriptionPeriod);
+  const canShowPeerItem = !subscriptionInfo?.subscriptionPricing;
 
   const photo = form?.photo;
 
-  const oldLang = useOldLang();
   const lang = useLang();
 
   useEffect(() => {
-    if (!isOpen) {
-      unmarkLoading();
-    }
-  }, [isOpen]);
+    unmarkLoading();
+  }, [isOpen, formId]);
 
   const descriptionText = useMemo(() => {
     if (!renderingModal?.inputInvoice) {
       return '';
     }
 
-    const botName = getUserFullName(bot);
-    const starsText = oldLang('Stars.Intro.PurchasedText.Stars', amount);
+    const botName = getUserFullName(lang, bot);
+    const starsText = lang('StarsAmountText', { amount }, { pluralValue: amount! });
 
     if (paidMediaMessage) {
       const extendedMedia = paidMediaMessage.content.paidMedia!.extendedMedia as ApiMediaExtendedPreview[];
       const areAllPhotos = extendedMedia.every((media) => !media.duration);
-      const areAllVideos = extendedMedia.every((media) => !!media.duration);
+      const areAllVideos = extendedMedia.every((media) => Boolean(media.duration));
 
-      const mediaText = areAllPhotos ? oldLang('Stars.Transfer.Photos', extendedMedia.length)
-        : areAllVideos ? oldLang('Stars.Transfer.Videos', extendedMedia.length)
-          : oldLang('Media', extendedMedia.length);
+      const mediaText = areAllPhotos ? lang(
+        'StarsTransferPhotos',
+        { count: extendedMedia.length },
+        { pluralValue: extendedMedia.length },
+      )
+        : areAllVideos ? lang(
+          'StarsTransferVideos',
+          { count: extendedMedia.length },
+          { pluralValue: extendedMedia.length },
+        )
+          : lang('Media', { count: extendedMedia.length }, { pluralValue: extendedMedia.length });
 
-      const channelTitle = getChatTitle(oldLang, paidMediaChat!);
-      return oldLang('Stars.Transfer.UnlockInfo', [mediaText, channelTitle, starsText]);
+      const channelTitle = getChatTitle(lang, paidMediaChat!);
+      return lang('StarsTransferUnlockInfo', { media: mediaText, chat: channelTitle, amount: starsText });
     }
 
     if (subscriptionInfo) {
@@ -102,8 +113,21 @@ const StarPaymentModal = ({
       });
     }
 
-    return oldLang('Stars.Transfer.Info', [form!.title, botName, starsText]);
-  }, [renderingModal, bot, oldLang, amount, paidMediaMessage, subscriptionInfo, form, paidMediaChat, lang]);
+    if (isBotSubscription) {
+      return lang('StarsSubscribeBotText', {
+        name: form.title,
+        amount,
+        bot: botName,
+      }, {
+        pluralValue: amount!,
+      });
+    }
+
+    return lang('StarsTransferInfo', { title: form!.title, bot: botName, amount: starsText });
+  }, [
+    renderingModal?.inputInvoice, bot, lang, amount, paidMediaMessage, subscriptionInfo, isBotSubscription, form,
+    paidMediaChat,
+  ]);
 
   const disclaimerText = useMemo(() => {
     if (subscriptionInfo) {
@@ -131,14 +155,14 @@ const StarPaymentModal = ({
       return;
     }
 
-    if (amount > balance) {
+    if (amount > balance.amount) {
       openStarsBalanceModal({
         originStarsPayment: modal,
       });
       return;
     }
 
-    sendStarPaymentForm({});
+    sendStarPaymentForm({ formId });
     markLoading();
   });
 
@@ -148,10 +172,11 @@ const StarPaymentModal = ({
       isOpen={isOpen}
       hasAbsoluteCloseButton
       isSlim
+      isNativeDialog
       onClose={closeStarsPaymentModal}
     >
       <BalanceBlock balance={starsBalanceState?.balance} className={styles.modalBalance} />
-      <div className={styles.paymentImages} dir={oldLang.isRtl ? 'ltr' : 'rtl'}>
+      <div className={styles.paymentImages} dir={lang.isRtl ? 'ltr' : 'rtl'}>
         {paidMediaMessage ? (
           <PaidMediaThumb media={paidMediaMessage.content.paidMedia!.extendedMedia} />
         ) : inviteCustomPeer ? (
@@ -160,27 +185,33 @@ const StarPaymentModal = ({
             <StarIcon type="gold" size="adaptive" className={styles.avatarStar} />
           </>
         ) : (
-          <>
-            <Avatar peer={bot} size="giant" />
-            {photo && <Avatar className={styles.paymentPhoto} webPhoto={photo} size="giant" />}
-          </>
+          <PeerBadge
+            peer={!photo ? bot : undefined}
+            avatarWebPhoto={photo}
+            avatarSize="giant"
+            badgeIcon="star"
+            badgeText={formatInteger(amount!)}
+            badgeClassName={styles.amountBadge}
+            className={styles.paymentPhoto}
+          />
         )}
         <img className={styles.paymentImageBackground} src={StarsBackground} alt="" draggable={false} />
       </div>
       <h2 className={styles.headerText}>
-        {inviteCustomPeer ? oldLang('StarsSubscribeTitle') : oldLang('StarsConfirmPurchaseTitle')}
+        {inviteCustomPeer ? lang('StarsSubscribeTitle') : lang('StarsConfirmPurchaseTitle')}
       </h2>
+      {canShowPeerItem && <PeerChip className={styles.botItem} peerId={form?.botId} />}
       <div className={styles.description}>
         {renderText(descriptionText, ['simple_markdown', 'emoji'])}
       </div>
-      <Button className={styles.paymentButton} size="smaller" onClick={handlePayment} isLoading={isLoading}>
-        {oldLang('Stars.Transfer.Pay')}
-        <div className={styles.paymentAmount}>
-          {amount}
-          <StarIcon className={styles.paymentButtonStar} size="small" />
-        </div>
+      <Button className={styles.paymentButton} inline onClick={handlePayment} isLoading={isLoading}>
+        {lang(isBotSubscription ? 'StarsSubscribeBotButtonMonth' : 'StarsPay', {
+          amount: formatStarsAsIcon(lang, amount!, { asFont: true }),
+        }, {
+          withNodes: true,
+        })}
       </Button>
-      {disclaimerText && (
+      {Boolean(disclaimerText) && (
         <div className={buildClassName(styles.disclaimer, styles.smallerText)}>
           {disclaimerText}
         </div>
@@ -190,7 +221,7 @@ const StarPaymentModal = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { modal }): StateProps => {
+  (global, { modal }): Complete<StateProps> => {
     const bot = modal?.form?.botId ? selectUser(global, modal.form.botId) : undefined;
 
     const messageInputInvoice = modal?.inputInvoice?.type === 'message' ? modal.inputInvoice : undefined;

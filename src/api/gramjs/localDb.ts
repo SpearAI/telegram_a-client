@@ -1,14 +1,9 @@
-import BigInt from 'big-integer';
-import { constructors } from '../../lib/gramjs/tl';
+import { Api as GramJs } from '../../lib/gramjs';
 
-import type { Api as GramJs } from '../../lib/gramjs';
-
-import { DATA_BROADCAST_CHANNEL_NAME, DEBUG } from '../../config';
+import { DEBUG } from '../../config';
+import { LOCAL_DB_BROADCAST_CHANNEL_NAME } from '../../util/multiaccount';
 import { throttle } from '../../util/schedulers';
 import { omitVirtualClassFields } from './apiBuilders/helpers';
-
-// eslint-disable-next-line no-restricted-globals
-const IS_MULTITAB_SUPPORTED = 'BroadcastChannel' in self;
 
 export type StoryRepairInfo = {
   type: 'story';
@@ -22,13 +17,32 @@ export type MessageRepairInfo = {
   id: number;
 };
 
+export type WebPageRepairInfo = {
+  type: 'webPage';
+  url: string;
+};
+
+export type SavedMusicRepairInfo = {
+  type: 'savedMusic';
+  peerId: string;
+};
+
+export type InlineBotRepairInfo = {
+  type: 'inlineBot';
+  botId: string;
+  peerId: string;
+  query: string;
+  offset?: string;
+};
+
 export type RepairInfo = {
-  localRepairInfo?: StoryRepairInfo | MessageRepairInfo;
+  localRepairInfo?: StoryRepairInfo | MessageRepairInfo | WebPageRepairInfo | SavedMusicRepairInfo
+    | InlineBotRepairInfo;
 };
 
 export interface LocalDb {
   // Used for loading avatars and media through in-memory Gram JS instances.
-  chats: Record<string, GramJs.Chat | GramJs.Channel>;
+  chats: Record<string, GramJs.Chat | GramJs.Channel | GramJs.Community | GramJs.CommunityForbidden>;
   users: Record<string, GramJs.User>;
   documents: Record<string, GramJs.Document & RepairInfo>;
   stickerSets: Record<string, GramJs.StickerSet>;
@@ -38,7 +52,7 @@ export interface LocalDb {
   channelPtsById: Record<string, number>;
 }
 
-const channel = IS_MULTITAB_SUPPORTED ? new BroadcastChannel(DATA_BROADCAST_CHANNEL_NAME) : undefined;
+const channel = new BroadcastChannel(LOCAL_DB_BROADCAST_CHANNEL_NAME);
 
 let batchedUpdates: {
   name: string;
@@ -46,7 +60,7 @@ let batchedUpdates: {
   value: any;
 }[] = [];
 const throttledLocalDbUpdate = throttle(() => {
-  channel!.postMessage({
+  channel.postMessage({
     type: 'localDbUpdate',
     batchedUpdates,
   });
@@ -67,7 +81,7 @@ function createProxy(name: string, object: any) {
 }
 
 function convertToVirtualClass(value: any): any {
-  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (value instanceof Uint8Array) return value;
   if (typeof value === 'object' && Object.keys(value).length === 1 && Object.keys(value)[0] === 'value') {
     return BigInt(value.value);
   }
@@ -82,7 +96,7 @@ function convertToVirtualClass(value: any): any {
   const path = value.className.split('.');
   const VirtualClass = path.reduce((acc: any, field: string) => {
     return acc[field];
-  }, constructors);
+  }, GramJs);
 
   const valueOmited = omitVirtualClassFields(value);
   const valueConverted = Object.keys(valueOmited).reduce((acc, key) => {
@@ -111,9 +125,7 @@ function createLocalDbInitial(initial?: LocalDb): LocalDb {
         return acc2;
       }, {} as Record<string, any>);
 
-      acc[key] = IS_MULTITAB_SUPPORTED
-        ? createProxy(key, convertedValue)
-        : convertedValue;
+      acc[key] = createProxy(key, convertedValue);
       return acc;
     }, {} as LocalDb) as LocalDb;
 }

@@ -1,72 +1,75 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useEffect, useMemo } from '../../../lib/teact/teact';
+import {
+  memo, useCallback, useEffect, useMemo,
+} from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type {
   ApiChat,
-  ApiMessage,
-  ApiMessageOutgoingStatus,
-  ApiPeer,
-  ApiTopic,
-  ApiTypeStory,
+  ApiChatFolder,
+  ApiChatFullInfo,
+  ApiDraft,
   ApiTypingStatus,
   ApiUser,
-  ApiUserStatus,
 } from '../../../api/types';
-import type { ApiDraft } from '../../../global/types';
+import type { GlobalState } from '../../../global/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
 import type { ChatAnimationTypes } from './hooks';
 import { MAIN_THREAD_ID } from '../../../api/types';
-import { StoryViewerOrigin } from '../../../types';
+import { StoryViewerOrigin, type ThreadReadState, type TopicsInfo } from '../../../types';
 
+import { ALL_FOLDER_ID, UNMUTE_TIMESTAMP } from '../../../config';
 import {
-  getMessageAction,
-  getPrivateChatUserId,
-  groupStatetefulContent,
-  isUserId,
+  getPeerColorKey,
+  groupStatefulContent,
+  isChatCommunity,
   isUserOnline,
-  selectIsChatMuted,
 } from '../../../global/helpers';
-import { getMessageReplyInfo } from '../../../global/helpers/replies';
+import { getIsChatMuted } from '../../../global/helpers/notifications';
 import {
   selectCanAnimateInterface,
   selectChat,
-  selectChatLastMessage,
-  selectChatLastMessageId,
-  selectChatMessage,
+  selectChatFullInfo,
+  selectChatLastMessageInfo,
   selectCurrentMessageList,
-  selectDraft,
+  selectIsCurrentUserFrozen,
+  selectIsCurrentUserPremium,
   selectIsForumPanelClosed,
-  selectIsForumPanelOpen,
-  selectNotifyExceptions,
-  selectNotifySettings,
-  selectOutgoingStatus,
-  selectPeer,
-  selectPeerStory,
+  selectMonoforumChannel,
+  selectNotifyDefaults,
+  selectNotifyException,
   selectTabState,
-  selectThreadParam,
-  selectTopicFromMessage,
   selectTopicsInfo,
   selectUser,
   selectUserStatus,
 } from '../../../global/selectors';
+import { selectDraft, selectThreadLocalStateParam, selectThreadReadState } from '../../../global/selectors/threads';
+import { IS_OPEN_IN_NEW_TAB_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
+import { formatCountdown } from '../../../util/dates/duration';
+import { isUserId } from '../../../util/entities/ids';
+import { getChatFolderIds } from '../../../util/folderManager';
 import { createLocationHash } from '../../../util/routing';
-import { IS_OPEN_IN_NEW_TAB_SUPPORTED } from '../../../util/windowEnvironment';
 
-import useSelectorSignal from '../../../hooks/data/useSelectorSignal';
+import { useSelectorSignal, useShallowSelector } from '../../../hooks/data/useSelector';
 import useAppLayout from '../../../hooks/useAppLayout';
 import useChatContextActions from '../../../hooks/useChatContextActions';
 import useEnsureMessage from '../../../hooks/useEnsureMessage';
+import { useFastClick } from '../../../hooks/useFastClick';
 import useFlag from '../../../hooks/useFlag';
 import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
+import { getPeerColorClass } from '../../../hooks/usePeerColor';
 import useShowTransitionDeprecated from '../../../hooks/useShowTransitionDeprecated';
 import useChatListEntry from './hooks/useChatListEntry';
+import useCommunityMembers from './hooks/useCommunityMembers';
+import useTopicsReadStates from './hooks/useTopicsReadStates';
 
 import Avatar from '../../common/Avatar';
 import DeleteChatModal from '../../common/DeleteChatModal';
 import FullNameTitle from '../../common/FullNameTitle';
+import AutoDeleteIcon from '../../common/icons/AutoDeleteIcon';
+import Icon from '../../common/icons/Icon';
 import StarIcon from '../../common/icons/StarIcon';
 import LastMessageMeta from '../../common/LastMessageMeta';
 import ListItem from '../../ui/ListItem';
@@ -74,6 +77,7 @@ import ChatFolderModal from '../ChatFolderModal.async';
 import MuteChatModal from '../MuteChatModal.async';
 import ChatBadge from './ChatBadge';
 import ChatCallStatus from './ChatCallStatus';
+import ChatTags from './ChatTags';
 
 import './Chat.scss';
 
@@ -81,6 +85,7 @@ type OwnProps = {
   chatId: string;
   folderId?: number;
   orderDiff: number;
+  shiftDiff: number;
   animationType: ChatAnimationTypes;
   isPinned?: boolean;
   offsetTop?: number;
@@ -88,89 +93,114 @@ type OwnProps = {
   isPreview?: boolean;
   previewMessageId?: number;
   className?: string;
+  withTags?: boolean;
+  noCommunityChevron?: boolean;
+  isInCommunityPanel?: boolean;
+  isFoldersSidebarShown?: boolean;
   observeIntersection?: ObserveFn;
-  onDragEnter?: (chatId: string) => void;
+  onReorderAnimationEnd?: NoneToVoidFunction;
 };
 
 type StateProps = {
   chat?: ApiChat;
-  lastMessageStory?: ApiTypeStory;
-  listedTopicIds?: number[];
-  topics?: Record<number, ApiTopic>;
+  monoforumChannel?: ApiChat;
+  topicsInfo?: TopicsInfo;
+  readState?: ThreadReadState;
   isMuted?: boolean;
   user?: ApiUser;
-  userStatus?: ApiUserStatus;
-  actionTargetUserIds?: string[];
-  actionTargetMessage?: ApiMessage;
-  actionTargetChatId?: string;
-  lastMessageSender?: ApiPeer;
-  lastMessageOutgoingStatus?: ApiMessageOutgoingStatus;
+  isOnline?: boolean;
   draft?: ApiDraft;
   isSelected?: boolean;
   isSelectedForum?: boolean;
-  isForumPanelOpen?: boolean;
   canScrollDown?: boolean;
   canChangeFolder?: boolean;
-  lastMessageTopic?: ApiTopic;
-  typingStatus?: ApiTypingStatus;
+  typingStatusByPeerId?: Record<string, ApiTypingStatus>;
   withInterfaceAnimations?: boolean;
-  lastMessageId?: number;
-  lastMessage?: ApiMessage;
+  communityFullInfo?: ApiChatFullInfo;
   currentUserId: string;
   isSynced?: boolean;
+  isAccountFrozen?: boolean;
+  chatFolderIds?: number[];
+  orderedFolderIds?: number[];
+  chatFoldersById?: Record<number, ApiChatFolder>;
+  areTagsEnabled?: boolean;
 };
 
-const Chat: FC<OwnProps & StateProps> = ({
+const AUTO_DELETE_STORY_GAP_PERCENT = 15;
+
+const Chat = ({
   chatId,
   folderId,
   orderDiff,
+  shiftDiff,
   animationType,
   isPinned,
-  listedTopicIds,
-  topics,
+  topicsInfo,
+  readState,
   observeIntersection,
   chat,
-  lastMessageStory,
+  monoforumChannel,
   isMuted,
   user,
-  userStatus,
-  actionTargetUserIds,
-  lastMessageSender,
-  lastMessageOutgoingStatus,
-  actionTargetMessage,
-  actionTargetChatId,
+  isOnline,
   offsetTop,
   draft,
   withInterfaceAnimations,
   isSelected,
   isSelectedForum,
-  isForumPanelOpen,
   canScrollDown,
   canChangeFolder,
-  lastMessageTopic,
-  typingStatus,
-  lastMessageId,
-  lastMessage,
+  typingStatusByPeerId,
+  communityFullInfo,
   isSavedDialog,
   currentUserId,
   isPreview,
   previewMessageId,
   className,
   isSynced,
-  onDragEnter,
-}) => {
+  isAccountFrozen,
+  chatFolderIds,
+  orderedFolderIds,
+  chatFoldersById,
+  areTagsEnabled,
+  withTags,
+  noCommunityChevron,
+  isInCommunityPanel,
+  isFoldersSidebarShown,
+  onReorderAnimationEnd,
+}: OwnProps & StateProps) => {
   const {
     openChat,
     openSavedDialog,
     toggleChatInfo,
-    focusLastMessage,
     focusMessage,
     loadTopics,
     openForumPanel,
     closeForumPanel,
     setShouldCloseRightColumn,
     reportMessages,
+    openFrozenAccountModal,
+    updateChatMutedState,
+    openQuickPreview,
+    scrollMessageListToBottom,
+    openCommunityPanel,
+    loadFullCommunity,
   } = getActions();
+
+  const lang = useLang();
+
+  // The row itself acts on the same fast-click phase, so a plain `onClick` here
+  // would let the chat open first and delay the panel
+  const {
+    handleClick: handleChevronClick,
+    handleMouseDown: handleChevronMouseDown,
+  } = useFastClick((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (chat?.linkedCommunityId) {
+      openCommunityPanel({ communityId: chat.linkedCommunityId });
+    }
+  });
 
   const { isMobile } = useAppLayout();
   const [isDeleteModalOpen, openDeleteModal, closeDeleteModal] = useFlag();
@@ -180,35 +210,77 @@ const Chat: FC<OwnProps & StateProps> = ({
   const [shouldRenderMuteModal, markRenderMuteModal, unmarkRenderMuteModal] = useFlag();
   const [shouldRenderChatFolderModal, markRenderChatFolderModal, unmarkRenderChatFolderModal] = useFlag();
 
-  const { isForum, isForumAsMessages } = chat || {};
+  const { isForum, isForumAsMessages, isMonoforum } = chat || {};
+  const isCommunity = Boolean(chat && isChatCommunity(chat));
 
-  useEnsureMessage(isSavedDialog ? currentUserId : chatId, lastMessageId, lastMessage);
+  const listedTopicIds = topicsInfo?.listedTopicIds;
+  const topicsReadStates = useTopicsReadStates(chatId, listedTopicIds);
+  const shouldForceNonForumView = chat?.isBotForum && listedTopicIds && !listedTopicIds.length;
+
+  const {
+    members: communityMembers, unreadCount: communityUnreadCount, lastMessageChatId = chatId,
+  } = useCommunityMembers(communityFullInfo?.linkedPeers) || {};
+
+  const lastMessageInfoSelector = useCallback((global: GlobalState) => selectChatLastMessageInfo(global, {
+    chatId, lastMessageChatId, isSavedDialog, previewMessageId,
+  }), [chatId, lastMessageChatId, isSavedDialog, previewMessageId]);
+  const {
+    lastMessage, lastMessageId, lastMessageSender, lastMessageOutgoingStatus, lastMessageTopic, lastMessageStory,
+  } = useShallowSelector(lastMessageInfoSelector);
+
+  useEnsureMessage(isSavedDialog ? currentUserId : lastMessageChatId, lastMessageId, lastMessage);
+
+  const tagFolderIds = useMemo(() => {
+    const chatFolderIdsSet = new Set(chatFolderIds);
+
+    return orderedFolderIds?.filter((id) => {
+      if (!chatFolderIdsSet.has(id)) return undefined;
+
+      const isActive = id === folderId;
+      const isAll = id === ALL_FOLDER_ID;
+
+      const folder = chatFoldersById?.[id];
+      const hasColor = folder?.color !== undefined && folder.color !== -1;
+
+      return !isActive && !isAll && hasColor;
+    });
+  }, [orderedFolderIds, folderId, chatFoldersById, chatFolderIds]);
+
+  const isTagsMode = areTagsEnabled && withTags;
+  const shouldRenderTags = isTagsMode && Boolean(tagFolderIds?.length);
 
   const { renderSubtitle, ref } = useChatListEntry({
     chat,
     chatId,
     lastMessage,
-    typingStatus,
+    communityMembers,
+    typingStatusByPeerId,
     draft,
-    statefulMediaContent: groupStatetefulContent({ story: lastMessageStory }),
-    actionTargetMessage,
-    actionTargetUserIds,
-    actionTargetChatId,
+    statefulMediaContent: groupStatefulContent({ story: lastMessageStory }),
     lastMessageTopic,
     lastMessageSender,
     observeIntersection,
     animationType,
     withInterfaceAnimations,
     orderDiff,
+    shiftDiff,
     isSavedDialog,
     isPreview,
-    topics,
+    onReorderAnimationEnd,
+    topicIds: listedTopicIds,
+    hasTags: shouldRenderTags,
+    shouldForceNonForumView,
   });
 
   const getIsForumPanelClosed = useSelectorSignal(selectIsForumPanelClosed);
 
-  const handleClick = useLastCallback(() => {
-    const noForumTopicPanel = isMobile && isForumAsMessages;
+  const openChatEntry = useLastCallback(() => {
+    if (!isPreview && isCommunity) {
+      openCommunityPanel({ communityId: chatId });
+      return false;
+    }
+
+    const noForumTopicPanel = (isMobile && isForumAsMessages) || shouldForceNonForumView;
 
     if (isMobile) {
       setShouldCloseRightColumn({ value: true });
@@ -219,7 +291,7 @@ const Chat: FC<OwnProps & StateProps> = ({
         chatId,
         messageId: previewMessageId!,
       });
-      return;
+      return false;
     }
 
     if (isSavedDialog) {
@@ -228,43 +300,72 @@ const Chat: FC<OwnProps & StateProps> = ({
       if (isMobile) {
         toggleChatInfo({ force: false });
       }
-      return;
+      return false;
     }
 
     if (isForum) {
-      if (isForumPanelOpen) {
+      if (!getIsForumPanelClosed()) {
         closeForumPanel(undefined, { forceOnHeavyAnimation: true });
 
-        return;
+        return false;
       } else {
         if (!noForumTopicPanel) {
           openForumPanel({ chatId }, { forceOnHeavyAnimation: true });
         }
 
-        if (!isForumAsMessages) return;
+        if (!isForumAsMessages && !shouldForceNonForumView) return false;
       }
     }
 
     openChat({ id: chatId, noForumTopicPanel, shouldReplaceHistory: true }, { forceOnHeavyAnimation: true });
 
-    if (isSelected && canScrollDown) {
-      focusLastMessage();
+    return true;
+  });
+
+  const handleClick = useLastCallback((e: React.MouseEvent) => {
+    if (e.altKey && !isSavedDialog && !isForum && !isPreview && !isCommunity) {
+      e.preventDefault();
+      openQuickPreview({ id: chatId });
+      return;
+    }
+
+    if (!isPreview && isCommunity) {
+      // The row is a link to a chat view, which a community does not have
+      e.preventDefault();
+    }
+
+    if (openChatEntry() && isSelected && canScrollDown && e.detail <= 1) {
+      scrollMessageListToBottom();
     }
   });
 
-  const handleDragEnter = useLastCallback((e) => {
-    e.preventDefault();
-    onDragEnter?.(chatId);
-  });
-
   const handleDelete = useLastCallback(() => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
     markRenderDeleteModal();
     openDeleteModal();
   });
 
   const handleMute = useLastCallback(() => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
     markRenderMuteModal();
     openMuteModal();
+  });
+
+  const handleUnmute = useLastCallback(() => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
+    updateChatMutedState({ chatId, mutedUntil: UNMUTE_TIMESTAMP });
   });
 
   const handleChatFolderChange = useLastCallback(() => {
@@ -273,6 +374,11 @@ const Chat: FC<OwnProps & StateProps> = ({
   });
 
   const handleReport = useLastCallback(() => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
+
     if (!chat) return;
     reportMessages({ chatId: chat.id, messageIds: [] });
   });
@@ -282,6 +388,7 @@ const Chat: FC<OwnProps & StateProps> = ({
     user,
     handleDelete,
     handleMute,
+    handleUnmute,
     handleChatFolderChange,
     handleReport,
     folderId,
@@ -291,43 +398,68 @@ const Chat: FC<OwnProps & StateProps> = ({
     isSavedDialog,
     currentUserId,
     isPreview,
+    isInCommunityPanel,
+    chatReadState: readState,
+    topicsReadStates,
   });
 
-  const isIntersecting = useIsIntersecting(ref, chat ? observeIntersection : undefined);
+  const isIntersecting = useIsIntersecting(ref, isForum || isCommunity ? observeIntersection : undefined);
 
   // Load the forum topics to display unread count badge
   useEffect(() => {
-    if (isIntersecting && isForum && isSynced && listedTopicIds === undefined) {
+    if (isIntersecting && isForum && isSynced && (!topicsInfo || topicsInfo.isCache)) {
       loadTopics({ chatId });
     }
-  }, [chatId, listedTopicIds, isSynced, isForum, isIntersecting]);
+  }, [chatId, topicsInfo, isSynced, isForum, isIntersecting]);
 
-  const isOnline = user && userStatus && isUserOnline(user, userStatus);
+  // Refresh visible community members, including details restored from cache
+  useEffect(() => {
+    if (isIntersecting && isCommunity && isSynced && (!communityFullInfo || communityFullInfo.isCache)) {
+      loadFullCommunity({ communityId: chatId });
+    }
+  }, [chatId, communityFullInfo, isSynced, isCommunity, isIntersecting]);
+
   const { hasShownClass: isAvatarOnlineShown } = useShowTransitionDeprecated(isOnline);
 
   const href = useMemo(() => {
     if (!IS_OPEN_IN_NEW_TAB_SUPPORTED) return undefined;
+    // A community opens a left-column panel, not a chat view, so it has no link
+    if (isCommunity) return undefined;
 
     if (isSavedDialog) {
       return `#${createLocationHash(currentUserId, 'thread', chatId)}`;
     }
 
     return `#${createLocationHash(chatId, 'thread', MAIN_THREAD_ID)}`;
-  }, [chatId, currentUserId, isSavedDialog]);
+  }, [isCommunity, chatId, currentUserId, isSavedDialog]);
 
   if (!chat) {
     return undefined;
   }
 
   const peer = user || chat;
+  const avatarPeer = isMonoforum ? monoforumChannel : peer;
+  const historyTtlText = chat.ttlPeriod && !isSavedDialog ? formatCountdown(lang, chat.ttlPeriod) : undefined;
+  const autoDeleteInfoText = historyTtlText
+    ? lang('AutoDeleteSetInfo', { time: historyTtlText })
+    : undefined;
+  const shouldShowAutoDeleteBadge = !isAvatarOnlineShown && !chat.subscriptionUntil && Boolean(autoDeleteInfoText);
+  const avatarColorClassName = shouldShowAutoDeleteBadge
+    ? getPeerColorClass(getPeerColorKey(avatarPeer, true)!)
+    : undefined;
+  const hasActiveCall = Boolean(chat.isCallActive && chat.isCallNotEmpty);
+  const hasAvatarCornerBadge = isAvatarOnlineShown || Boolean(chat.subscriptionUntil)
+    || shouldShowAutoDeleteBadge || hasActiveCall;
 
   const chatClassName = buildClassName(
     'Chat chat-item-clickable',
     isUserId(chatId) ? 'private' : 'group',
-    isForum && 'forum',
+    isForum && !shouldForceNonForumView && 'forum',
     isSelected && 'selected',
     isSelectedForum && 'selected-forum',
     isPreview && 'standalone',
+    isCommunity && 'community',
+    areTagsEnabled && withTags && 'chat-item-with-tags',
     className,
   );
 
@@ -335,54 +467,87 @@ const Chat: FC<OwnProps & StateProps> = ({
     <ListItem
       ref={ref}
       className={chatClassName}
+      testId={`chat-item-${chatId}`}
       href={href}
-      style={`top: ${offsetTop}px`}
+      style={offsetTop !== undefined ? `top: ${offsetTop}px` : undefined}
       ripple={!isForum && !isMobile}
       contextActions={contextActions}
-      onClick={handleClick}
-      onDragEnter={handleDragEnter}
       withPortalForMenu
+      onClick={handleClick}
+      onFileHoverOpen={openChatEntry}
     >
       <div className={buildClassName('status', 'status-clickable')}>
-        <Avatar
-          peer={peer}
-          isSavedMessages={user?.isSelf}
-          isSavedDialog={isSavedDialog}
-          size={isPreview ? 'medium' : 'large'}
-          withStory={!user?.isSelf}
-          withStoryGap={isAvatarOnlineShown || Boolean(chat.subscriptionUntil)}
-          storyViewerOrigin={StoryViewerOrigin.ChatList}
-          storyViewerMode="single-peer"
-        />
-        <div className="avatar-badge-wrapper">
-          <div
-            className={buildClassName('avatar-online', 'avatar-badge', isAvatarOnlineShown && 'avatar-online-shown')}
+        <div className="avatar-wrapper">
+          <Avatar
+            peer={avatarPeer}
+            isSavedMessages={user?.isSelf}
+            isSavedDialog={isSavedDialog}
+            size={isPreview ? 'medium' : 'large'}
+            asMessageBubble={isMonoforum}
+            withStory={!user?.isSelf && !isMonoforum}
+            withStoryGap={isAvatarOnlineShown || Boolean(chat.subscriptionUntil) || shouldShowAutoDeleteBadge}
+            storyGapPercent={shouldShowAutoDeleteBadge ? AUTO_DELETE_STORY_GAP_PERCENT : undefined}
+            storyViewerOrigin={StoryViewerOrigin.ChatList}
+            storyViewerMode="single-peer"
           />
-          {!isAvatarOnlineShown && Boolean(chat.subscriptionUntil) && (
-            <StarIcon type="gold" className="avatar-badge avatar-subscription" size="adaptive" />
-          )}
+          <div className="avatar-badge-wrapper">
+            <div
+              className={buildClassName('avatar-online', 'avatar-badge', isAvatarOnlineShown && 'avatar-online-shown')}
+            />
+            {!isAvatarOnlineShown && Boolean(chat.subscriptionUntil) && (
+              <StarIcon type="gold" className="avatar-badge avatar-subscription" size="adaptive" />
+            )}
+            {shouldShowAutoDeleteBadge && (
+              <AutoDeleteIcon
+                period={chat.ttlPeriod!}
+                peer={avatarPeer!}
+                className={buildClassName('avatar-badge', avatarColorClassName)}
+                ariaLabel={autoDeleteInfoText}
+              />
+            )}
+          </div>
           <ChatBadge
             chat={chat}
+            readState={readState}
+            topicsInfo={topicsInfo}
+            topicsReadStates={topicsReadStates}
             isMuted={isMuted}
             shouldShowOnlyMostImportant
             forceHidden={getIsForumPanelClosed}
-            topics={topics}
+            forceUnreadCount={communityUnreadCount}
+            isSelected={isSelected}
+            isOnAvatar
           />
+          {!noCommunityChevron && !hasAvatarCornerBadge && Boolean(chat.linkedCommunityId) && (
+            <div
+              className="avatar-community-chevron"
+              role="button"
+              tabIndex={0}
+              aria-label={lang('CommunityOpenPanel')}
+              onClick={handleChevronClick}
+              onMouseDown={handleChevronMouseDown}
+            >
+              <Icon name="down" />
+            </div>
+          )}
         </div>
-        {chat.isCallActive && chat.isCallNotEmpty && (
+        {hasActiveCall && (
           <ChatCallStatus isMobile={isMobile} isSelected={isSelected} isActive={withInterfaceAnimations} />
         )}
       </div>
-      <div className="info">
+      <div className={buildClassName('info', isTagsMode && 'has-tags')}>
         <div className="info-row">
           <FullNameTitle
-            peer={peer}
+            peer={avatarPeer!}
+            isMonoforum={isMonoforum}
+            monoforumBadgeClassName="monoforum-badge"
             withEmojiStatus
             isSavedMessages={chatId === user?.id && user?.isSelf}
             isSavedDialog={isSavedDialog}
             observeIntersection={observeIntersection}
+            withStatusTextColor={isSelected}
           />
-          {isMuted && !isSavedDialog && <i className="icon icon-muted" />}
+          {isMuted && !isSavedDialog && <Icon name="muted" />}
           <div className="separator" />
           {lastMessage && (
             <LastMessageMeta
@@ -397,13 +562,27 @@ const Chat: FC<OwnProps & StateProps> = ({
           {!isPreview && (
             <ChatBadge
               chat={chat}
+              readState={readState}
+              topicsInfo={topicsInfo}
+              topicsReadStates={topicsReadStates}
               isPinned={isPinned}
               isMuted={isMuted}
               isSavedDialog={isSavedDialog}
-              topics={topics}
+              hasMiniApp={user?.hasMainMiniApp}
+              forceUnreadCount={communityUnreadCount}
+              isSelected={isSelected}
+              transitionClassName="chat-badge-transition"
             />
           )}
         </div>
+        {shouldRenderTags && (
+          <ChatTags
+            itemClassName="chat-tag"
+            orderedFolderIds={tagFolderIds}
+            chatFoldersById={chatFoldersById}
+            isFoldersSidebarShown={isFoldersSidebarShown}
+          />
+        )}
       </div>
       {shouldRenderDeleteModal && (
         <DeleteChatModal
@@ -436,79 +615,64 @@ const Chat: FC<OwnProps & StateProps> = ({
 
 export default memo(withGlobal<OwnProps>(
   (global, {
-    chatId, isSavedDialog, isPreview, previewMessageId,
-  }): StateProps => {
+    chatId, isSavedDialog, isPreview, withTags,
+  }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
+    const user = selectUser(global, chatId);
     if (!chat) {
       return {
         currentUserId: global.currentUserId!,
-      };
+      } as Complete<StateProps>;
     }
 
-    const lastMessageId = previewMessageId || selectChatLastMessageId(global, chatId, isSavedDialog ? 'saved' : 'all');
-    const lastMessage = previewMessageId
-      ? selectChatMessage(global, chatId, previewMessageId)
-      : selectChatLastMessage(global, chatId, isSavedDialog ? 'saved' : 'all');
-    const { senderId, isOutgoing, forwardInfo } = lastMessage || {};
-    const actualSenderId = isSavedDialog ? forwardInfo?.fromId : senderId;
-    const replyToMessageId = lastMessage && getMessageReplyInfo(lastMessage)?.replyToMsgId;
-    const lastMessageSender = actualSenderId ? selectPeer(global, actualSenderId) : undefined;
-    const lastMessageAction = lastMessage ? getMessageAction(lastMessage) : undefined;
-    const actionTargetMessage = lastMessageAction && replyToMessageId
-      ? selectChatMessage(global, chat.id, replyToMessageId)
-      : undefined;
-    const { targetUserIds: actionTargetUserIds, targetChatId: actionTargetChatId } = lastMessageAction || {};
-    const privateChatUserId = getPrivateChatUserId(chat);
+    const { areTagsEnabled } = global.chatFolders;
+    const isPremium = selectIsCurrentUserPremium(global);
+    const isTagsMode = withTags && areTagsEnabled && isPremium;
+
+    const isCommunity = isChatCommunity(chat);
 
     const {
       chatId: currentChatId,
       threadId: currentThreadId,
-      type: messageListType,
+      type: currentMessageListType,
     } = selectCurrentMessageList(global) || {};
     const isSelected = !isPreview && chatId === currentChatId && (isSavedDialog
       ? chatId === currentThreadId : currentThreadId === MAIN_THREAD_ID);
     const isSelectedForum = (chat.isForum && chatId === currentChatId)
       || chatId === selectTabState(global).forumPanelChatId;
 
-    const user = privateChatUserId ? selectUser(global, privateChatUserId) : undefined;
-    const userStatus = privateChatUserId ? selectUserStatus(global, privateChatUserId) : undefined;
-    const lastMessageTopic = lastMessage && selectTopicFromMessage(global, lastMessage);
-
-    const typingStatus = selectThreadParam(global, chatId, MAIN_THREAD_ID, 'typingStatus');
+    const typingStatusByPeerId = selectThreadLocalStateParam(global, chatId, MAIN_THREAD_ID, 'typingStatusByPeerId');
 
     const topicsInfo = selectTopicsInfo(global, chatId);
 
-    const storyData = lastMessage?.content.storyData;
-    const lastMessageStory = storyData && selectPeerStory(global, storyData.peerId, storyData.id);
+    const isAccountFrozen = selectIsCurrentUserFrozen(global);
+
+    const monoforumChannel = selectMonoforumChannel(global, chatId);
 
     return {
       chat,
-      isMuted: selectIsChatMuted(chat, selectNotifySettings(global), selectNotifyExceptions(global)),
-      lastMessageSender,
-      actionTargetUserIds,
-      actionTargetChatId,
-      actionTargetMessage,
+      communityFullInfo: isCommunity ? selectChatFullInfo(global, chatId) : undefined,
+      isMuted: getIsChatMuted(chat, selectNotifyDefaults(global), selectNotifyException(global, chat.id)),
       draft: selectDraft(global, chatId, MAIN_THREAD_ID),
       isSelected,
       isSelectedForum,
-      isForumPanelOpen: selectIsForumPanelOpen(global),
-      canScrollDown: isSelected && messageListType === 'thread',
+      canScrollDown: isSelected && currentMessageListType === 'thread',
       canChangeFolder: (global.chatFolders.orderedIds?.length || 0) > 1,
-      ...(isOutgoing && lastMessage && {
-        lastMessageOutgoingStatus: selectOutgoingStatus(global, lastMessage),
-      }),
       user,
-      userStatus,
-      lastMessageTopic,
-      typingStatus,
+      isOnline: user ? isUserOnline(user, selectUserStatus(global, chatId)) : undefined,
+      typingStatusByPeerId,
       withInterfaceAnimations: selectCanAnimateInterface(global),
-      lastMessage,
-      lastMessageId,
       currentUserId: global.currentUserId!,
-      listedTopicIds: topicsInfo?.listedTopicIds,
-      topics: topicsInfo?.topicsById,
+      topicsInfo,
+      readState: selectThreadReadState(global, chatId, MAIN_THREAD_ID),
       isSynced: global.isSynced,
-      lastMessageStory,
+      isAccountFrozen,
+      monoforumChannel,
+      // Folder data is only for tags, and each folder reload would rerender every row
+      chatFolderIds: isTagsMode ? getChatFolderIds(chatId) : undefined,
+      orderedFolderIds: isTagsMode ? global.chatFolders.orderedIds : undefined,
+      chatFoldersById: isTagsMode ? global.chatFolders.byId : undefined,
+      areTagsEnabled: areTagsEnabled && isPremium,
     };
   },
 )(Chat));

@@ -1,0 +1,2 @@
+import{yD as e,zT as t}from"./index-Ka9szka-.js";var n={root:`_3RXUk6yQ`,plain:`G-Li9zMl`,clickable:`CTTAqxJx`,inline:`_0UXSgTGw`},r=`/Users/tverdokhlibp/Documents/Projects/telegram_a-client/src/components/common/BadgeButton.tsx`,i=({children:i,className:a,isPlain:o,inline:s,onClick:c,onMouseDown:l})=>e(`div`,{className:t(n.root,o&&n.plain,c&&n.clickable,s&&n.inline,a),onClick:c,onMouseDown:l,children:i},void 0,!1,{fileName:r,lineNumber:25,columnNumber:5},void 0);export{i as t};
+//# sourceMappingURL=BadgeButton-rRsjk6ae.js.map

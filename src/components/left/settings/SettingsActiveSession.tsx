@@ -1,20 +1,20 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../lib/teact/teact';
+import { memo, useCallback } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiSession } from '../../../api/types';
 
-import buildClassName from '../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../util/dates/dateFormat';
-import getSessionIcon from './helpers/getSessionIcon';
+import { formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
+import getSessionIcon, { DEVICE_BACKDROP } from './helpers/getSessionIcon';
+import { getSessionAppInfo, getSessionLocation } from './helpers/sessionInfo';
 
 import useCurrentOrPrev from '../../../hooks/useCurrentOrPrev';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
+import Row, { RowDividerInset } from '../../gili/layout/Row';
+import IconBackdrop from '../../gili/primitives/IconBackdrop';
+import Switch from '../../gili/primitives/Switch';
 import Button from '../../ui/Button';
-import ListItem from '../../ui/ListItem';
 import Modal from '../../ui/Modal';
-import Switcher from '../../ui/Switcher';
 
 import styles from './SettingsActiveSession.module.scss';
 
@@ -28,11 +28,11 @@ type StateProps = {
   session?: ApiSession;
 };
 
-const SettingsActiveSession: FC<OwnProps & StateProps> = ({
+const SettingsActiveSession = ({
   isOpen, session, onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { changeSessionSettings, terminateAuthorization } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const renderingSession = useCurrentOrPrev(session, true);
 
@@ -62,20 +62,21 @@ const SettingsActiveSession: FC<OwnProps & StateProps> = ({
   function renderHeader() {
     return (
       <div className="modal-header-condensed" dir={lang.isRtl ? 'rtl' : undefined}>
-        <Button round color="translucent" size="smaller" ariaLabel={lang('Close')} onClick={onClose}>
-          <i className="icon icon-close" />
-        </Button>
-        <div className="modal-title">{lang('SessionPreview.Title')}</div>
         <Button
-          color="danger"
-          onClick={handleTerminateSessionClick}
-          className={buildClassName('modal-action-button', styles.headerButton)}
-        >
-          {lang('SessionPreview.TerminateSession')}
-        </Button>
+          round
+          color="translucent"
+          size="tiny"
+          ariaLabel={lang('Close')}
+          onClick={onClose}
+          iconName="close"
+        />
+        <div className="modal-title">{lang('SessionPreviewTitle')}</div>
       </div>
     );
   }
+
+  const { icon, color } = DEVICE_BACKDROP[getSessionIcon(renderingSession)];
+
   return (
     <Modal
       header={renderHeader()}
@@ -84,57 +85,69 @@ const SettingsActiveSession: FC<OwnProps & StateProps> = ({
       onClose={onClose}
       className={styles.SettingsActiveSession}
     >
-      <div className={buildClassName(
-        styles.iconDevice,
-        renderingSession && styles[`iconDevice__${getSessionIcon(renderingSession)}`],
-      )}
+      <IconBackdrop
+        className={styles.iconDevice}
+        color={color}
+        icon={icon}
       />
-      <h3 className={styles.title} dir="auto">{renderingSession?.deviceModel}</h3>
-      <div className={styles.date} aria-label={lang('PrivacySettings.LastSeen')}>
-        {formatDateTimeToString(renderingSession.dateActive * 1000, lang.code)}
+      <h3 className={styles.title} dir="auto">{renderingSession.deviceModel}</h3>
+      <div className={styles.date} aria-label={lang('PrivacySettingsLastSeen')}>
+        {formatDateTime(lang, secondsToDate(renderingSession.dateActive), { date: 'short', time: 'short' })}
       </div>
 
       <dl className={styles.box}>
-        <dt>{lang('SessionPreview.App')}</dt>
-        <dd>
-          {renderingSession?.appName} {renderingSession?.appVersion},{' '}
-          {renderingSession?.platform} {renderingSession?.systemVersion}
-        </dd>
+        <dt>{lang('SessionPreviewApp')}</dt>
+        <dd>{getSessionAppInfo(renderingSession)}</dd>
+        {renderingSession.ip && (
+          <>
+            <dt>{lang('SessionPreviewIp')}</dt>
+            <dd>{renderingSession.ip}</dd>
+          </>
+        )}
 
-        <dt>{lang('SessionPreview.Ip')}</dt>
-        <dd>{renderingSession?.ip}</dd>
-
-        <dt>{lang('SessionPreview.Location')}</dt>
-        <dd>{renderingSession && getLocation(renderingSession)}</dd>
+        <dt>{lang('SessionPreviewLocation')}</dt>
+        <dd>{getSessionLocation(renderingSession)}</dd>
       </dl>
 
-      <p className={styles.note}>{lang('SessionPreview.IpDesc')}</p>
+      <p className={styles.note}>{lang('SessionPreviewIpDesc')}</p>
 
-      <h4 className={styles.actionHeader}>{lang('AuthSessions.View.AcceptTitle')}</h4>
+      <h4 className={styles.actionHeader}>{lang('AuthSessionsViewAcceptTitle')}</h4>
 
-      <ListItem onClick={handleSecretChatsStateChange}>
-        <span className={styles.actionName}>{lang('SessionPreview.Accept.Secret')}</span>
-        <Switcher
-          id="accept_secrets"
-          label="On"
-          checked={renderingSession.areSecretChatsEnabled}
-        />
-      </ListItem>
-      <ListItem onClick={handleCallsStateChange}>
-        <span className={styles.actionName}>{lang('SessionPreview.Accept.Calls')}</span>
-        <Switcher
-          id="accept_calls"
-          label="On"
-          checked={renderingSession.areCallsEnabled}
-        />
-      </ListItem>
+      <Row
+        title={lang('SessionPreviewAcceptSecret')}
+        after={(
+          <Switch
+            id="accept_secrets"
+            checked={renderingSession.areSecretChatsEnabled}
+          />
+        )}
+        dividerInset={RowDividerInset.WideRegular}
+        onClick={handleSecretChatsStateChange}
+      />
+      <Row
+        title={lang('SessionPreviewAcceptCalls')}
+        after={(
+          <Switch
+            id="accept_calls"
+            checked={renderingSession.areCallsEnabled}
+          />
+        )}
+        dividerInset={RowDividerInset.WideRegular}
+        onClick={handleCallsStateChange}
+      />
+      <div className="dialog-buttons mt-2">
+        <Button
+          color="danger"
+          className="confirm-dialog-button"
+          isText
+          onClick={handleTerminateSessionClick}
+        >
+          {lang('SessionPreviewTerminateSession')}
+        </Button>
+      </div>
     </Modal>
   );
 };
-
-function getLocation(session: ApiSession) {
-  return [session.region, session.country].filter(Boolean).join(', ');
-}
 
 export default memo(withGlobal<OwnProps>((global, { hash }) => {
   return {

@@ -1,27 +1,25 @@
+import type { ElementRef } from '../../lib/teact/teact';
 import { useEffect, useLayoutEffect, useState } from '../../lib/teact/teact';
 
-import { ElectronEvent } from '../../types/electron';
-
-import { IS_IOS } from '../../util/windowEnvironment';
-
-type RefType = {
-  current: HTMLVideoElement | null;
-};
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
+import { IS_IOS } from '../../util/browser/windowEnvironment';
 
 type ReturnType = [boolean, () => void, () => void] | [false];
 type CallbackType = (isPlayed: boolean) => void;
 
-const prop = getBrowserFullscreenElementProp();
+const IS_FULLSCREEN_SUPPORTED = 'fullscreenElement' in document;
 
-export default function useFullscreen(elRef: RefType, setIsPlayed: CallbackType): ReturnType {
-  const [isFullscreen, setIsFullscreen] = useState(Boolean(prop && document[prop]));
+export default function useFullscreen<T extends HTMLElement>(elRef: ElementRef<T>, exitCallback?: CallbackType,
+  enterCallback?: CallbackType): ReturnType {
+  const [isFullscreen, setIsFullscreen] = useState(checkIfFullscreen);
 
   const setFullscreen = () => {
-    if (!elRef.current || !(prop || IS_IOS)) {
+    if (!elRef.current || !(IS_FULLSCREEN_SUPPORTED || IS_IOS) || isFullscreen) {
       return;
     }
-    safeRequestFullscreen(elRef.current);
     setIsFullscreen(true);
+    // The browser refuses without a recent user gesture
+    safeRequestFullscreen(elRef.current)?.catch(() => setIsFullscreen(false));
   };
 
   const exitFullscreen = () => {
@@ -33,41 +31,47 @@ export default function useFullscreen(elRef: RefType, setIsPlayed: CallbackType)
   };
 
   useLayoutEffect(() => {
-    const video = elRef.current;
+    const element = elRef.current;
     const listener = () => {
-      const isEnabled = Boolean(prop && document[prop]);
+      const isEnabled = checkIfFullscreen();
       setIsFullscreen(isEnabled);
+      if (isEnabled) {
+        enterCallback?.(false);
+      } else {
+        exitCallback?.(false);
+      }
       // In Firefox fullscreen video controls are not visible by default, so we force them manually
-      video!.controls = isEnabled;
+      if (element instanceof HTMLVideoElement) element.controls = isEnabled;
     };
-    const listenerEnter = () => { setIsFullscreen(true); };
+
+    const listenerEnter = () => {
+      setIsFullscreen(true);
+      if (enterCallback) enterCallback(true);
+    };
+
     const listenerExit = () => {
       setIsFullscreen(false);
-      setIsPlayed(false);
+      if (exitCallback) exitCallback(false);
     };
 
     document.addEventListener('fullscreenchange', listener, false);
-    document.addEventListener('webkitfullscreenchange', listener, false);
-    document.addEventListener('mozfullscreenchange', listener, false);
 
-    if (video) {
-      video.addEventListener('webkitbeginfullscreen', listenerEnter, false);
-      video.addEventListener('webkitendfullscreen', listenerExit, false);
+    if (element) {
+      element.addEventListener('webkitbeginfullscreen', listenerEnter, false);
+      element.addEventListener('webkitendfullscreen', listenerExit, false);
     }
 
     return () => {
       document.removeEventListener('fullscreenchange', listener, false);
-      document.removeEventListener('webkitfullscreenchange', listener, false);
-      document.removeEventListener('mozfullscreenchange', listener, false);
-      if (video) {
-        video.removeEventListener('webkitbeginfullscreen', listenerEnter, false);
-        video.removeEventListener('webkitendfullscreen', listenerExit, false);
+      if (element) {
+        element.removeEventListener('webkitbeginfullscreen', listenerEnter, false);
+        element.removeEventListener('webkitendfullscreen', listenerExit, false);
       }
     };
     // eslint-disable-next-line
   }, []);
 
-  if (!prop && !IS_IOS) {
+  if (!IS_FULLSCREEN_SUPPORTED && !IS_IOS) {
     return [false];
   }
 
@@ -82,61 +86,46 @@ export const useFullscreenStatus = () => {
       setIsFullscreen(checkIfFullscreen());
     };
 
-    const removeElectronListener = window.electron?.on(ElectronEvent.FULLSCREEN_CHANGE, setIsFullscreen);
-    window.electron?.isFullscreen().then(setIsFullscreen);
+    let removeTauriListener: VoidFunction | undefined;
+    const setupTauriListener = async () => {
+      const tauriWindow = await window.tauri?.getCurrentWindow();
+      removeTauriListener = await tauriWindow.onResized(() => {
+        tauriWindow.isFullscreen().then(setIsFullscreen);
+      });
+    };
+
+    if (IS_TAURI) {
+      window.tauri?.getCurrentWindow().then((tauriWindow) => {
+        tauriWindow.isFullscreen().then(setIsFullscreen);
+      });
+      setupTauriListener();
+    }
 
     document.addEventListener('fullscreenchange', listener, false);
-    document.addEventListener('webkitfullscreenchange', listener, false);
-    document.addEventListener('mozfullscreenchange', listener, false);
 
     return () => {
-      removeElectronListener?.();
+      removeTauriListener?.();
 
       document.removeEventListener('fullscreenchange', listener, false);
-      document.removeEventListener('webkitfullscreenchange', listener, false);
-      document.removeEventListener('mozfullscreenchange', listener, false);
     };
   }, []);
 
   return isFullscreen;
 };
 
-function getBrowserFullscreenElementProp() {
-  if (typeof document.fullscreenElement !== 'undefined') {
-    return 'fullscreenElement';
-  } else if (typeof document.mozFullScreenElement !== 'undefined') {
-    return 'mozFullScreenElement';
-  } else if (typeof document.webkitFullscreenElement !== 'undefined') {
-    return 'webkitFullscreenElement';
-  }
-  return '';
-}
-
 export function checkIfFullscreen() {
-  const fullscreenProp = getBrowserFullscreenElementProp();
-  return Boolean(fullscreenProp && document[fullscreenProp]);
+  return Boolean(document.fullscreenElement);
 }
 
-export function safeRequestFullscreen(video: HTMLVideoElement) {
-  if (video.requestFullscreen) {
-    video.requestFullscreen();
-  } else if (video.webkitRequestFullscreen) {
-    video.webkitRequestFullscreen();
-  } else if (video.webkitEnterFullscreen) {
-    video.webkitEnterFullscreen();
-  } else if (video.mozRequestFullScreen) {
-    video.mozRequestFullScreen();
+export function safeRequestFullscreen(element: HTMLElement): Promise<void> | undefined {
+  // iPhone Safari has no element Fullscreen API, only native fullscreen for video
+  if (!element.requestFullscreen) {
+    element.webkitEnterFullscreen?.();
+    return undefined;
   }
+  return element.requestFullscreen();
 }
 
 export function safeExitFullscreen() {
-  if (document.exitFullscreen) {
-    document.exitFullscreen();
-  } else if (document.mozCancelFullScreen) {
-    document.mozCancelFullScreen();
-  } else if (document.webkitCancelFullScreen) {
-    document.webkitCancelFullScreen();
-  } else if (document.webkitExitFullscreen) {
-    document.webkitExitFullscreen();
-  }
+  document.exitFullscreen?.();
 }

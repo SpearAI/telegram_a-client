@@ -1,5 +1,5 @@
 import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
 import type { ApiChatMember, ApiUser, ApiUserStatus } from '../../../api/types';
@@ -9,9 +9,11 @@ import { isChatChannel, sortUserIds } from '../../../global/helpers';
 import { selectChat, selectChatFullInfo } from '../../../global/selectors';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
+import useLang from '../../../hooks/useLang';
 
 import NothingFound from '../../common/NothingFound';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import Island from '../../gili/layout/Island';
 import ListItem from '../../ui/ListItem';
 
 type OwnProps = {
@@ -39,6 +41,8 @@ const ManageGroupUserPermissionsCreate: FC<OwnProps & StateProps> = ({
   onClose,
   isActive,
 }) => {
+  const lang = useLang();
+
   useHistoryBack({
     isActive,
     onBack: onClose,
@@ -64,34 +68,32 @@ const ManageGroupUserPermissionsCreate: FC<OwnProps & StateProps> = ({
   return (
     <div className="Management">
       <div className="custom-scroll">
-        <div className="section" teactFastList>
-          {memberIds ? (
-            memberIds.map((id, i) => (
+        {memberIds?.length ? (
+          <Island teactFastList>
+            {memberIds.map((id, i) => (
               <ListItem
                 key={id}
                 teactOrderKey={i}
                 className="chat-item-clickable scroll-item"
-                // eslint-disable-next-line react/jsx-no-bind
+
                 onClick={() => handleExceptionMemberClick(id)}
               >
                 <PrivateChatInfo userId={id} forceShowSelf />
               </ListItem>
-            ))
-          ) : (
-            <NothingFound
-              teactOrderKey={0}
-              key="nothing-found"
-              text={isChannel ? 'No subscribers found' : 'No members found'}
-            />
-          )}
-        </div>
+            ))}
+          </Island>
+        ) : (
+          <NothingFound
+            text={lang(isChannel ? 'NoSubscribersFound' : 'NoMembersFound')}
+          />
+        )}
       </div>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const { byId: usersById, statusesById: userStatusesById } = global.users;
     const members = selectChatFullInfo(global, chatId)?.members;

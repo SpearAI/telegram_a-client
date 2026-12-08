@@ -1,40 +1,44 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useMemo } from '../../lib/teact/teact';
+import { memo, useMemo } from '../../lib/teact/teact';
 import { getActions } from '../../global';
+
+import type { RegularLangKey } from '../../types/language';
 
 import buildClassName from '../../util/buildClassName';
 import { copyTextToClipboard } from '../../util/clipboard';
 
 import useAppLayout from '../../hooks/useAppLayout';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import Button from '../ui/Button';
 import DropdownMenu from '../ui/DropdownMenu';
 import MenuItem from '../ui/MenuItem';
-import Icon from './icons/Icon';
 
 import styles from './LinkField.module.scss';
 
 type OwnProps = {
   title?: string;
+  titleKey?: RegularLangKey;
   link: string;
   isDisabled?: boolean;
   className?: string;
   withShare?: boolean;
+  noTitle?: boolean;
   onRevoke?: VoidFunction;
 };
 
-const InviteLink: FC<OwnProps> = ({
+const InviteLink = ({
   title,
+  titleKey,
   link,
   isDisabled,
   className,
   withShare,
+  noTitle,
   onRevoke,
-}) => {
-  const lang = useOldLang();
+}: OwnProps) => {
   const { showNotification, openChatWithDraft } = getActions();
+  const lang = useLang();
 
   const { isMobile } = useAppLayout();
 
@@ -58,27 +62,28 @@ const InviteLink: FC<OwnProps> = ({
     openChatWithDraft({ text: { text: link } });
   });
 
-  const PrimaryLinkMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen }) => (
+  const PrimaryLinkMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen }: { isOpen?: boolean; onTrigger: () => void }) => (
       <Button
         round
         ripple={!isMobile}
         size="smaller"
         color="translucent"
         className={isOpen ? 'active' : ''}
+        iconName="more"
         onClick={onTrigger}
-        ariaLabel={lang('AccDescrOpenMenu2')}
-      >
-        <i className="icon icon-more" />
-      </Button>
+        ariaLabel={lang('AriaLabelOpenMenu')}
+      />
     );
   }, [isMobile, lang]);
 
   return (
     <div className={className}>
-      <p className={styles.title}>
-        {lang(title || 'InviteLink.InviteLink')}
-      </p>
+      {!noTitle && (
+        <p className={styles.title}>
+          {title ?? lang(titleKey || 'InviteLink')}
+        </p>
+      )}
       <div className={styles.primaryLink}>
         <input
           className={buildClassName('form-control', styles.input)}
@@ -92,11 +97,10 @@ const InviteLink: FC<OwnProps> = ({
             className={styles.copy}
             size="smaller"
             round
+            iconName="copy"
             disabled={isDisabled}
             onClick={handleCopyClick}
-          >
-            <Icon name="copy" />
-          </Button>
+          />
         ) : (
           <DropdownMenu
             className={styles.moreMenu}
@@ -112,11 +116,11 @@ const InviteLink: FC<OwnProps> = ({
       </div>
       {withShare && (
         <Button
-          size="smaller"
           disabled={isDisabled}
           onClick={handleShare}
+          className={styles.share}
         >
-          {lang('FolderLinkScreen.LinkActionShare')}
+          {lang('Share')}
         </Button>
       )}
     </div>

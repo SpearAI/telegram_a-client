@@ -1,9 +1,20 @@
-import type { TeactNode } from '../../lib/teact/teact';
-
-import type { ApiLimitType, ApiPremiumSection, CallbackAction } from '../../global/types';
+import type { CallbackAction } from '../../global/types';
 import type { IconName } from '../../types/icons';
-import type { LangFnParameters } from '../../util/localization';
-import type { ApiDocument, ApiPhoto, ApiReaction } from './messages';
+import type { MediaEditState, VideoProcessingParams, VideoQualityLevel } from '../../types/mediaEditor';
+import type { AdvancedLangFnParameters, RegularLangFnParameters } from '../../util/localization';
+import type {
+  ApiContact,
+  ApiDocument,
+  ApiFormattedText,
+  ApiMessageEntity,
+  ApiPhoto,
+  ApiReaction,
+  ApiSticker,
+  ApiVideo,
+} from './messages';
+import type { ApiPremiumSection } from './payments';
+import type { ApiBotVerification } from './peers';
+import type { ApiStarsSubscriptionPricing } from './stars';
 import type { ApiUser } from './users';
 
 export interface ApiInitialArgs {
@@ -14,14 +25,30 @@ export interface ApiInitialArgs {
   isWebmSupported?: boolean;
   maxBufferSize?: number;
   webAuthToken?: string;
+  webAuthUserId?: string;
   dcId?: number;
-  mockScenario?: string;
   shouldAllowHttpTransport?: boolean;
   shouldForceHttpTransport?: boolean;
   shouldDebugExportedSenders?: boolean;
   langCode: string;
   isTestServerRequested?: boolean;
+  accountIds?: string[];
+  hasPasskeySupport?: boolean;
 }
+
+export type ApiAccountConnection = Pick<ApiInitialArgs,
+  'platform' | 'langCode' | 'shouldAllowHttpTransport' | 'shouldForceHttpTransport'
+> & {
+  sessionData: ApiSessionData;
+};
+
+export type ApiPasskeyOption = {
+  publicKey: PublicKeyCredentialRequestOptionsJSON;
+};
+
+export type ApiPasskeyRegistrationOption = {
+  publicKey: PublicKeyCredentialCreationOptionsJSON;
+};
 
 export interface ApiOnProgress {
   (
@@ -30,9 +57,11 @@ export interface ApiOnProgress {
   ): void;
 
   isCanceled?: boolean;
+  abortController?: AbortController;
 }
 
 export interface ApiAttachment {
+  blob?: Blob;
   blobUrl: string;
   compressedBlobUrl?: string;
   filename: string;
@@ -42,6 +71,10 @@ export interface ApiAttachment {
     width: number;
     height: number;
     duration?: number;
+  };
+  sourceDimensions?: {
+    width: number;
+    height: number;
   };
   voice?: {
     duration: number;
@@ -54,17 +87,84 @@ export interface ApiAttachment {
   };
   previewBlobUrl?: string;
 
+  isPreparing?: true;
+
   shouldSendAsFile?: true;
   shouldSendAsSpoiler?: true;
 
-  uniqueId?: string;
+  uniqueId: string;
   ttlSeconds?: number;
+  isRoundVideo?: boolean;
+  shouldSendInHighQuality?: boolean;
+  editState?: MediaEditState;
+  videoProcessing?: VideoProcessingParams;
+  videoQualityLevel?: VideoQualityLevel;
+  shouldSendAsGif?: true;
+  attachedStickers?: ApiSticker[];
+  isFromMessageMedia?: true;
+  sourceBlobUrl?: string;
+  videoCover?: {
+    blobUrl: string;
+    width: number;
+    height: number;
+  };
+
+  gif?: ApiVideo;
+}
+
+export interface ApiAvatarUpload {
+  file: File;
+  video?: File;
+  videoStartTs?: number;
+}
+
+export interface ApiWallpaperSettings {
+  backgroundColor?: number;
+  secondBackgroundColor?: number;
+  thirdBackgroundColor?: number;
+  fourthBackgroundColor?: number;
+  intensity?: number;
+  rotation?: number;
+  // Set on chat-theme wallpapers (links the wallpaper to its chat theme)
+  emoticon?: string;
+  isBlurred?: boolean;
+  isMoving?: boolean;
 }
 
 export interface ApiWallpaper {
   slug: string;
-  document: ApiDocument;
+  document?: ApiDocument;
+  isPattern?: boolean;
+  isDark?: boolean;
+  isCreator?: boolean;
+  isDefault?: boolean;
+  settings?: ApiWallpaperSettings;
 }
+
+export type ApiBaseTheme = 'classic' | 'day' | 'night' | 'tinted';
+
+export interface ApiThemeSettings {
+  baseTheme: ApiBaseTheme;
+  accentColor: string;
+  outgoingColors?: string[];
+  areOutgoingColorsAnimated?: boolean;
+  outboxAccentColor?: string;
+  wallpaper?: ApiWallpaper;
+}
+
+export interface ApiChatTheme {
+  emoticon: string;
+  isDefault?: boolean;
+  settings: ApiThemeSettings[];
+}
+
+export type ApiPeerTheme = {
+  type: 'emoticon';
+  emoticon: string;
+} | {
+  type: 'gift';
+  settings: ApiThemeSettings[];
+};
 
 export interface ApiSession {
   hash: string;
@@ -100,36 +200,67 @@ export interface ApiWebSession {
 
 export interface ApiSessionData {
   mainDcId: number;
+  keys: Record<number, string>;
+  authKeyCreatedAt?: Record<number, number>;
+  tempAuthKey?: {
+    key: string;
+    expiresAt: number;
+  };
   isTest?: true;
-  keys: Record<number, string | number[]>;
-  hashes: Record<number, string | number[]>;
 }
-
-export type ApiNotifyException = {
-  chatId: string;
-  isMuted: boolean;
-  isSilent?: boolean;
-  shouldShowPreviews?: boolean;
-};
 
 export type ApiNotification = {
   localId: string;
   containerSelector?: string;
-  title?: string | LangFnParameters;
-  message: TeactNode | LangFnParameters;
+  type?: 'paidMessage' | undefined;
+  title?: string | AdvancedLangFnParameters;
   cacheBreaker?: string;
-  actionText?: string | LangFnParameters;
+  actionText?: string | AdvancedLangFnParameters;
   action?: CallbackAction | CallbackAction[];
   className?: string;
   duration?: number;
   disableClickDismiss?: boolean;
   shouldShowTimer?: boolean;
   icon?: IconName;
+  customEmojiIconId?: string;
+  shouldUseCustomIcon?: boolean;
+  avatarPeerId?: string;
   dismissAction?: CallbackAction;
+} & ({
+  message: string;
+  messageEntities?: ApiMessageEntity[];
+} | {
+  message: AdvancedLangFnParameters;
+  messageEntities?: undefined;
+});
+
+export type ApiDialogError = {
+  type: 'error';
+} & ApiError;
+
+export type ApiDialogMessage = {
+  type: 'message';
+  title?: string;
+  text: ApiFormattedText;
 };
+
+export type ApiDialogContact = {
+  type: 'contact';
+  contact: ApiContact;
+};
+
+export type ApiDialogLocalizedMessage = {
+  type: 'localized';
+  title?: RegularLangFnParameters;
+  text: AdvancedLangFnParameters;
+};
+
+export type ApiDialog = ApiDialogError | ApiDialogMessage | ApiDialogContact | ApiDialogLocalizedMessage;
 
 export type ApiError = {
   message: string;
+  code?: number;
+  entities?: ApiMessageEntity[];
   hasErrorKey?: boolean;
   isSlowMode?: boolean;
   textParams?: Record<string, string>;
@@ -137,7 +268,7 @@ export type ApiError = {
 
 export type ApiFieldError = {
   field: string;
-  message: string;
+  messageKey: RegularLangFnParameters;
 };
 
 export type ApiExportedInvite = {
@@ -173,11 +304,7 @@ export type ApiChatInviteInfo = {
   subscriptionFormId?: string;
   canRefulfillSubscription?: boolean;
   subscriptionPricing?: ApiStarsSubscriptionPricing;
-};
-
-export type ApiStarsSubscriptionPricing = {
-  period: number;
-  amount: number;
+  botVerification?: ApiBotVerification;
 };
 
 export type ApiChatInviteImporter = {
@@ -201,6 +328,9 @@ export interface ApiCountryCode extends ApiCountry {
   patterns?: string[];
 }
 
+export type ApiStoryFeatureAvailability = 'enabled' | 'premium' | 'disabled';
+export type ApiStarGiftResaleAvailability = 'default' | 'visible' | 'hidden';
+
 export interface ApiAppConfig {
   hash: number;
   emojiSounds: Record<string, string>;
@@ -209,7 +339,10 @@ export interface ApiAppConfig {
   readDateExpiresAt: number;
   autologinDomains: string[];
   urlAuthDomains: string[];
-  premiumInvoiceSlug: string;
+  whitelistedDomains: string[];
+  webAppAllowedProtocols: string[];
+  areWidgetsDisabled?: boolean;
+  premiumInvoiceSlug?: string;
   premiumBotUsername: string;
   isPremiumPurchaseBlocked: boolean;
   isGiveawayGiftsPurchaseAvailable: boolean;
@@ -221,27 +354,105 @@ export interface ApiAppConfig {
   defaultEmojiStatusesStickerSetId: string;
   maxUniqueReactions: number;
   topicsPinnedLimit: number;
-  maxUserReactionsDefault: number;
-  maxUserReactionsPremium: number;
   hiddenMembersMinCount: number;
   limits: Record<ApiLimitType, readonly [number, number]>;
-  canDisplayAutoarchiveSetting: boolean;
-  areStoriesHidden?: boolean;
-  storyExpirePeriod: number;
+  richMessageLengthLimit: number;
+  richMessageMaxBlocks: number;
+  richMessageMaxDepth: number;
+  richMessageMaxMedia: number;
+  richMessageMaxTableColumns: number;
+  canDisplayAutoarchiveSetting?: boolean;
   storyViewersExpirePeriod: number;
   storyChangelogUserId: string;
-  maxPinnedStoriesCount?: number;
-  groupTranscribeLevelMin?: number;
-  canLimitNewMessagesWithoutPremium?: boolean;
+  storiesPosting: ApiStoryFeatureAvailability;
+  storiesEntities: ApiStoryFeatureAvailability;
+  storyLinksLimit: number;
+  weatherSearchUsername: string;
+  maxPinnedStoriesCount: number;
+  groupTranscribeLevelMin: number;
+  canLimitNewMessagesWithoutPremium: boolean;
+  starsPaidMessagesAvailable?: boolean;
+  starsPaidMessageCommissionPermille?: number;
+  starsPaidMessageAmountMax?: number;
+  starsUsdWithdrawRateX1000: number;
+  starsUsdSellRateX1000?: number;
   bandwidthPremiumNotifyPeriod?: number;
   bandwidthPremiumUploadSpeedup?: number;
   bandwidthPremiumDownloadSpeedup?: number;
   channelRestrictAdsLevelMin?: number;
+  channelAutoTranslationLevelMin?: number;
+  channelLevelMax: number;
   paidReactionMaxAmount?: number;
   isChannelRevenueWithdrawalEnabled?: boolean;
   isStarsGiftEnabled?: boolean;
   starGiftMaxMessageLength?: number;
   starGiftMaxConvertPeriod?: number;
+  starRefStartPrefixes?: string[];
+  tonExplorerUrl?: string;
+  savedGiftPinLimit?: number;
+  freezeSinceDate?: number;
+  freezeUntilDate?: number;
+  freezeAppealUrl?: string;
+  starsStargiftResaleAmountMin?: number;
+  starsStargiftResaleAmountMax?: number;
+  starsStargiftResaleCommissionPermille?: number;
+  stargiftsCraftAttributePermilles?: number[];
+  starsSuggestedPostAmountMax: number;
+  starsSuggestedPostAmountMin: number;
+  starsSuggestedPostCommissionPermille: number;
+  starsSuggestedPostAgeMin: number;
+  starsSuggestedPostFutureMax: number;
+  starsSuggestedPostFutureMin: number;
+  noForwardsRequestExpirePeriod: number;
+  tonSuggestedPostCommissionPermille: number;
+  tonSuggestedPostAmountMax: bigint;
+  tonSuggestedPostAmountMin: bigint;
+  tonStargiftResaleAmountMax?: bigint;
+  tonStargiftResaleAmountMin?: bigint;
+  tonStargiftResaleCommissionPermille?: number;
+  isStarGiftFixedSaleEnabled?: boolean;
+  isStarGiftFragmentResaleEnabled?: boolean;
+  isStarGiftOnchainOfferEnabled?: boolean;
+  starGiftTonResale?: ApiStarGiftResaleAvailability;
+  starGiftStarsResale?: ApiStarGiftResaleAvailability;
+  tonUsdRate?: number;
+  tonTopupUrl: string;
+  isWalletAvailable?: boolean;
+  // Transfers below this are hidden from the wallet history
+  walletTransferMinNanos?: bigint;
+  walletGaslessDailyTransfers?: number;
+  // Collection slugs, such as `PlushPepe`, whose gifts can color the wallet card
+  walletCardBackgroundCollections?: string[];
+  oldWalletBotUsername?: string;
+  pollMaxAnswers: number;
+  pollClosePeriodMax: number;
+  pollCountriesMax: number;
+  phoneCountryIso2?: string;
+  todoItemsMax: number;
+  todoTitleLengthMax: number;
+  todoItemLengthMax: number;
+  quoteLengthMax: number;
+  ignoreRestrictionReasons?: string[];
+  needAgeVideoVerification?: boolean;
+  verifyAgeBotUsername?: string;
+  musicSearchUsername?: string;
+  verifyAgeCountry?: string;
+  verifyAgeMin?: number;
+  typingDraftTtl: number;
+  isMessagePrimaryEditedDateEnabled: boolean;
+  contactNoteLimit?: number;
+  whitelistedBotIds?: string[];
+  arePasskeysAvailable: boolean;
+  passkeysMaxCount: number;
+  diceEmojies: string[];
+  diceEmojiesSuccess: Record<string, {
+    value: number;
+    frameStart: number;
+  }>;
+  aiComposeToneExamplesNum?: number;
+  aiComposeToneTitleLengthMax?: number;
+  aiComposeTonePromptLengthMax?: number;
+  botAllowedSuffixes?: string[];
 }
 
 export interface ApiConfig {
@@ -251,19 +462,41 @@ export interface ApiConfig {
   maxGroupSize: number;
   autologinToken?: string;
   isTestServer?: boolean;
+  maxMessageLength: number;
+  editTimeLimit: number;
+  maxForwardedCount: number;
+  ratingEDecay: number;
 }
 
-export type ApiPeerColorSet = string[];
+export type ApiTopPeerCategory = 'correspondents' | 'botsInline' | 'botsApp' | 'botsGuestChat';
 
-export interface ApiPeerColors {
-  general: {
-    [key: number]: {
-      isHidden?: true;
-      colors?: ApiPeerColorSet;
-      darkColors?: ApiPeerColorSet;
-    };
-  };
-  generalHash?: number;
+export type ApiTopPeer = {
+  peerId: string;
+  rating: number;
+};
+
+export type ApiTopPeersResult = {
+  type: 'topPeers';
+  category: ApiTopPeerCategory;
+  topPeers: ApiTopPeer[];
+} | {
+  type: 'unchanged';
+} | {
+  type: 'disabled';
+};
+
+export interface ApiPromoData {
+  expires: number;
+  pendingSuggestions: string[];
+  dismissedSuggestions: string[];
+  customPendingSuggestion?: ApiPendingSuggestion;
+}
+
+export interface ApiPendingSuggestion {
+  suggestion: string;
+  title: ApiFormattedText;
+  description: ApiFormattedText;
+  url: string;
 }
 
 export interface ApiTimezone {
@@ -284,38 +517,121 @@ export interface ApiEmojiInteraction {
   timestamps: number[];
 }
 
-type ApiUrlAuthResultRequest = {
+export type ApiUrlAuthResultRequest = {
   type: 'request';
   bot: ApiUser;
   domain: string;
+  isApp?: boolean;
   shouldRequestWriteAccess?: boolean;
+  shouldRequestPhoneNumber?: boolean;
+  browser?: string;
+  platform?: string;
+  ip?: string;
+  region?: string;
+  matchCodes?: string[];
+  matchCodesFirst?: boolean;
+  userIdHint?: string;
+  verifiedAppName?: string;
+  walletRequest?: ApiUrlAuthWalletRequest;
+};
+
+export type ApiUrlAuthWalletRequest = {
+  sessionId: string;
+  // The dApp key the connection event is encrypted to
+  clientId: string;
 };
 
 type ApiUrlAuthResultAccepted = {
   type: 'accepted';
-  url: string;
+  url?: string;
+};
+
+type ApiUrlAuthResultExpired = {
+  type: 'expired';
 };
 
 type ApiUrlAuthResultDefault = {
   type: 'default';
 };
 
-export type ApiUrlAuthResult = ApiUrlAuthResultRequest | ApiUrlAuthResultAccepted | ApiUrlAuthResultDefault;
+export type ApiUrlAuthResult =
+  ApiUrlAuthResultRequest
+  | ApiUrlAuthResultAccepted
+  | ApiUrlAuthResultExpired
+  | ApiUrlAuthResultDefault;
 
-export interface ApiCollectionInfo {
+export interface ApiCollectibleInfo {
   amount: number;
   currency: string;
-  cryptoAmount: number;
+  cryptoAmount: bigint;
   cryptoCurrency: string;
   purchaseDate: number;
   url: string;
 }
 
-export interface ApiPeerPhotos {
-  fallbackPhoto?: ApiPhoto;
-  personalPhoto?: ApiPhoto;
-  photos: ApiPhoto[];
-  count: number;
-  nextOffset?: number;
-  isLoading?: boolean;
+export type ApiLimitType =
+  | 'uploadMaxFileparts'
+  | 'stickersFaved'
+  | 'savedGifs'
+  | 'dialogFiltersChats'
+  | 'dialogFilters'
+  | 'dialogFolderPinned'
+  | 'messageLength'
+  | 'captionLength'
+  | 'channels'
+  | 'channelsPublic'
+  | 'aboutLength'
+  | 'chatlistInvites'
+  | 'chatlistJoined'
+  | 'recommendedChannels'
+  | 'savedDialogsPinned'
+  | 'maxReactions'
+  | 'moreAccounts'
+  | 'aiComposeToneSaved'
+  | 'botsCreate'
+  | 'storyCaptionLength'
+  | 'storiesExpiring'
+  | 'storiesWeekly'
+  | 'storiesMonthly'
+  | 'storySuggestedReactions';
+
+export type ApiLimitTypeWithModal = Exclude<ApiLimitType, (
+  'messageLength' | 'captionLength' | 'aboutLength' | 'stickersFaved' | 'savedGifs' | 'recommendedChannels'
+  | 'moreAccounts'
+  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate' | 'storyCaptionLength' | 'storySuggestedReactions'
+)>;
+
+export type ApiLimitTypeForPromo = Exclude<ApiLimitType,
+  'uploadMaxFileparts' | 'messageLength' | 'chatlistInvites' | 'chatlistJoined' | 'savedDialogsPinned'
+  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate' | 'storyCaptionLength' | 'storiesExpiring' | 'storiesWeekly'
+  | 'storiesMonthly' | 'storySuggestedReactions'
+>;
+
+export type ApiPeerNotifySettings = {
+  mutedUntil?: number;
+  hasSound?: boolean;
+  isSilentPosting?: boolean;
+  shouldShowPreviews?: boolean;
+};
+
+export type ApiNotifyPeerType = 'users' | 'groups' | 'channels';
+
+export interface ApiRestrictionReason {
+  reason: string;
+  text: string;
+  platform: string;
 }
+
+export interface ApiPasskey {
+  id: string;
+  name: string;
+  date: number;
+  softwareEmojiId?: string;
+  lastUsageDate?: number;
+}
+
+export type ApiEmojiGroup = {
+  title: string;
+  iconEmojiId: string;
+  emoticons: string[];
+};

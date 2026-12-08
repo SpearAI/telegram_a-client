@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -15,13 +14,13 @@ import { getTopicColors } from '../../util/forumColors';
 import { REM } from '../common/helpers/mediaDimensions';
 
 import useHistoryBack from '../../hooks/useHistoryBack';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import CustomEmojiPicker from '../common/CustomEmojiPicker';
 import TopicIcon from '../common/TopicIcon';
+import Island from '../gili/layout/Island';
 import FloatingActionButton from '../ui/FloatingActionButton';
 import InputText from '../ui/InputText';
-import Spinner from '../ui/Spinner';
 import Transition from '../ui/Transition';
 
 import styles from './ManageTopic.module.scss';
@@ -39,18 +38,18 @@ type StateProps = {
   isCurrentUserPremium?: boolean;
 };
 
-const CreateTopic: FC<OwnProps & StateProps> = ({
+const CreateTopic = ({
   isActive,
   chat,
   createTopicPanel,
   isCurrentUserPremium,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { createTopic, openPremiumModal } = getActions();
   const [title, setTitle] = useState('');
   const [iconColorIndex, setIconColorIndex] = useState(0);
   const [iconEmojiId, setIconEmojiId] = useState<string | undefined>(undefined);
-  const lang = useOldLang();
+  const lang = useLang();
 
   const isTouched = Boolean(title);
   const isLoading = Boolean(createTopicPanel?.isLoading);
@@ -114,7 +113,7 @@ const CreateTopic: FC<OwnProps & StateProps> = ({
   return (
     <div className={styles.root}>
       <div className={buildClassName(styles.content, 'custom-scroll')}>
-        <div className={buildClassName(styles.section, styles.top)}>
+        <Island className={styles.top}>
           <span className={styles.heading}>{lang('CreateTopicTitle')}</span>
           <Transition
             name="zoomFade"
@@ -134,12 +133,12 @@ const CreateTopic: FC<OwnProps & StateProps> = ({
           <InputText
             value={title}
             onChange={handleTitleChange}
-            label={lang('lng_forum_topic_title')}
+            label={lang('ForumTopicTitle')}
             disabled={isLoading}
             teactExperimentControlled
           />
-        </div>
-        <div className={buildClassName(styles.section, styles.bottom)}>
+        </Island>
+        <Island className={styles.bottom}>
           <CustomEmojiPicker
             idPrefix="create-topic-icons-set-"
             isHidden={!isActive}
@@ -149,26 +148,22 @@ const CreateTopic: FC<OwnProps & StateProps> = ({
             pickerListClassName="fab-padding-bottom"
             withDefaultTopicIcons
           />
-        </div>
+        </Island>
       </div>
       <FloatingActionButton
         isShown={isTouched}
         disabled={isLoading}
         onClick={handleCreateTopic}
         ariaLabel={lang('Save')}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
     </div>
   );
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { createTopicPanel } = selectTabState(global);
     return {
       chat: createTopicPanel?.chatId ? selectChat(global, createTopicPanel.chatId) : undefined,

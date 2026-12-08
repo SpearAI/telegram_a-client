@@ -1,8 +1,7 @@
-import type { RefObject } from 'react';
-import { useRef, useState } from '../../../lib/teact/teact';
+import type { ElementRef } from '../../../lib/teact/teact';
+import { useRef, useSignal, useState } from '../../../lib/teact/teact';
 
-import { ANIMATION_END_DELAY } from '../../../config';
-import animateScroll from '../../../util/animateScroll';
+import animateScroll, { isAnimatingScroll } from '../../../util/animateScroll';
 import { REM } from '../helpers/mediaDimensions';
 
 import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
@@ -11,20 +10,23 @@ import useSyncEffect from '../../../hooks/useSyncEffect';
 
 const STICKER_INTERSECTION_THROTTLE = 200;
 const STICKER_INTERSECTION_MARGIN = 100;
-const SLIDE_TRANSITION_DURATION = 350 + ANIMATION_END_DELAY;
+const STICKER_SHOWING_MARGIN = 100;
+const COVERS_INTERSECTION_MARGIN = 200;
+const UNFREEZE_DELAY = 200;
 const SCROLL_MAX_DISTANCE_WHEN_CLOSE = 200;
 const SCROLL_MAX_DISTANCE_WHEN_FAR = 80;
 const FOCUS_MARGIN = 0.5 * REM;
 
 export function useStickerPickerObservers(
-  containerRef: RefObject<HTMLDivElement>,
-  headerRef: RefObject<HTMLDivElement>,
+  containerRef: ElementRef<HTMLDivElement>,
+  headerRef: ElementRef<HTMLDivElement>,
   idPrefix: string,
   isHidden?: boolean,
 ) {
-  const stickerSetIntersectionsRef = useRef<boolean[]>([]);
+  const intersectingSetsRef = useRef(new Set<Element>());
 
   const [activeSetIndex, setActiveSetIndex] = useState<number>(0);
+  const [getLastVisibleSetIndex, setLastVisibleSetIndex] = useSignal(0);
 
   const {
     observe: observeIntersectionForSet,
@@ -32,23 +34,41 @@ export function useStickerPickerObservers(
     unfreeze: unfreezeForSet,
   } = useIntersectionObserver({
     rootRef: containerRef,
+    throttleMs: STICKER_INTERSECTION_THROTTLE,
   }, (entries) => {
-    const stickerSetIntersections = stickerSetIntersectionsRef.current;
+    const intersectingSets = intersectingSetsRef.current;
 
-    entries.forEach((entry) => {
-      const index = Number(entry.target.id.replace(`${idPrefix}-`, ''));
-      stickerSetIntersections[index] = entry.isIntersecting;
+    entries.forEach(({ target, isIntersecting }) => {
+      if (isIntersecting) {
+        intersectingSets.add(target);
+      } else {
+        intersectingSets.delete(target);
+      }
     });
 
-    const minIntersectingIndex = stickerSetIntersections.reduce((lowestIndex, isIntersecting, index) => {
-      return isIntersecting && index < lowestIndex ? index : lowestIndex;
-    }, Infinity);
+    if (isAnimatingScroll(containerRef.current)) {
+      return;
+    }
+
+    let minIntersectingIndex = Infinity;
+    let maxIntersectingIndex = -Infinity;
+    intersectingSets.forEach((element) => {
+      if (!element.isConnected) {
+        intersectingSets.delete(element);
+        return;
+      }
+
+      const index = Number(element.id.replace(`${idPrefix}-`, ''));
+      minIntersectingIndex = Math.min(minIntersectingIndex, index);
+      maxIntersectingIndex = Math.max(maxIntersectingIndex, index);
+    });
 
     if (minIntersectingIndex === Infinity) {
       return;
     }
 
     setActiveSetIndex(minIntersectingIndex);
+    setLastVisibleSetIndex(maxIntersectingIndex);
   });
 
   const {
@@ -58,7 +78,7 @@ export function useStickerPickerObservers(
   } = useIntersectionObserver({
     rootRef: containerRef,
     throttleMs: STICKER_INTERSECTION_THROTTLE,
-    margin: STICKER_INTERSECTION_MARGIN,
+    margin: STICKER_SHOWING_MARGIN,
   });
 
   const {
@@ -73,32 +93,47 @@ export function useStickerPickerObservers(
     observe: observeIntersectionForCovers,
   } = useIntersectionObserver({
     rootRef: headerRef,
+    throttleMs: STICKER_INTERSECTION_THROTTLE,
+    margin: COVERS_INTERSECTION_MARGIN,
   });
+
+  const isFrozenWhileHiddenRef = useRef(false);
 
   useSyncEffect(() => {
     if (isHidden) {
-      freezeForSet();
-      freezeForShowingItems();
+      if (!isFrozenWhileHiddenRef.current) {
+        isFrozenWhileHiddenRef.current = true;
+        freezeForSet();
+        freezeForShowingItems();
+      }
     } else {
-      setTimeout(() => {
+      const timeout = window.setTimeout(() => {
+        isFrozenWhileHiddenRef.current = false;
         unfreezeForShowingItems();
         unfreezeForSet();
-      }, SLIDE_TRANSITION_DURATION);
+      }, UNFREEZE_DELAY);
+
+      return () => {
+        clearTimeout(timeout);
+      };
     }
+    return undefined;
   }, [freezeForSet, freezeForShowingItems, isHidden, unfreezeForSet, unfreezeForShowingItems]);
 
   const selectStickerSet = useLastCallback((index: number) => {
+    setLastVisibleSetIndex(index);
     setActiveSetIndex((currentIndex) => {
       const stickerSetEl = document.getElementById(`${idPrefix}-${index}`)!;
       const isClose = Math.abs(currentIndex - index) === 1;
 
-      animateScroll(
-        containerRef.current!,
-        stickerSetEl,
-        'start',
-        FOCUS_MARGIN,
-        isClose ? SCROLL_MAX_DISTANCE_WHEN_CLOSE : SCROLL_MAX_DISTANCE_WHEN_FAR,
-      );
+      animateScroll({
+        container: containerRef.current!,
+        element: stickerSetEl,
+        position: 'start',
+        margin: FOCUS_MARGIN,
+        maxDistance: isClose ? SCROLL_MAX_DISTANCE_WHEN_CLOSE : SCROLL_MAX_DISTANCE_WHEN_FAR,
+        noHeavyAnimation: true,
+      });
 
       return index;
     });
@@ -106,6 +141,7 @@ export function useStickerPickerObservers(
 
   return {
     activeSetIndex,
+    getLastVisibleSetIndex,
     observeIntersectionForSet,
     observeIntersectionForShowingItems,
     observeIntersectionForPlayingItems,

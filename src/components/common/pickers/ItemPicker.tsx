@@ -1,5 +1,5 @@
 import type { TeactNode } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect,
   useMemo,
   useRef,
@@ -7,12 +7,14 @@ import React, {
 
 import { requestMeasure } from '../../../lib/fasterdom/fasterdom';
 import buildClassName from '../../../util/buildClassName';
+import focusNoScroll from '../../../util/focusNoScroll';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
 
 import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
+import Island from '../../gili/layout/Island';
 import Checkbox from '../../ui/Checkbox';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import InputText from '../../ui/InputText';
@@ -29,6 +31,7 @@ export type ItemPickerOption = {
   disabled?: boolean;
   isLoading?: boolean;
   value: string;
+  testId?: string;
 };
 
 type SingleModeProps = {
@@ -62,14 +65,12 @@ type OwnProps = {
   noScrollRestore?: boolean;
   isViewOnly?: boolean;
   withDefaultPadding?: boolean;
+  withIslands?: boolean;
   forceRenderAllItems?: boolean;
   onFilterChange?: (value: string) => void;
   onDisabledClick?: (value: string, isSelected: boolean) => void;
   onLoadMore?: () => void;
 } & (SingleModeProps | MultipleModeProps);
-
-// Focus slows down animation, also it breaks transition layout in Chrome
-const FOCUS_DELAY_MS = 500;
 
 const ITEM_CLASS_NAME = 'ItemPickerItem';
 
@@ -87,15 +88,15 @@ const ItemPicker = ({
   itemInputType,
   itemClassName,
   withDefaultPadding,
+  withIslands,
   forceRenderAllItems,
   onFilterChange,
   onDisabledClick,
   onLoadMore,
   ...optionalProps
 }: OwnProps) => {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
+  const lang = useLang();
+  const inputRef = useRef<HTMLInputElement>();
 
   const allowMultiple = optionalProps.allowMultiple;
   const lockedSelectedValues = allowMultiple ? optionalProps.lockedSelectedValues : undefined;
@@ -103,15 +104,9 @@ const ItemPicker = ({
 
   useEffect(() => {
     if (!isSearchable) return undefined;
-    const timeoutId = window.setTimeout(() => {
-      requestMeasure(() => {
-        inputRef.current?.focus();
-      });
-    }, FOCUS_DELAY_MS);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
+    requestMeasure(() => {
+      focusNoScroll(inputRef.current);
+    });
   }, [isSearchable]);
 
   const selectedValues = useMemo(() => {
@@ -184,12 +179,12 @@ const ItemPicker = ({
     const isChecked = selectedValues.includes(value);
 
     function getInputElement() {
-      if (isLocked) return <Icon name="lock-badge" />;
+      if (isLocked) return <Icon name="lock-filled" />;
       if (itemInputType === 'radio') {
         return <Radio checked={isChecked} disabled={isLocked} isLoading={isItemLoading} onlyInput />;
       }
       if (itemInputType === 'checkbox') {
-        return <Checkbox checked={isChecked} disabled={isLocked} isLoading={isItemLoading} onlyInput />;
+        return <Checkbox checked={isChecked} disabled={isLocked} isLoading={isItemLoading} onlyInput isRound />;
       }
       return undefined;
     }
@@ -204,9 +199,10 @@ const ItemPicker = ({
         inactive={isViewOnly}
         ripple
         inputElement={getInputElement()}
-        // eslint-disable-next-line react/jsx-no-bind
+        testId={item.testId}
+
         onClick={() => handleItemClick(value)}
-        // eslint-disable-next-line react/jsx-no-bind
+
         onDisabledClick={onDisabledClick && (() => onDisabledClick(value, isAlwaysSelected))}
       />
     );
@@ -215,30 +211,49 @@ const ItemPicker = ({
     itemInputType, itemClassName,
   ]);
 
+  function renderSearchInput() {
+    return (
+      <InputText
+        id={searchInputId}
+        ref={inputRef}
+        value={filterValue}
+        onChange={handleFilterChange}
+        placeholder={filterPlaceholder || lang('Search')}
+        noMargin={withIslands}
+      />
+    );
+  }
+
+  function renderListWrapper(content: TeactNode) {
+    return withIslands
+      ? <Island className={styles.islandList}>{content}</Island>
+      : content;
+  }
+
   return (
     <div className={buildClassName(styles.container, className)}>
       {isSearchable && (
-        <div className={buildClassName(styles.header, 'custom-scroll')} dir={lang.isRtl ? 'rtl' : undefined}>
-          <InputText
-            id={searchInputId}
-            ref={inputRef}
-            value={filterValue}
-            onChange={handleFilterChange}
-            placeholder={filterPlaceholder || lang('Search')}
-          />
-        </div>
+        withIslands ? (
+          <Island>{renderSearchInput()}</Island>
+        ) : (
+          <div className={buildClassName(styles.header, 'custom-scroll')} dir={lang.isRtl ? 'rtl' : undefined}>
+            {renderSearchInput()}
+          </div>
+        )
       )}
 
       {viewportValuesList?.length ? (
-        <InfiniteScroll
-          className={buildClassName(styles.pickerList, withDefaultPadding && styles.padded, 'custom-scroll')}
-          items={viewportValuesList}
-          itemSelector={`.${ITEM_CLASS_NAME}`}
-          onLoadMore={getMore}
-          noScrollRestore={noScrollRestore}
-        >
-          {viewportValuesList.map((value) => renderItem(value))}
-        </InfiniteScroll>
+        renderListWrapper(
+          <InfiniteScroll
+            className={buildClassName(styles.pickerList, withDefaultPadding && styles.padded, 'custom-scroll')}
+            items={viewportValuesList}
+            itemSelector={`.${ITEM_CLASS_NAME}`}
+            onLoadMore={getMore}
+            noScrollRestore={noScrollRestore}
+          >
+            {viewportValuesList.map((value) => renderItem(value))}
+          </InfiniteScroll>,
+        )
       ) : !isLoading && viewportValuesList && !viewportValuesList.length ? (
         <p className={styles.noResults}>{notFoundText || lang('SearchEmptyViewTitle')}</p>
       ) : (

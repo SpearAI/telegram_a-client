@@ -2,9 +2,11 @@
 import { getGlobal } from '../global';
 
 import type { GlobalState } from '../global/types';
+import { MAIN_THREAD_ID } from '../api/types';
 
 import { fetchChatByPhoneNumber } from '../global/actions/api/chats';
 import { selectChat, selectChatByUsername } from '../global/selectors';
+import { selectThreadReadState } from '../global/selectors/threads';
 
 const handleChannelType = (channelName: string) => {
   if (/^\+/.test(channelName)) {
@@ -34,12 +36,8 @@ export async function updateUnreadMessages<T extends GlobalState>(global: T, tel
         break;
     }
     if (chat) {
-      let count = 0;
-      if (newMessage) {
-        count = chat?.unreadCount || 0;
-      } else {
-        count = chat.unreadCount || 0;
-      }
+      const readState = selectThreadReadState(global, chat.id, MAIN_THREAD_ID);
+      const count = readState?.unreadCount || 0;
       eidsToUpdate[eid] = count;
       localStorageMapper[chat.id] = { eid, crmTelegramId: telegramId };
     }

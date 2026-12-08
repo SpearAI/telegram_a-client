@@ -1,23 +1,24 @@
-import { useEffect, useState } from '../../../../lib/teact/teact';
+import { useEffect, useLayoutEffect, useState } from '../../../../lib/teact/teact';
 import { getActions } from '../../../../global';
 
-import type { ApiFormattedText, ApiMessage } from '../../../../api/types';
-import type { ApiDraft, MessageListType } from '../../../../global/types';
-import type { ThreadId } from '../../../../types';
+import type {
+  ApiDraft, ApiInputRichMessage, ApiMessage,
+} from '../../../../api/types';
+import type { EditingDraft, MessageListType, ThreadId } from '../../../../types';
 import type { Signal } from '../../../../util/signals';
 import { ApiMessageEntityTypes } from '../../../../api/types';
 
 import { EDITABLE_INPUT_CSS_SELECTOR } from '../../../../config';
-import { requestMeasure, requestNextMutation } from '../../../../lib/fasterdom/fasterdom';
+import { requestMeasure } from '../../../../lib/fasterdom/fasterdom';
 import { hasMessageMedia } from '../../../../global/helpers';
 import focusEditableElement from '../../../../util/focusEditableElement';
-import parseHtmlAsFormattedText from '../../../../util/parseHtmlAsFormattedText';
-import { getTextWithEntitiesAsHtml } from '../../../common/helpers/renderTextWithEntities';
+import { buildRichMessageFromFormatted, getRichInputAsFormatted } from '../../../ui/textInput/richText';
 
 import { useDebouncedResolver } from '../../../../hooks/useAsyncResolvers';
 import useDerivedSignal from '../../../../hooks/useDerivedSignal';
 import useEffectWithPrevDeps from '../../../../hooks/useEffectWithPrevDeps';
 import useLastCallback from '../../../../hooks/useLastCallback';
+import { useStateRef } from '../../../../hooks/useStateRef';
 import useBackgroundMode from '../../../../hooks/window/useBackgroundMode';
 import useBeforeUnload from '../../../../hooks/window/useBeforeUnload';
 
@@ -25,15 +26,16 @@ const URL_ENTITIES = new Set<string>([ApiMessageEntityTypes.TextUrl, ApiMessageE
 const DEBOUNCE_MS = 300;
 
 const useEditing = (
-  getHtml: Signal<string>,
-  setHtml: (html: string) => void,
+  getRichMessage: Signal<ApiInputRichMessage>,
+  replaceRichMessage: (richMessage?: ApiInputRichMessage) => void,
   editedMessage: ApiMessage | undefined,
-  resetComposer: (shouldPreserveInput?: boolean) => void,
+  resetComposer: (shouldPreserveInput?: boolean, shouldSkipCollapseLatch?: boolean) => void,
+  validateTextLength: (text: string) => boolean,
   chatId: string,
   threadId: ThreadId,
   type: MessageListType,
   draft?: ApiDraft,
-  editingDraft?: ApiFormattedText,
+  editingDraft?: EditingDraft,
 ): [VoidFunction, VoidFunction, boolean] => {
   const {
     editMessage, setEditingDraft, toggleMessageWebPage, openDeleteMessageModal,
@@ -48,7 +50,7 @@ const useEditing = (
     }
 
     if (replyingToId && prevReplyingToId !== replyingToId) {
-      setHtml('');
+      replaceRichMessage(undefined);
       setShouldForceShowEditing(false);
       return;
     }
@@ -57,19 +59,22 @@ const useEditing = (
       return;
     }
 
-    const text = !prevEditedMessage && editingDraft?.text.length ? editingDraft : editedMessage.content.text;
-    const html = getTextWithEntitiesAsHtml(text);
+    const restoredRichMessage = editingDraft?.richMessage
+      || (editingDraft?.text?.length ? buildRichMessageFromFormatted(editingDraft) : undefined);
+    const nextRichMessage = !prevEditedMessage && restoredRichMessage
+      ? restoredRichMessage
+      : editedMessage.content.richMessage || buildRichMessageFromFormatted(editedMessage.content.text);
 
-    setHtml(html);
+    replaceRichMessage(nextRichMessage);
     setShouldForceShowEditing(true);
 
-    requestNextMutation(() => {
+    requestMeasure(() => {
       const messageInput = document.querySelector<HTMLDivElement>(EDITABLE_INPUT_CSS_SELECTOR);
       if (messageInput) {
         focusEditableElement(messageInput, true);
       }
     });
-  }, [editedMessage, replyingToId, editingDraft, setHtml]);
+  }, [editedMessage, replyingToId, editingDraft, replaceRichMessage]);
 
   useEffect(() => {
     if (!editedMessage) {
@@ -86,52 +91,66 @@ const useEditing = (
     });
   }, [chatId, threadId, editedMessage]);
 
-  useEffect(() => {
-    if (!editedMessage) return undefined;
-    return () => {
-      const edited = parseHtmlAsFormattedText(getHtml());
-      const update = edited.text.length ? edited : undefined;
+  const saveEditingDraft = useLastCallback((
+    scopedChatId: string,
+    scopedThreadId: ThreadId,
+    scopedType: MessageListType,
+  ) => {
+    setEditingDraft({
+      chatId: scopedChatId,
+      threadId: scopedThreadId,
+      type: scopedType,
+      draft: buildEditingDraft(getRichMessage()),
+    });
+  });
 
-      setEditingDraft({
-        chatId, threadId, type, text: update,
-      });
-    };
-  }, [chatId, editedMessage, getHtml, setEditingDraft, threadId, type]);
+  // Layout cleanup reads the value before `Composer` resets it on chat change
+  useLayoutEffect(() => (
+    editedMessage ? () => saveEditingDraft(chatId, threadId, type) : undefined
+  ), [chatId, editedMessage, threadId, type]);
 
-  const detectLinkDebounced = useDebouncedResolver(() => {
-    if (!editedMessage) return false;
+  const editedMessageRef = useStateRef(editedMessage);
 
-    const edited = parseHtmlAsFormattedText(getHtml());
-    return !('webPage' in editedMessage.content)
-      && editedMessage.content.text?.entities?.some((entity) => URL_ENTITIES.has(entity.type))
-      && !(edited.entities?.some((entity) => URL_ENTITIES.has(entity.type)));
-  }, [editedMessage, getHtml], DEBOUNCE_MS, true);
+  // Resolves to the edited message itself, so a value left from another edit never matches the current one
+  const detectRemovedLinkDebounced = useDebouncedResolver(() => {
+    const currentEditedMessage = editedMessageRef.current;
+    if (!currentEditedMessage) return undefined;
 
-  const getShouldResetNoWebPageDebounced = useDerivedSignal(detectLinkDebounced, [detectLinkDebounced, getHtml], true);
+    const edited = getRichInputAsFormatted(getRichMessage());
+    const isLinkRemoved = !('webPage' in currentEditedMessage.content)
+      && currentEditedMessage.content.text?.entities?.some((entity) => URL_ENTITIES.has(entity.type))
+      && !(edited?.entities?.some((entity) => URL_ENTITIES.has(entity.type)));
+
+    return isLinkRemoved ? currentEditedMessage : undefined;
+  }, [editedMessageRef, getRichMessage], DEBOUNCE_MS, true);
+
+  const getMessageWithRemovedLink = useDerivedSignal(
+    detectRemovedLinkDebounced, [detectRemovedLinkDebounced, editedMessage, getRichMessage], true,
+  );
 
   useEffectWithPrevDeps(([prevEditedMessage]) => {
     if (!editedMessage || prevEditedMessage?.id !== editedMessage.id) {
       return;
     }
 
-    if (getShouldResetNoWebPageDebounced()) {
+    if (getMessageWithRemovedLink() === editedMessage) {
       toggleMessageWebPage({
         chatId,
         threadId,
         noWebPage: false,
       });
     }
-  }, [editedMessage, chatId, getHtml, threadId, getShouldResetNoWebPageDebounced]);
+  }, [editedMessage, chatId, threadId, getMessageWithRemovedLink]);
 
   const restoreNewDraftAfterEditing = useLastCallback(() => {
     if (!draft) return;
 
     // Run one frame after editing draft reset
     requestMeasure(() => {
-      setHtml(getTextWithEntitiesAsHtml(draft.text));
+      replaceRichMessage(draft.richMessage || buildRichMessageFromFormatted(draft.text));
 
-      // Wait one more frame until new HTML is rendered
-      requestNextMutation(() => {
+      // Wait one more frame until new editor content is rendered
+      requestMeasure(() => {
         const messageInput = document.querySelector<HTMLDivElement>(EDITABLE_INPUT_CSS_SELECTOR);
         if (messageInput) {
           focusEditableElement(messageInput, true);
@@ -141,19 +160,28 @@ const useEditing = (
   });
 
   const handleEditCancel = useLastCallback(() => {
-    resetComposer();
+    resetComposer(false, true);
+    setEditingDraft({ chatId, threadId, type, draft: undefined });
     restoreNewDraftAfterEditing();
   });
 
   const handleEditComplete = useLastCallback(() => {
-    const { text, entities } = parseHtmlAsFormattedText(getHtml());
+    const { text, entities } = getRichInputAsFormatted(getRichMessage()) || { text: '' };
 
     if (!editedMessage) {
       return;
     }
 
     if (!text && !hasMessageMedia(editedMessage)) {
-      openDeleteMessageModal({ isSchedule: type === 'scheduled', message: editedMessage });
+      openDeleteMessageModal({
+        chatId,
+        messageIds: [editedMessage.id],
+        isSchedule: type === 'scheduled',
+      });
+      return;
+    }
+
+    if (text && !validateTextLength(text)) {
       return;
     }
 
@@ -163,17 +191,16 @@ const useEditing = (
       entities,
     });
 
-    resetComposer();
+    resetComposer(false, true);
+    setEditingDraft({ chatId, threadId, type, draft: undefined });
     restoreNewDraftAfterEditing();
   });
 
   const handleBlur = useLastCallback(() => {
     if (!editedMessage) return;
-    const edited = parseHtmlAsFormattedText(getHtml());
-    const update = edited.text.length ? edited : undefined;
 
     setEditingDraft({
-      chatId, threadId, type, text: update,
+      chatId, threadId, type, draft: buildEditingDraft(getRichMessage()),
     });
   });
 
@@ -182,5 +209,15 @@ const useEditing = (
 
   return [handleEditComplete, handleEditCancel, shouldForceShowEditing];
 };
+
+function buildEditingDraft(richMessage: ApiInputRichMessage): EditingDraft | undefined {
+  const formattedMessage = getRichInputAsFormatted(richMessage);
+  if (formattedMessage?.text.length) return formattedMessage;
+  if (formattedMessage || !richMessage.blocks.length) return undefined;
+
+  return {
+    richMessage,
+  };
+}
 
 export default useEditing;

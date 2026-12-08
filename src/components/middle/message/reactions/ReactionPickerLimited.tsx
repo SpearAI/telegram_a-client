@@ -1,7 +1,6 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, {
+import {
   memo,
-  useMemo, useRef,
+  useMemo,
 } from '../../../../lib/teact/teact';
 import { withGlobal } from '../../../../global';
 
@@ -22,6 +21,7 @@ import useAppLayout from '../../../../hooks/useAppLayout';
 import useWindowSize from '../../../../hooks/window/useWindowSize';
 
 import ReactionEmoji from '../../../common/reactions/ReactionEmoji';
+import SharedCanvas from '../../../common/SharedCanvas';
 
 import styles from './ReactionPickerLimited.module.scss';
 
@@ -39,10 +39,7 @@ type StateProps = {
   availableReactions?: ApiAvailableReaction[];
   topReactions: ApiReaction[];
   isWithPaidReaction?: boolean;
-  canAnimate?: boolean;
-  isSavedMessages?: boolean;
   reactionsLimit?: number;
-  isCurrentUserPremium?: boolean;
 };
 
 const REACTION_SIZE = 36;
@@ -53,7 +50,7 @@ const MODAL_MAX_WIDTH_REM = 26.25;
 const GRID_GAP_DESKTOP_REM = 0.625;
 const GRID_GAP_MOBILE_REM = 0.5;
 
-const ReactionPickerLimited: FC<OwnProps & StateProps> = ({
+const ReactionPickerLimited = ({
   loadAndPlay,
   enabledReactions,
   availableReactions,
@@ -64,18 +61,14 @@ const ReactionPickerLimited: FC<OwnProps & StateProps> = ({
   reactionsLimit,
   onReactionSelect,
   onReactionContext,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const sharedCanvasRef = useRef<HTMLCanvasElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const sharedCanvasHqRef = useRef<HTMLCanvasElement>(null);
+}: OwnProps & StateProps) => {
   const { width: windowWidth } = useWindowSize();
   const { isTouchScreen } = useAppLayout();
 
   const currentReactions = message?.reactions?.results;
 
   const shouldUseCurrentReactions = reactionsLimit && currentReactions
-   && currentReactions.length >= reactionsLimit;
+    && currentReactions.length >= reactionsLimit;
 
   const allAvailableReactions = useMemo(() => {
     if (shouldUseCurrentReactions) {
@@ -98,7 +91,7 @@ const ReactionPickerLimited: FC<OwnProps & StateProps> = ({
       return sortReactions(reactionsToSort, topReactions);
     }
 
-    const reactionsToSort: ApiReactionWithPaid[] = enabledReactions.allowed;
+    const reactionsToSort: ApiReactionWithPaid[] = enabledReactions.allowed.slice();
     if (isWithPaidReaction) {
       reactionsToSort.unshift({ type: 'paid' });
     }
@@ -125,26 +118,24 @@ const ReactionPickerLimited: FC<OwnProps & StateProps> = ({
     <div className={styles.root} style={`height: ${pickerHeight}px`}>
       <div className={buildClassName(styles.wrapper, isTouchScreen ? 'no-scrollbar' : 'custom-scroll')}>
         <div className="symbol-set-container shared-canvas-container">
-          <canvas ref={sharedCanvasRef} className="shared-canvas" />
-          <canvas ref={sharedCanvasHqRef} className="shared-canvas" />
-          {allAvailableReactions.map((reaction) => {
-            const reactionId = getReactionKey(reaction);
-            const isSelected = reactionId ? selectedReactionIds?.includes(reactionId) : undefined;
+          <SharedCanvas>
+            {allAvailableReactions.map((reaction) => {
+              const reactionId = getReactionKey(reaction);
+              const isSelected = reactionId ? selectedReactionIds?.includes(reactionId) : undefined;
 
-            return (
-              <ReactionEmoji
-                key={reactionId}
-                reaction={reaction}
-                isSelected={isSelected}
-                loadAndPlay={loadAndPlay}
-                availableReactions={availableReactions}
-                onClick={onReactionSelect!}
-                onContextMenu={onReactionContext}
-                sharedCanvasRef={sharedCanvasRef}
-                sharedCanvasHqRef={sharedCanvasHqRef}
-              />
-            );
-          })}
+              return (
+                <ReactionEmoji
+                  key={reactionId}
+                  reaction={reaction}
+                  isSelected={isSelected}
+                  loadAndPlay={loadAndPlay}
+                  availableReactions={availableReactions}
+                  onClick={onReactionSelect}
+                  onContextMenu={onReactionContext}
+                />
+              );
+            })}
+          </SharedCanvas>
         </div>
       </div>
     </div>
@@ -152,10 +143,10 @@ const ReactionPickerLimited: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const { availableReactions, topReactions } = global.reactions;
 
-    const { maxUniqueReactions } = global.appConfig || {};
+    const { maxUniqueReactions } = global.appConfig;
     const { enabledReactions, isPaidReactionAvailable } = selectChatFullInfo(global, chatId) || {};
 
     return {

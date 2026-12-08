@@ -1,7 +1,8 @@
+/* eslint-disable @eslint-react/no-unnecessary-use-prefix */
 import type { ReactElement } from 'react';
 
 import { DEBUG, DEBUG_MORE } from '../../config';
-import { logUnequalProps } from '../../util/arePropsShallowEqual';
+import { areRecordsShallowEqual, logUnequalProps } from '../../util/areShallowEqual';
 import { incrementOverlayCounter } from '../../util/debugOverlay';
 import { orderBy } from '../../util/iteratees';
 import safeExec from '../../util/safeExec';
@@ -14,7 +15,6 @@ export { getIsHeavyAnimating, beginHeavyAnimation, onFullyIdle } from './heavyAn
 
 export type Props = AnyLiteral;
 export type FC<P extends Props = any> = (props: P) => any;
-// eslint-disable-next-line @typescript-eslint/naming-convention
 export type FC_withDebug =
   FC
   & { DEBUG_contentComponentName?: string };
@@ -26,6 +26,14 @@ export enum VirtualType {
   Component,
   Fragment,
 }
+
+const ELEMENT_BRAND = Symbol('TeactElement');
+const MEMO_BRAND = Symbol('TeactMemo');
+
+type MemoComponent = FC_withDebug & {
+  [MEMO_BRAND]?: true;
+  DEBUG_memoKey?: string;
+};
 
 interface VirtualElementEmpty {
   type: VirtualType.Empty;
@@ -44,6 +52,7 @@ export interface VirtualElementTag {
   tag: string;
   props: Props;
   children: VirtualElementChildren;
+  [ELEMENT_BRAND]: true;
 }
 
 export interface VirtualElementComponent {
@@ -51,22 +60,27 @@ export interface VirtualElementComponent {
   componentInstance: ComponentInstance;
   props: Props;
   children: VirtualElementChildren;
+  [ELEMENT_BRAND]: true;
 }
 
 export interface VirtualElementFragment {
   type: VirtualType.Fragment;
   children: VirtualElementChildren;
+  placeholderTarget?: Comment;
+  [ELEMENT_BRAND]: true;
 }
 
 export type StateHookSetter<T> = (newValue: ((current: T) => T) | T) => void;
 
-export interface RefObject<T = any> {
+export interface RefObject<T = unknown> {
   current: T;
   onChange?: NoneToVoidFunction;
 }
 
+export type ElementRef<T = HTMLElement> = RefObject<T | undefined>;
+
 export enum MountState {
-  New,
+  Mounting,
   Mounted,
   Unmounted,
 }
@@ -75,10 +89,11 @@ interface ComponentInstance {
   id: number;
   $element: VirtualElementComponent;
   Component: FC;
-  name: string;
   props: Props;
   renderedValue?: any;
+  lastMountNamespace?: string;
   mountState: MountState;
+  renderPassId: number;
   context?: Record<string, Signal<unknown>>;
   hooks?: {
     state?: {
@@ -92,7 +107,7 @@ interface ComponentInstance {
     effects?: {
       cursor: number;
       byCursor: {
-        dependencies?: readonly any[];
+        dependencies?: readonly unknown[];
         schedule?: NoneToVoidFunction;
         cleanup?: NoneToVoidFunction;
         releaseSignals?: NoneToVoidFunction;
@@ -102,7 +117,7 @@ interface ComponentInstance {
       cursor: number;
       byCursor: {
         value: any;
-        dependencies: any[];
+        dependencies: readonly unknown[];
       }[];
     };
     refs?: {
@@ -134,6 +149,7 @@ export type TeactNode =
   | string
   | number
   | boolean
+  | undefined
   | TeactNode[];
 
 type Effect = () => (NoneToVoidFunction | void);
@@ -145,11 +161,12 @@ export type Context<T> = {
   Provider: FC<{ value: T; children: TeactNode }>;
 };
 
-const Fragment = Symbol('Fragment');
+const Fragment = Symbol('Fragment') as unknown as FC<{ children: TeactNode }>;
 
 const DEBUG_RENDER_THRESHOLD = 7;
 const DEBUG_EFFECT_THRESHOLD = 7;
 const DEBUG_SILENT_RENDERS_FOR = new Set(['TeactMemoWrapper', 'TeactNContainer', 'Button', 'ListItem', 'MenuItem']);
+const MAX_EFFECT_CURSORS_PER_INSTANCE = 10000;
 
 let contextCounter = 0;
 
@@ -162,6 +179,46 @@ export function isParentElement($element: VirtualElement): $element is VirtualEl
     || $element.type === VirtualType.Component
     || $element.type === VirtualType.Fragment
   );
+}
+
+function cloneElement($element: VirtualElement): VirtualElement {
+  switch ($element.type) {
+    case VirtualType.Empty:
+      return { type: VirtualType.Empty };
+    case VirtualType.Text:
+      return { type: VirtualType.Text, value: $element.value };
+    case VirtualType.Tag:
+      return {
+        type: VirtualType.Tag,
+        tag: $element.tag,
+        props: $element.props,
+        children: $element.children.map(cloneElement),
+        [ELEMENT_BRAND]: true,
+      };
+    case VirtualType.Component:
+      // The element keeps the props it was declared with, while its mounted instance takes the props of later renders
+      return createComponentInstance($element.componentInstance.Component, $element.props, []);
+    case VirtualType.Fragment:
+      return {
+        type: VirtualType.Fragment,
+        children: $element.children.map(cloneElement),
+        [ELEMENT_BRAND]: true,
+      };
+  }
+}
+
+// Check if an element has been used (mounted/rendered) and needs cloning for reuse
+export function isElementUsed($element: VirtualElement): boolean {
+  switch ($element.type) {
+    case VirtualType.Component:
+      return $element.componentInstance.mountState !== MountState.Unmounted;
+    case VirtualType.Fragment:
+      return $element.placeholderTarget !== undefined || $element.children.some(isElementUsed);
+    case VirtualType.Tag:
+    case VirtualType.Text:
+    case VirtualType.Empty:
+      return $element.target !== undefined;
+  }
 }
 
 function createElement(
@@ -182,6 +239,7 @@ function buildFragmentElement(children: any[]): VirtualElementFragment {
   return {
     type: VirtualType.Fragment,
     children: buildChildren(children, true),
+    [ELEMENT_BRAND]: true,
   };
 }
 
@@ -194,9 +252,9 @@ function createComponentInstance(Component: FC, props: Props, children: any[]): 
     id: -1,
     $element: undefined as unknown as VirtualElementComponent,
     Component,
-    name: Component.name,
     props,
-    mountState: MountState.New,
+    mountState: MountState.Unmounted,
+    renderPassId: 0,
   };
 
   componentInstance.$element = buildComponentElement(componentInstance);
@@ -213,6 +271,7 @@ function buildComponentElement(
     componentInstance,
     props: componentInstance.props,
     children: children ? buildChildren(children, true) : [],
+    [ELEMENT_BRAND]: true,
   };
 }
 
@@ -222,6 +281,7 @@ function buildTagElement(tag: string, props: Props, children: any[]): VirtualEle
     tag,
     props,
     children: buildChildren(children),
+    [ELEMENT_BRAND]: true,
   };
 }
 
@@ -269,7 +329,7 @@ function isEmptyPlaceholder(child: any) {
 function buildChildElement(child: any): VirtualElement {
   if (isEmptyPlaceholder(child)) {
     return { type: VirtualType.Empty };
-  } else if (isParentElement(child)) {
+  } else if (isParentElement(child) && child[ELEMENT_BRAND]) {
     return child;
   } else {
     return {
@@ -279,42 +339,68 @@ function buildChildElement(child: any): VirtualElement {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 const DEBUG_components: AnyLiteral = { TOTAL: { name: 'TOTAL', renders: 0 } };
-// eslint-disable-next-line @typescript-eslint/naming-convention
 const DEBUG_memos: Record<string, { key: string; calls: number; misses: number; hitRate: number }> = {};
 const DEBUG_MEMOS_CALLS_THRESHOLD = 20;
+const DEBUG_MEMOS_WARNING_INTERVAL = 10;
+const DEBUG_MEMOS_MIN_HIT_RATE = 0.25;
 
-document.addEventListener('dblclick', () => {
-  // eslint-disable-next-line no-console
-  console.warn('COMPONENTS', orderBy(
-    Object
-      .values(DEBUG_components)
-      .map(({ avgRenderTime, ...state }) => {
-        return { ...state, ...(avgRenderTime !== undefined && { avgRenderTime: Number(avgRenderTime.toFixed(2)) }) };
-      }),
-    'renders',
-    'desc',
-  ));
+if (DEBUG) {
+  document.addEventListener('dblclick', () => {
+    // eslint-disable-next-line no-console
+    console.warn('COMPONENTS', orderBy(
+      Object
+        .values(DEBUG_components)
+        .map(({ avgRenderTime, ...state }) => {
+          return { ...state, ...(avgRenderTime !== undefined && { avgRenderTime: Number(avgRenderTime.toFixed(2)) }) };
+        }),
+      'renders',
+      'desc',
+    ));
 
-  // eslint-disable-next-line no-console
-  console.warn('MEMOS', orderBy(
-    Object
-      .values(DEBUG_memos)
-      .filter(({ calls }) => calls >= DEBUG_MEMOS_CALLS_THRESHOLD)
-      .map((state) => ({ ...state, hitRate: Number(state.hitRate.toFixed(2)) })),
-    'hitRate',
-    'asc',
-  ));
-});
+    // eslint-disable-next-line no-console
+    console.warn('MEMOS', orderBy(
+      Object
+        .values(DEBUG_memos)
+        .filter(({ calls }) => calls >= DEBUG_MEMOS_CALLS_THRESHOLD)
+        .map((state) => ({ ...state, hitRate: Number(state.hitRate.toFixed(2)) })),
+      'hitRate',
+      'asc',
+    ));
+  });
+}
 
 let instancesPendingUpdate = new Set<ComponentInstance>();
-let idsToExcludeFromUpdate = new Set<number>();
-let pendingEffects = new Map<string, Effect>();
-let pendingCleanups = new Map<string, EffectCleanup>();
-let pendingLayoutEffects = new Map<string, Effect>();
-let pendingLayoutCleanups = new Map<string, EffectCleanup>();
+let updatePassId = 0;
+let pendingEffects = new Map<number, Effect>();
+let pendingCleanups = new Map<number, EffectCleanup>();
+let pendingLayoutEffects = new Map<number, Effect>();
+let pendingLayoutCleanups = new Map<number, EffectCleanup>();
+let pendingRenderCallbacks: NoneToVoidFunction[] = [];
 let areImmediateEffectsCaptured = false;
+
+/*
+  Effect call order:
+  - Regular call order inside component
+  - Child to parent
+  - Parent to child on unmount
+  - Sibling behavior is not defined
+*/
+function runEffectsMap<T extends NoneToVoidFunction>(map: Map<number, T>) {
+  if (!map.size) return;
+
+  const effectIds = new Float64Array(map.size);
+  let i = 0;
+  for (const effectId of map.keys()) {
+    effectIds[i++] = effectId;
+  }
+
+  // Descending effect ids run children (larger instance ids) first and keep the call order inside a component
+  effectIds.sort();
+  for (let j = effectIds.length - 1; j >= 0; j--) {
+    map.get(effectIds[j])!();
+  }
+}
 
 /*
   Order:
@@ -337,24 +423,27 @@ const runUpdatePassOnRaf = throttleWith(requestMeasure, () => {
 
   const runImmediateEffects = captureImmediateEffects();
 
-  idsToExcludeFromUpdate = new Set();
+  updatePassId++;
   const instancesToUpdate = Array
     .from(instancesPendingUpdate)
     .sort((a, b) => a.id - b.id);
   instancesPendingUpdate = new Set();
+  const currentRenderCallbacks = pendingRenderCallbacks;
+  pendingRenderCallbacks = [];
 
   const currentCleanups = pendingCleanups;
   pendingCleanups = new Map();
-  currentCleanups.forEach((cb) => cb());
+  runEffectsMap(currentCleanups);
 
   const currentEffects = pendingEffects;
   pendingEffects = new Map();
-  currentEffects.forEach((cb) => cb());
+  runEffectsMap(currentEffects);
 
   requestMutation(() => {
     instancesToUpdate.forEach(prepareComponentForFrame);
     instancesToUpdate.forEach((instance) => {
-      if (idsToExcludeFromUpdate!.has(instance.id)) {
+      // Skip instances already rendered since this pass started
+      if (instance.renderPassId === updatePassId) {
         return;
       }
 
@@ -362,8 +451,14 @@ const runUpdatePassOnRaf = throttleWith(requestMeasure, () => {
     });
 
     runImmediateEffects?.();
+    currentRenderCallbacks.forEach((cb) => safeExec(cb));
   });
 });
+
+export function requestAfterRender(cb: NoneToVoidFunction) {
+  pendingRenderCallbacks.push(cb);
+  runUpdatePassOnRaf();
+}
 
 export function captureImmediateEffects() {
   if (areImmediateEffectsCaptured) {
@@ -377,20 +472,22 @@ export function captureImmediateEffects() {
 function runCapturedImmediateEffects() {
   const currentLayoutCleanups = pendingLayoutCleanups;
   pendingLayoutCleanups = new Map();
-  currentLayoutCleanups.forEach((cb) => cb());
+  runEffectsMap(currentLayoutCleanups);
 
   const currentLayoutEffects = pendingLayoutEffects;
   pendingLayoutEffects = new Map();
-  currentLayoutEffects.forEach((cb) => cb());
+  runEffectsMap(currentLayoutEffects);
 
   areImmediateEffectsCaptured = false;
 }
 
 export function renderComponent(componentInstance: ComponentInstance) {
-  idsToExcludeFromUpdate.add(componentInstance.id);
+  // Apply queued state before a prop-driven render suppresses the scheduled state pass
+  prepareComponentForFrame(componentInstance);
+  componentInstance.renderPassId = updatePassId;
 
   const { Component, props } = componentInstance;
-  let newRenderedValue: any;
+  let newRenderedValue: unknown;
 
   safeExec(() => {
     renderingInstance = componentInstance;
@@ -409,7 +506,6 @@ export function renderComponent(componentInstance: ComponentInstance) {
       }
     }
 
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     let DEBUG_startAt: number | undefined;
     if (DEBUG) {
       const componentName = DEBUG_resolveComponentName(Component);
@@ -451,11 +547,14 @@ export function renderComponent(componentInstance: ComponentInstance) {
         incrementOverlayCounter(`${componentName} duration`, duration);
       }
     }
-  }, () => {
-    // eslint-disable-next-line no-console
-    console.error(`[Teact] Error while rendering component ${componentInstance.name}`, componentInstance);
+  }, {
+    rescue: () => {
+      const componentName = DEBUG_resolveComponentName(Component);
+      // eslint-disable-next-line no-console
+      console.error(`[Teact] Error while rendering component ${componentName}`, componentInstance);
 
-    newRenderedValue = componentInstance.renderedValue;
+      newRenderedValue = componentInstance.renderedValue;
+    },
   });
 
   if (componentInstance.mountState === MountState.Mounted && newRenderedValue === componentInstance.renderedValue) {
@@ -463,14 +562,8 @@ export function renderComponent(componentInstance: ComponentInstance) {
   }
 
   componentInstance.renderedValue = newRenderedValue;
-
   const children = Array.isArray(newRenderedValue) ? newRenderedValue : [newRenderedValue];
-
-  if (componentInstance.mountState === MountState.New) {
-    componentInstance.$element.children = buildChildren(children, true);
-  } else {
-    componentInstance.$element = buildComponentElement(componentInstance, children);
-  }
+  componentInstance.$element = buildComponentElement(componentInstance, children);
 
   return componentInstance.$element;
 }
@@ -497,17 +590,16 @@ export function hasElementChanged($old: VirtualElement, $new: VirtualElement) {
 
 export function mountComponent(componentInstance: ComponentInstance) {
   componentInstance.id = ++lastComponentId;
+  componentInstance.mountState = MountState.Mounting;
   renderComponent(componentInstance);
   componentInstance.mountState = MountState.Mounted;
   return componentInstance.$element;
 }
 
 export function unmountComponent(componentInstance: ComponentInstance) {
-  if (componentInstance.mountState !== MountState.Mounted) {
+  if (componentInstance.mountState === MountState.Unmounted) {
     return;
   }
-
-  idsToExcludeFromUpdate.add(componentInstance.id);
 
   if (componentInstance.hooks?.effects) {
     for (const effect of componentInstance.hooks.effects.byCursor) {
@@ -533,9 +625,9 @@ function helpGc(componentInstance: ComponentInstance) {
 
   if (effects) {
     for (const hook of effects.byCursor) {
-      hook.schedule = undefined as any;
-      hook.cleanup = undefined as any;
-      hook.releaseSignals = undefined as any;
+      hook.schedule = undefined;
+      hook.cleanup = undefined;
+      hook.releaseSignals = undefined;
       hook.dependencies = undefined;
     }
   }
@@ -544,34 +636,35 @@ function helpGc(componentInstance: ComponentInstance) {
     for (const hook of state.byCursor) {
       hook.value = undefined;
       hook.nextValue = undefined;
+
       hook.setter = undefined as any;
     }
   }
 
   if (memos) {
     for (const hook of memos.byCursor) {
-      hook.value = undefined as any;
+      hook.value = undefined;
+
       hook.dependencies = undefined as any;
     }
   }
 
   if (refs) {
     for (const hook of refs.byCursor) {
-      hook.current = undefined as any;
-      hook.onChange = undefined as any;
+      hook.current = undefined;
+      hook.onChange = undefined;
     }
   }
 
-  componentInstance.hooks = undefined as any;
+  componentInstance.hooks = undefined;
+
   componentInstance.$element = undefined as any;
   componentInstance.renderedValue = undefined;
-  componentInstance.Component = undefined as any;
-  componentInstance.props = undefined as any;
   componentInstance.onUpdate = undefined;
 }
 
 function prepareComponentForFrame(componentInstance: ComponentInstance) {
-  if (componentInstance.mountState !== MountState.Mounted) {
+  if (componentInstance.mountState === MountState.Unmounted) {
     return;
   }
 
@@ -583,7 +676,7 @@ function prepareComponentForFrame(componentInstance: ComponentInstance) {
 }
 
 function forceUpdateComponent(componentInstance: ComponentInstance) {
-  if (componentInstance.mountState !== MountState.Mounted || !componentInstance.onUpdate) {
+  if (componentInstance.mountState === MountState.Unmounted || !componentInstance.onUpdate) {
     return;
   }
 
@@ -597,8 +690,8 @@ function forceUpdateComponent(componentInstance: ComponentInstance) {
 }
 
 export function useState<T>(): [T | undefined, StateHookSetter<T | undefined>];
-export function useState<T>(initial: T, debugKey?: string): [T, StateHookSetter<T>];
-export function useState<T>(initial?: T, debugKey?: string): [T, StateHookSetter<T>] {
+export function useState<T>(initial: T | (() => T), debugKey?: string): [T, StateHookSetter<T>];
+export function useState<T>(initial?: T | (() => T), debugKey?: string): [T, StateHookSetter<T>] {
   if (!renderingInstance.hooks) {
     renderingInstance.hooks = {};
   }
@@ -610,9 +703,10 @@ export function useState<T>(initial?: T, debugKey?: string): [T, StateHookSetter
   const componentInstance = renderingInstance;
 
   if (byCursor[cursor] === undefined) {
+    const initValue = typeof initial === 'function' ? (initial as () => T)() : initial;
     byCursor[cursor] = {
-      value: initial,
-      nextValue: initial,
+      value: initValue,
+      nextValue: initValue,
       setter: (newValue: ((current: T) => T) | T) => {
         if (componentInstance.mountState === MountState.Unmounted) {
           return;
@@ -655,7 +749,7 @@ export function useState<T>(initial?: T, debugKey?: string): [T, StateHookSetter
 function useEffectBase(
   isLayout: boolean,
   effect: Effect,
-  dependencies?: readonly any[],
+  dependencies?: readonly unknown[],
   debugKey?: string,
 ) {
   if (!renderingInstance.hooks) {
@@ -677,10 +771,10 @@ function useEffectBase(
   if (dependencies && effectConfig?.dependencies) {
     if (dependencies.some((dependency, i) => dependency !== effectConfig.dependencies![i])) {
       if (DEBUG && debugKey) {
-        const causedBy = dependencies.reduce((res, newValue, i) => {
+        const causedBy = dependencies.reduce<string[]>((res, newValue, i) => {
           const prevValue = effectConfig.dependencies![i];
           if (newValue !== prevValue) {
-            res.push(`${i}: ${prevValue} => ${newValue}`);
+            res.push(`${i}: ${String(prevValue)} => ${String(newValue)}`);
           }
 
           return res;
@@ -722,6 +816,8 @@ function useEffectBase(
     };
   }
 
+  if (effectConfig) effectConfig.schedule = undefined; // Help GC
+
   byCursor[cursor] = {
     ...effectConfig,
     dependencies,
@@ -733,6 +829,12 @@ function useEffectBase(
   }
 
   renderingInstance.hooks.effects.cursor++;
+
+  if (DEBUG && cursor >= MAX_EFFECT_CURSORS_PER_INSTANCE) {
+    const componentName = DEBUG_resolveComponentName(componentInstance.Component);
+    // eslint-disable-next-line no-console
+    console.warn(`[Teact] Effect cursor #${cursor} in ${componentName} is out of bounds. How?`);
+  }
 }
 
 function scheduleEffect(
@@ -745,11 +847,16 @@ function scheduleEffect(
   const cleanup = byCursor[cursor]?.cleanup;
   const cleanupsContainer = isLayout ? pendingLayoutCleanups : pendingCleanups;
   const effectsContainer = isLayout ? pendingLayoutEffects : pendingEffects;
-  const effectId = `${componentInstance.id}_${cursor}`;
+  // The reversed cursor puts earlier effects of an instance at larger ids
+  const effectId = componentInstance.id * MAX_EFFECT_CURSORS_PER_INSTANCE
+    + (MAX_EFFECT_CURSORS_PER_INSTANCE - 1 - cursor);
 
   if (cleanup) {
     const runEffectCleanup = () => safeExec(() => {
-      // eslint-disable-next-line @typescript-eslint/naming-convention
+      if (componentInstance.mountState === MountState.Unmounted) {
+        return;
+      }
+
       let DEBUG_startAt: number | undefined;
       if (DEBUG) {
         DEBUG_startAt = performance.now();
@@ -767,13 +874,15 @@ function scheduleEffect(
           );
         }
       }
-
-      return undefined;
-    }, () => {
-      // eslint-disable-next-line no-console, max-len
-      console.error(`[Teact] Error in effect cleanup at cursor #${cursor} in ${componentInstance.name}`, componentInstance);
-    }, () => {
-      byCursor[cursor].cleanup = undefined;
+    }, {
+      rescue: () => {
+        const componentName = DEBUG_resolveComponentName(componentInstance.Component);
+        // eslint-disable-next-line no-console
+        console.error(`[Teact] Error in effect cleanup at cursor #${cursor} in ${componentName}`, componentInstance);
+      },
+      always: () => {
+        byCursor[cursor].cleanup = undefined;
+      },
     });
 
     cleanupsContainer.set(effectId, runEffectCleanup);
@@ -784,7 +893,6 @@ function scheduleEffect(
       return;
     }
 
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     let DEBUG_startAt: number | undefined;
     if (DEBUG) {
       DEBUG_startAt = performance.now();
@@ -803,9 +911,12 @@ function scheduleEffect(
         console.warn(`[Teact] Slow effect at cursor #${cursor}: ${componentName}, ${Math.round(duration)} ms`);
       }
     }
-  }, () => {
-    // eslint-disable-next-line no-console
-    console.error(`[Teact] Error in effect at cursor #${cursor} in ${componentInstance.name}`, componentInstance);
+  }, {
+    rescue: () => {
+      const componentName = DEBUG_resolveComponentName(componentInstance.Component);
+      // eslint-disable-next-line no-console
+      console.error(`[Teact] Error in effect at cursor #${cursor} in ${componentName}`, componentInstance);
+    },
   });
 
   effectsContainer.set(effectId, runEffect);
@@ -813,11 +924,11 @@ function scheduleEffect(
   runUpdatePassOnRaf();
 }
 
-export function useEffect(effect: Effect, dependencies?: readonly any[], debugKey?: string) {
+export function useEffect(effect: Effect, dependencies?: readonly unknown[], debugKey?: string) {
   return useEffectBase(false, effect, dependencies, debugKey);
 }
 
-export function useLayoutEffect(effect: Effect, dependencies?: readonly any[], debugKey?: string) {
+export function useLayoutEffect(effect: Effect, dependencies?: readonly unknown[], debugKey?: string) {
   return useEffectBase(true, effect, dependencies, debugKey);
 }
 
@@ -841,11 +952,10 @@ export function useUnmountCleanup(cleanup: NoneToVoidFunction) {
   renderingInstance.hooks.effects.cursor++;
 }
 
-export function useMemo<T extends any>(
+export function useMemo<T>(
   resolver: () => T,
-  dependencies: any[],
+  dependencies: readonly unknown[],
   debugKey?: string,
-  debugHitRateKey?: string,
 ): T {
   if (!renderingInstance.hooks) {
     renderingInstance.hooks = {};
@@ -857,54 +967,19 @@ export function useMemo<T extends any>(
   const { cursor, byCursor } = renderingInstance.hooks.memos;
   let { value } = byCursor[cursor] || {};
 
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  let DEBUG_state: typeof DEBUG_memos[string] | undefined;
-  if (DEBUG && debugHitRateKey) {
-    const instanceKey = `${debugHitRateKey}#${renderingInstance.id}`;
-
-    DEBUG_state = DEBUG_memos[instanceKey];
-    if (!DEBUG_state) {
-      DEBUG_state = {
-        key: instanceKey, calls: 0, misses: 0, hitRate: 0,
-      };
-      DEBUG_memos[instanceKey] = DEBUG_state;
-    }
-
-    DEBUG_state.calls++;
-    DEBUG_state.hitRate = (DEBUG_state.calls - DEBUG_state.misses) / DEBUG_state.calls;
-  }
-
   if (
     byCursor[cursor] === undefined
     || dependencies.length !== byCursor[cursor].dependencies.length
     || dependencies.some((dependency, i) => dependency !== byCursor[cursor].dependencies[i])
   ) {
-    if (DEBUG) {
-      if (debugKey) {
-        const msg = `[Teact.useMemo] ${renderingInstance.name} (${debugKey}): Update is caused by:`;
-        if (!byCursor[cursor]) {
-          // eslint-disable-next-line no-console
-          console.log(`${msg} [first render]`);
-        } else {
-          logUnequalProps(byCursor[cursor].dependencies, dependencies, msg, debugKey);
-        }
-      }
-
-      if (DEBUG_state) {
-        DEBUG_state.misses++;
-        DEBUG_state.hitRate = (DEBUG_state.calls - DEBUG_state.misses) / DEBUG_state.calls;
-
-        if (
-          DEBUG_state.calls % 10 === 0
-          && DEBUG_state.calls >= DEBUG_MEMOS_CALLS_THRESHOLD
-          && DEBUG_state.hitRate < 0.25
-        ) {
-          // eslint-disable-next-line no-console
-          console.warn(
-            // eslint-disable-next-line max-len
-            `[Teact] ${DEBUG_state.key}: Hit rate is ${DEBUG_state.hitRate.toFixed(2)} for ${DEBUG_state.calls} calls`,
-          );
-        }
+    if (DEBUG && debugKey) {
+      const componentName = DEBUG_resolveComponentName(renderingInstance.Component);
+      const msg = `[Teact.useMemo] ${componentName} (${debugKey}): Update is caused by:`;
+      if (!byCursor[cursor]) {
+        // eslint-disable-next-line no-console
+        console.log(`${msg} [first render]`);
+      } else {
+        logUnequalProps(byCursor[cursor].dependencies, dependencies, msg, debugKey);
       }
     }
 
@@ -921,16 +996,14 @@ export function useMemo<T extends any>(
   return value;
 }
 
-export function useCallback<F extends AnyFunction>(newCallback: F, dependencies: any[], debugKey?: string): F {
+export function useCallback<F extends AnyFunction>(newCallback: F, dependencies: unknown[], debugKey?: string): F {
   // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
   return useMemo(() => newCallback, dependencies, debugKey);
 }
 
 export function useRef<T>(initial: T): RefObject<T>;
 export function useRef<T>(): RefObject<T | undefined>; // TT way (empty is `undefined`)
-export function useRef<T>(initial: null): RefObject<T | null>; // React way (empty is `null`)
-// eslint-disable-next-line no-null/no-null
-export function useRef<T>(initial?: T | null) {
+export function useRef<T>(initial?: T) {
   if (!renderingInstance.hooks) {
     renderingInstance.hooks = {};
   }
@@ -977,7 +1050,7 @@ export function createContext<T>(defaultValue?: T): Context<T> {
 export function useContextSignal<T>(context: Context<T>) {
   const [getDefaultValue] = useSignal(context.defaultValue);
 
-  return renderingInstance.context?.[context.contextId] || getDefaultValue;
+  return renderingInstance.context?.[context.contextId] as Signal<T> || getDefaultValue;
 }
 
 export function useSignal<T>(initial?: T) {
@@ -987,31 +1060,73 @@ export function useSignal<T>(initial?: T) {
 }
 
 export function memo<T extends FC_withDebug>(Component: T, debugKey?: string) {
+  // Renders on the memo element's own instance; `updateComponent` skips parent renders with equal props
   function TeactMemoWrapper(props: Props) {
-    return useMemo(
-      () => createElement(Component, props),
-      // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
-      Object.values(props),
-      debugKey,
-      DEBUG_MORE ? DEBUG_resolveComponentName(renderingInstance.Component) : undefined,
-    );
+    return Component(props);
   }
 
-  TeactMemoWrapper.DEBUG_contentComponentName = DEBUG_resolveComponentName(Component);
+  const memoComponent: MemoComponent = TeactMemoWrapper;
+  memoComponent[MEMO_BRAND] = true;
+  memoComponent.DEBUG_contentComponentName = DEBUG_resolveComponentName(Component);
+  if (DEBUG && debugKey) {
+    memoComponent.DEBUG_memoKey = debugKey;
+  }
 
   return TeactMemoWrapper as T;
 }
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
-export function DEBUG_resolveComponentName(Component: FC_withDebug) {
-  // eslint-disable-next-line @typescript-eslint/naming-convention
+export function getIsMemoHit(componentInstance: ComponentInstance, newProps: Props) {
+  const Component: MemoComponent = componentInstance.Component;
+  if (!Component[MEMO_BRAND]) return false;
+
+  const isHit = areRecordsShallowEqual(componentInstance.props, newProps);
+
+  if (DEBUG && (DEBUG_MORE || Component.DEBUG_memoKey)) {
+    DEBUG_trackMemoCheck(componentInstance, newProps, isHit);
+  }
+
+  return isHit;
+}
+
+function DEBUG_trackMemoCheck(componentInstance: ComponentInstance, newProps: Props, isHit: boolean) {
+  const Component: MemoComponent = componentInstance.Component;
+  const componentName = DEBUG_resolveComponentName(Component);
+  const debugKey = Component.DEBUG_memoKey;
+
+  if (debugKey && !isHit) {
+    const msg = `[Teact.memo] ${componentName} (${debugKey}): Update is caused by:`;
+    logUnequalProps(componentInstance.props, newProps, msg, debugKey);
+  }
+
+  if (!DEBUG_MORE) return;
+
+  const key = `${componentName}#${componentInstance.id}`;
+  const stats = DEBUG_memos[key] ??= {
+    key, calls: 0, misses: 0, hitRate: 0,
+  };
+  stats.calls++;
+  if (!isHit) stats.misses++;
+  stats.hitRate = (stats.calls - stats.misses) / stats.calls;
+
+  if (
+    !isHit
+    && stats.calls % DEBUG_MEMOS_WARNING_INTERVAL === 0
+    && stats.calls >= DEBUG_MEMOS_CALLS_THRESHOLD
+    && stats.hitRate < DEBUG_MEMOS_MIN_HIT_RATE
+  ) {
+    // eslint-disable-next-line no-console
+    console.warn(`[Teact] ${key}: Hit rate is ${stats.hitRate.toFixed(2)} for ${stats.calls} calls`);
+  }
+}
+
+export function DEBUG_resolveComponentName(Component: MemoComponent) {
   const { name, DEBUG_contentComponentName } = Component;
 
   if (name === 'TeactNContainer') {
     return `container>${DEBUG_contentComponentName}`;
   }
 
-  if (name === 'TeactMemoWrapper') {
+  if (Component[MEMO_BRAND]) {
     return `memo>${DEBUG_contentComponentName}`;
   }
 
@@ -1024,5 +1139,8 @@ export function DEBUG_resolveComponentName(Component: FC_withDebug) {
 
 export default {
   createElement,
+  cloneElement,
   Fragment,
 };
+
+export { createElement, cloneElement, Fragment };

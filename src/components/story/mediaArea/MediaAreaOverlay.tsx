@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
@@ -27,15 +27,16 @@ type OwnProps = {
 const STORY_ASPECT_RATIO = 9 / 16;
 const PERCENTAGE_BASE = 100;
 
+const NO_SHINY_TYPES = new Set<ApiMediaArea['type']>(['channelPost', 'uniqueGift']);
+
 const MediaAreaOverlay = ({
   story, isActive, className, isStoryPlaying,
 }: OwnProps) => {
   const {
-    openMapModal, focusMessage, closeStoryViewer, openUrl,
+    openMapModal, openUniqueGiftBySlug, focusMessage, closeStoryViewer, openUrl,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
   const [mediaWidth, setMediaWidth] = useState(0);
 
   const windowSize = useWindowSize();
@@ -43,7 +44,7 @@ const MediaAreaOverlay = ({
   useEffect(() => {
     if (!ref.current) return;
     const element = ref.current;
-    setMediaWidth(element!.clientWidth!);
+    setMediaWidth(element.clientWidth);
 
     if (windowSize.width > MOBILE_SCREEN_MAX_WIDTH) {
       requestMutation(() => {
@@ -85,6 +86,10 @@ const MediaAreaOverlay = ({
         openUrl({ url: mediaArea.url });
         break;
       }
+      case 'uniqueGift': {
+        openUniqueGiftBySlug({ slug: mediaArea.slug });
+        break;
+      }
     }
   };
 
@@ -100,8 +105,9 @@ const MediaAreaOverlay = ({
           case 'geoPoint':
           case 'venue':
           case 'channelPost':
-          case 'url': {
-            const isShiny = isActive && (mediaArea.type !== 'channelPost');
+          case 'url':
+          case 'uniqueGift': {
+            const isShiny = isActive && !NO_SHINY_TYPES.has(mediaArea.type);
             return (
               <div
                 className={buildClassName(styles.mediaArea, isShiny && styles.shiny)}
@@ -113,7 +119,7 @@ const MediaAreaOverlay = ({
           case 'suggestedReaction':
             return (
               <MediaAreaSuggestedReaction
-                // eslint-disable-next-line react/no-array-index-key
+
                 key={`${mediaArea.type}-${i}`}
                 story={story}
                 mediaArea={mediaArea}
@@ -126,7 +132,7 @@ const MediaAreaOverlay = ({
           case 'weather': {
             return (
               <MediaAreaWeather
-                // eslint-disable-next-line react/no-array-index-key
+
                 key={`${mediaArea.type}-${i}`}
                 mediaArea={mediaArea}
                 className={styles.mediaArea}
@@ -152,8 +158,7 @@ function prepareStyle(mediaArea: ApiMediaArea, mediaWidth?: number) {
 
   if (mediaWidth && radius && mediaWidth > 0) {
     const pixelWidth = (mediaWidth * (width / PERCENTAGE_BASE));
-    const pixelHeight = (mediaWidth * (height / PERCENTAGE_BASE));
-    pixelRadius = `${Math.min(pixelWidth, pixelHeight) * (radius / PERCENTAGE_BASE)}px`;
+    pixelRadius = `${pixelWidth * (radius / PERCENTAGE_BASE)}px`;
   }
 
   return buildStyle(

@@ -14,10 +14,15 @@
     }
   }
 
+  .ephemeral-icon {
+    margin-inline-start: 0.25rem;
+    color: var(--color-text-secondary);
+  }
+
   &.with-avatar {
     .multiline-item {
-      padding: 0;
       display: flex;
+      padding: 0;
     }
 
     .content-inner {

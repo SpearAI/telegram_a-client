@@ -1,13 +1,35 @@
 @use "../../../styles/mixins";
 
 .SettingsGeneralBackground {
-  .settings-wallpapers {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    grid-auto-rows: 1fr;
-    grid-gap: 0.0625rem;
+  padding-bottom: 0 !important;
 
-    @include mixins.side-panel-section;
+  .settings-wallpapers {
+    overflow: clip;
+    display: grid;
+    grid-auto-rows: 1fr;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.0625rem;
+
+    margin: 1rem -1rem 0;
+    margin-inline: calc(min(var(--scrollbar-width) - 1rem, 0px));
+    border-top-left-radius: var(--border-radius-island);
+    border-top-right-radius: var(--border-radius-island);
+
+    corner-shape: squircle;
+
+    > :first-child .media-inner,
+    > :first-child::after {
+      border-top-left-radius: var(--border-radius-island);
+
+      corner-shape: squircle;
+    }
+
+    > :nth-child(3) .media-inner,
+    > :nth-child(3)::after {
+      border-top-right-radius: var(--border-radius-island);
+
+      corner-shape: squircle;
+    }
   }
 
   .Loading {

@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
@@ -8,10 +7,13 @@ import type { ApiChatMember, ApiUserStatus } from '../../../api/types';
 import { ManagementScreens, NewChatMembersProgress } from '../../../types';
 
 import {
-  filterUsersByName, getHasAdminRight, isChatBasicGroup,
+  getHasAdminRight, isChatBasicGroup,
   isChatChannel, isUserBot, isUserRightBanned, sortUserIds,
 } from '../../../global/helpers';
-import { selectChat, selectChatFullInfo, selectTabState } from '../../../global/selectors';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
+import {
+  selectCanBanUsers, selectChat, selectChatFullInfo,
+} from '../../../global/selectors';
 import { unique } from '../../../util/iteratees';
 import sortChatIds from '../../common/helpers/sortChatIds';
 
@@ -19,19 +21,20 @@ import usePeerStoriesPolling from '../../../hooks/polling/usePeerStoriesPolling'
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
 import useKeyboardListNavigation from '../../../hooks/useKeyboardListNavigation';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import usePeerSearch, { userGlobalSearch } from '../../../hooks/usePeerSearch';
 
-import Icon from '../../common/icons/Icon';
 import NothingFound from '../../common/NothingFound';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import Switch from '../../gili/primitives/Switch';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import InputText from '../../ui/InputText';
 import ListItem, { type MenuItemContextAction } from '../../ui/ListItem';
 import Loading from '../../ui/Loading';
-import Switcher from '../../ui/Switcher';
-import DeleteMemberModal from '../DeleteMemberModal';
 
 type OwnProps = {
   chatId: string;
@@ -49,17 +52,13 @@ type StateProps = {
   adminMembersById?: Record<string, ApiChatMember>;
   isChannel?: boolean;
   localContactIds?: string[];
-  searchQuery?: string;
-  isSearching?: boolean;
-  localUserIds?: string[];
-  globalUserIds?: string[];
   currentUserId?: string;
   canDeleteMembers?: boolean;
   areParticipantsHidden?: boolean;
   canHideParticipants?: boolean;
 };
 
-const ManageGroupMembers: FC<OwnProps & StateProps> = ({
+const ManageGroupMembers = ({
   chatId,
   noAdmins,
   members,
@@ -68,11 +67,7 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
   userStatusesById,
   isChannel,
   isActive,
-  globalUserIds,
   localContactIds,
-  localUserIds,
-  isSearching,
-  searchQuery,
   currentUserId,
   canDeleteMembers,
   areParticipantsHidden,
@@ -80,18 +75,24 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
   onClose,
   onScreenSelect,
   onChatMemberSelect,
-}) => {
+}: OwnProps & StateProps) => {
   const {
-    openChat, setUserSearchQuery, closeManagement,
+    openChat, closeManagement,
     toggleParticipantsHidden, setNewChatMembersDialogState, toggleManagement,
+    openDeleteMemberModal,
   } = getActions();
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
 
-  const [deletingUserId, setDeletingUserId] = useState<string | undefined>();
+  const lang = useLang();
+  const inputRef = useRef<HTMLInputElement>();
+  const containerRef = useRef<HTMLDivElement>();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const { result: foundIds, currentResultsQuery, isSearching } = usePeerSearch({
+    query: searchQuery,
+    queryFn: userGlobalSearch,
+    isDisabled: !noAdmins,
+  });
+  const relevantFoundIds = currentResultsQuery === searchQuery ? foundIds : undefined;
 
   const adminIds = useMemo(() => {
     return noAdmins && adminMembersById ? Object.keys(adminMembersById) : [];
@@ -121,25 +122,24 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
     const shouldUseSearchResults = Boolean(searchQuery);
     const listedIds = !shouldUseSearchResults
       ? memberIds
-      : (localContactIds ? filterUsersByName(localContactIds, usersById, searchQuery) : []);
+      : (localContactIds ? filterPeersByQuery({ ids: localContactIds, query: searchQuery, type: 'user' }) : []);
 
     return sortChatIds(
       unique([
         ...listedIds,
-        ...(shouldUseSearchResults ? localUserIds || [] : []),
-        ...(shouldUseSearchResults ? globalUserIds || [] : []),
+        ...(relevantFoundIds || []),
       ]).filter((contactId) => {
         const user = usersById[contactId];
         if (!user) {
           return true;
         }
 
-        return (isChannel || user.canBeInvitedToGroup || !isUserBot(user))
+        return (isChannel || user.canBotBeInvitedToGroup || !isUserBot(user))
           && (!noAdmins || !adminIds.includes(contactId));
       }),
       true,
     );
-  }, [memberIds, localContactIds, searchQuery, localUserIds, globalUserIds, isChannel, noAdmins, adminIds]);
+  }, [memberIds, localContactIds, searchQuery, relevantFoundIds, isChannel, noAdmins, adminIds]);
 
   const [viewportIds, getMore] = useInfiniteScroll(undefined, displayedIds, Boolean(searchQuery));
 
@@ -154,7 +154,7 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
   });
 
   const handleFilterChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setUserSearchQuery({ query: e.target.value });
+    setSearchQuery(e.target.value);
   });
 
   const handleKeyDown = useKeyboardListNavigation(containerRef, isActive, (index) => {
@@ -162,10 +162,6 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
       handleMemberClick(viewportIds[index === -1 ? 0 : index]);
     }
   }, '.ListItem-button', true);
-
-  const handleDeleteMembersModalClose = useLastCallback(() => {
-    setDeletingUserId(undefined);
-  });
 
   const handleToggleParticipantsHidden = useLastCallback(() => {
     toggleParticipantsHidden({ chatId, isEnabled: !areParticipantsHidden });
@@ -183,44 +179,51 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
 
   function getMemberContextAction(memberId: string): MenuItemContextAction[] | undefined {
     return memberId === currentUserId || !canDeleteMembers ? undefined : [{
-      title: lang('lng_context_remove_from_group'),
+      title: lang('ContextRemoveFromGroup'),
       icon: 'stop',
       handler: () => {
-        setDeletingUserId(memberId);
+        openDeleteMemberModal({ chatId, peerId: memberId });
       },
     }];
   }
 
   function renderSearchField() {
     return (
-      <div className="Management__filter" dir={lang.isRtl ? 'rtl' : undefined}>
+      <Island dir={lang.isRtl ? 'rtl' : undefined}>
         <InputText
           ref={inputRef}
           value={searchQuery}
           onChange={handleFilterChange}
           placeholder={lang('Search')}
+          noMargin
         />
-      </div>
+      </Island>
     );
   }
 
   return (
-    <div className="Management">
-      {noAdmins && renderSearchField()}
-      <div className="custom-scroll">
-        {canHideParticipants && (
-          <div className="section">
-            <ListItem icon="group" ripple onClick={handleToggleParticipantsHidden}>
-              <span>{lang('ChannelHideMembers')}</span>
-              <Switcher label={lang('ChannelHideMembers')} checked={areParticipantsHidden} />
-            </ListItem>
-            <p className="section-info">
-              {lang(areParticipantsHidden ? 'GroupMembers.MembersHiddenOn' : 'GroupMembers.MembersHiddenOff')}
-            </p>
-          </div>
+    <div className="Management ManageGroupMembers">
+      <div className="panel-content">
+        {noAdmins && renderSearchField()}
+        {canHideParticipants && !isChannel && (
+          <>
+            <Island>
+              <Row
+                before={<RowIcon name="group" />}
+                title={lang('ChannelHideMembers')}
+                after={<Switch checked={Boolean(areParticipantsHidden)} />}
+                dividerInset={RowDividerInset.IconRegular}
+                ripple
+                onClick={handleToggleParticipantsHidden}
+              />
+            </Island>
+            <IslandDescription>
+              {lang(areParticipantsHidden ? 'GroupMembersMembersHiddenOn' : 'GroupMembersMembersHiddenOff')}
+            </IslandDescription>
+          </>
         )}
-        <div className="section">
-          {viewportIds?.length ? (
+        {viewportIds?.length ? (
+          <Island className="island-list">
             <InfiniteScroll
               className="picker-list custom-scroll"
               items={displayedIds}
@@ -233,39 +236,32 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
                 <ListItem
                   key={id}
                   className="chat-item-clickable scroll-item"
-                  // eslint-disable-next-line react/jsx-no-bind
                   onClick={() => handleMemberClick(id)}
                   contextActions={getMemberContextAction(id)}
+                  withPortalForMenu
                 >
                   <PrivateChatInfo userId={id} forceShowSelf withStory />
                 </ListItem>
               ))}
             </InfiniteScroll>
-          ) : !isSearching && viewportIds && !viewportIds.length ? (
-            <NothingFound
-              teactOrderKey={0}
-              key="nothing-found"
-              text={isChannel ? 'No subscribers found' : 'No members found'}
-            />
-          ) : (
-            <Loading />
-          )}
-        </div>
+          </Island>
+        ) : !isSearching && viewportIds && !viewportIds.length ? (
+          <NothingFound
+            teactOrderKey={0}
+            key="nothing-found"
+            className="mt-2"
+            text={lang(isChannel ? 'NoSubscribersFound' : 'NoMembersFound')}
+          />
+        ) : (
+          <Loading />
+        )}
       </div>
       {canAddMembers && (
         <FloatingActionButton
           isShown
           onClick={handleNewMemberDialogOpen}
-          ariaLabel={lang('lng_channel_add_users')}
-        >
-          <Icon name="add-user-filled" />
-        </FloatingActionButton>
-      )}
-      {canDeleteMembers && (
-        <DeleteMemberModal
-          isOpen={Boolean(deletingUserId)}
-          userId={deletingUserId}
-          onClose={handleDeleteMembersModalClose}
+          ariaLabel={lang('ChannelAddUsers')}
+          iconName="add-user-filled"
         />
       )}
     </div>
@@ -273,30 +269,22 @@ const ManageGroupMembers: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const { statusesById: userStatusesById } = global.users;
     const { members, adminMembersById, areParticipantsHidden } = selectChatFullInfo(global, chatId) || {};
     const isChannel = chat && isChatChannel(chat);
     const { userIds: localContactIds } = global.contactList || {};
-    const hiddenMembersMinCount = global.appConfig?.hiddenMembersMinCount;
+    const hiddenMembersMinCount = global.appConfig.hiddenMembersMinCount;
 
-    const canDeleteMembers = chat && (chat.isCreator || getHasAdminRight(chat, 'banUsers'));
+    const canDeleteMembers = selectCanBanUsers(global, chatId);
 
-    const canHideParticipants = canDeleteMembers && !isChatBasicGroup(chat) && chat.membersCount !== undefined
-    && hiddenMembersMinCount !== undefined && chat.membersCount >= hiddenMembersMinCount;
+    const canHideParticipants = canDeleteMembers && chat && !isChatBasicGroup(chat) && chat.membersCount !== undefined
+      && hiddenMembersMinCount !== undefined && chat.membersCount >= hiddenMembersMinCount;
 
     const canAddMembers = chat && ((getHasAdminRight(chat, 'inviteUsers')
-        || (!isChannel && !isUserRightBanned(chat, 'inviteUsers')))
-      || chat.isCreator
+      || (!isChannel && !isUserRightBanned(chat, 'inviteUsers')))
     );
-
-    const {
-      query: searchQuery,
-      fetchingStatus,
-      globalUserIds,
-      localUserIds,
-    } = selectTabState(global).userSearch;
 
     return {
       areParticipantsHidden: Boolean(chat && areParticipantsHidden),
@@ -306,10 +294,6 @@ export default memo(withGlobal<OwnProps>(
       userStatusesById,
       isChannel,
       localContactIds,
-      searchQuery,
-      isSearching: fetchingStatus,
-      globalUserIds,
-      localUserIds,
       canDeleteMembers,
       currentUserId: global.currentUserId,
       canHideParticipants,

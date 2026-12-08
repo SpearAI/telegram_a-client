@@ -1,37 +1,35 @@
 import type { TeactNode } from '../../../lib/teact/teact';
-import React from '../../../lib/teact/teact';
 
 import type { TextPart } from '../../../types';
 
-import {
-  BASE_URL, IS_PACKAGED_ELECTRON, RE_LINK_TEMPLATE, RE_MENTION_TEMPLATE,
-} from '../../../config';
-import EMOJI_REGEX from '../../../lib/twemojiRegex';
+import { RE_LINK_TEMPLATE, RE_MENTION_TEMPLATE } from '../../../config';
+import { IS_EMOJI_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import { isDeepLink } from '../../../util/deepLinkParser';
 import {
   handleEmojiLoad,
   LOADED_EMOJIS,
-  nativeToUnifiedExtendedWithCache,
 } from '../../../util/emoji/emoji';
-import fixNonStandardEmoji from '../../../util/emoji/fixNonStandardEmoji';
+import splitEmoji from '../../../util/emoji/splitEmoji';
 import { compact } from '../../../util/iteratees';
-import { IS_EMOJI_SUPPORTED } from '../../../util/windowEnvironment';
 
 import MentionLink from '../../middle/message/MentionLink';
 import SafeLink from '../SafeLink';
 
 export type TextFilter = (
-  'escape_html' | 'hq_emoji' | 'emoji' | 'emoji_html' | 'br' | 'br_html' | 'highlight' | 'links' |
-  'simple_markdown' | 'simple_markdown_html' | 'quote' | 'tg_links'
-  );
+  'escape_html' | 'hq_emoji' | 'emoji' | 'emoji_html' | 'br' | 'br_html' | 'links' |
+  'simple_markdown' | 'simple_markdown_html' | 'tg_links'
+);
 
 const SIMPLE_MARKDOWN_REGEX = /(\*\*|__).+?\1/g;
+const LINE_BREAK_REGEX = /\r\n|\r|\n/g;
 
 export default function renderText(
   part: TextPart,
   filters: Array<TextFilter> = ['emoji'],
-  params?: { highlight?: string; quote?: string; markdownPostProcessor?: (part: string) => TeactNode },
+  params?: {
+    markdownPostProcessor?: (part: string) => TeactNode;
+  },
 ): TeactNode[] {
   if (typeof part !== 'string') {
     return [part];
@@ -40,37 +38,28 @@ export default function renderText(
   return compact(filters.reduce((text, filter) => {
     switch (filter) {
       case 'escape_html':
-        return escapeHtml(text);
+        return escapeHtml(text, params?.markdownPostProcessor);
 
       case 'hq_emoji':
-        EMOJI_REGEX.lastIndex = 0;
-        return replaceEmojis(text, 'big', 'jsx');
+        return replaceEmojis(text, 'big', 'jsx', params?.markdownPostProcessor);
 
       case 'emoji':
-        EMOJI_REGEX.lastIndex = 0;
-        return replaceEmojis(text, 'small', 'jsx');
+        return replaceEmojis(text, 'small', 'jsx', params?.markdownPostProcessor);
 
       case 'emoji_html':
-        EMOJI_REGEX.lastIndex = 0;
         return replaceEmojis(text, 'small', 'html');
 
       case 'br':
-        return addLineBreaks(text, 'jsx');
+        return addLineBreaks(text, 'jsx', params?.markdownPostProcessor);
 
       case 'br_html':
         return addLineBreaks(text, 'html');
 
-      case 'highlight':
-        return addHighlight(text, params!.highlight);
-
-      case 'quote':
-        return addHighlight(text, params!.quote, true);
-
       case 'links':
-        return addLinks(text);
+        return addLinks(text, undefined, params?.markdownPostProcessor);
 
       case 'tg_links':
-        return addLinks(text, true);
+        return addLinks(text, true, params?.markdownPostProcessor);
 
       case 'simple_markdown':
         return replaceSimpleMarkdown(text, 'jsx', params?.markdownPostProcessor);
@@ -83,7 +72,9 @@ export default function renderText(
   }, [part] as TextPart[]));
 }
 
-function escapeHtml(textParts: TextPart[]): TextPart[] {
+function escapeHtml(textParts: TextPart[], postProcessor?: (part: string) => TeactNode): TextPart[] {
+  const postProcess = postProcessor || ((part: string) => part);
+
   const divEl = document.createElement('div');
   return textParts.reduce((result: TextPart[], part) => {
     if (typeof part !== 'string') {
@@ -92,15 +83,20 @@ function escapeHtml(textParts: TextPart[]): TextPart[] {
     }
 
     divEl.innerText = part;
-    result.push(divEl.innerHTML);
+    result.push(postProcess(divEl.innerHTML));
 
     return result;
   }, []);
 }
 
-function replaceEmojis(textParts: TextPart[], size: 'big' | 'small', type: 'jsx' | 'html'): TextPart[] {
+function replaceEmojis(
+  textParts: TextPart[], size: 'big' | 'small', type: 'jsx' | 'html',
+  postProcessor?: (part: string) => TeactNode,
+): TextPart[] {
+  const postProcess = postProcessor || ((part: string) => part);
+
   if (IS_EMOJI_SUPPORTED) {
-    return textParts;
+    return textParts.map((part) => typeof part === 'string' ? postProcess(part) : part);
   }
 
   return textParts.reduce((result: TextPart[], part: TextPart) => {
@@ -109,77 +105,72 @@ function replaceEmojis(textParts: TextPart[], size: 'big' | 'small', type: 'jsx'
       return result;
     }
 
-    part = fixNonStandardEmoji(part);
-    const parts = part.split(EMOJI_REGEX);
-    const emojis: string[] = part.match(EMOJI_REGEX) || [];
-    result.push(parts[0]);
+    const className = buildClassName(
+      'emoji',
+      size === 'small' && 'emoji-small',
+    );
 
-    return emojis.reduce((emojiResult: TextPart[], emoji, i) => {
-      const code = nativeToUnifiedExtendedWithCache(emoji);
-      if (!code) {
-        emojiResult.push(emoji);
-      } else {
-        const baseSrcUrl = IS_PACKAGED_ELECTRON ? BASE_URL : '.';
-        const src = `${baseSrcUrl}/img-apple-${size === 'big' ? '160' : '64'}/${code}.png`;
-        const className = buildClassName(
-          'emoji',
-          size === 'small' && 'emoji-small',
+    splitEmoji(part, size).forEach((emojiPart) => {
+      if (typeof emojiPart === 'string') {
+        result.push(postProcess(emojiPart));
+        return;
+      }
+
+      const { src, text: sourceEmoji } = emojiPart;
+      if (type === 'jsx') {
+        const isLoaded = LOADED_EMOJIS.has(src);
+
+        result.push(
+          <img
+            src={src}
+            className={`${className}${!isLoaded ? ' opacity-transition slow shown' : ''}`}
+            alt={sourceEmoji}
+            data-path={src}
+            draggable={false}
+            onLoad={!isLoaded ? handleEmojiLoad : undefined}
+          />,
         );
-
-        if (type === 'jsx') {
-          const isLoaded = LOADED_EMOJIS.has(src);
-
-          emojiResult.push(
-            <img
-              src={src}
-              className={`${className}${!isLoaded ? ' opacity-transition slow shown' : ''}`}
-              alt={emoji}
-              data-path={src}
-              draggable={false}
-              onLoad={!isLoaded ? handleEmojiLoad : undefined}
-            />,
-          );
-        }
-        if (type === 'html') {
-          emojiResult.push(
-            `<img\
-            draggable="false"\
-            class="${className}"\
-            src="${src}"\
-            alt="${emoji}"\
-          />`,
-          );
-        }
       }
-
-      const index = i * 2 + 2;
-      if (parts[index]) {
-        emojiResult.push(parts[index]);
+      if (type === 'html') {
+        result.push(
+          `<img\
+          draggable="false"\
+          class="${className}"\
+          src="${src}"\
+          alt="${sourceEmoji}"\
+        />`,
+        );
       }
+    });
 
-      return emojiResult;
-    }, result);
+    return result;
   }, [] as TextPart[]);
 }
 
-function addLineBreaks(textParts: TextPart[], type: 'jsx' | 'html'): TextPart[] {
+function addLineBreaks(
+  textParts: TextPart[], type: 'jsx' | 'html', postProcessor?: (part: string) => TeactNode,
+): TextPart[] {
+  const postProcess = postProcessor || ((part: string) => part);
+
   return textParts.reduce((result: TextPart[], part) => {
     if (typeof part !== 'string') {
       result.push(part);
       return result;
     }
 
+    const lineBreaks = part.match(LINE_BREAK_REGEX);
     const splittenParts = part
-      .split(/\r\n|\r|\n/g)
+      .split(LINE_BREAK_REGEX)
       .reduce((parts: TextPart[], line: string, i, source) => {
         // This adds non-breaking space if line was indented with spaces, to preserve the indentation
-        const trimmedLine = line.trimLeft();
+        const trimmedLine = line.trimStart();
         const indentLength = line.length - trimmedLine.length;
-        parts.push(String.fromCharCode(160).repeat(indentLength) + trimmedLine);
+        parts.push(String.fromCharCode(160).repeat(indentLength));
+        parts.push(postProcess(trimmedLine));
 
         if (i !== source.length - 1) {
           parts.push(
-            type === 'jsx' ? <br /> : '<br />',
+            type === 'jsx' ? <br data-text-content={lineBreaks![i]} /> : '<br />',
           );
         }
 
@@ -190,35 +181,13 @@ function addLineBreaks(textParts: TextPart[], type: 'jsx' | 'html'): TextPart[] 
   }, []);
 }
 
-function addHighlight(textParts: TextPart[], highlight: string | undefined, isQuote?: true): TextPart[] {
-  return textParts.reduce<TextPart[]>((result, part) => {
-    if (typeof part !== 'string' || !highlight) {
-      result.push(part);
-      return result;
-    }
-
-    const lowerCaseText = part.toLowerCase();
-    const queryPosition = lowerCaseText.indexOf(highlight.toLowerCase());
-    if (queryPosition < 0) {
-      result.push(part);
-      return result;
-    }
-
-    const newParts: TextPart[] = [];
-    newParts.push(part.substring(0, queryPosition));
-    newParts.push(
-      <span className={buildClassName('matching-text-highlight', isQuote && 'is-quote')}>
-        {part.substring(queryPosition, queryPosition + highlight.length)}
-      </span>,
-    );
-    newParts.push(part.substring(queryPosition + highlight.length));
-    return [...result, ...newParts];
-  }, []);
-}
-
 const RE_LINK = new RegExp(`${RE_LINK_TEMPLATE}|${RE_MENTION_TEMPLATE}`, 'ig');
 
-function addLinks(textParts: TextPart[], allowOnlyTgLinks?: boolean): TextPart[] {
+function addLinks(
+  textParts: TextPart[], allowOnlyTgLinks?: boolean, postProcessor?: (part: string) => TeactNode,
+): TextPart[] {
+  const postProcess = postProcessor || ((part: string) => part);
+
   return textParts.reduce<TextPart[]>((result, part) => {
     if (typeof part !== 'string') {
       result.push(part);
@@ -227,7 +196,7 @@ function addLinks(textParts: TextPart[], allowOnlyTgLinks?: boolean): TextPart[]
 
     const links = part.match(RE_LINK);
     if (!links || !links.length) {
-      result.push(part);
+      result.push(postProcess(part));
       return result;
     }
 
@@ -237,11 +206,11 @@ function addLinks(textParts: TextPart[], allowOnlyTgLinks?: boolean): TextPart[]
     let lastIndex = 0;
     while (nextLink) {
       const index = part.indexOf(nextLink, lastIndex);
-      content.push(part.substring(lastIndex, index));
+      content.push(postProcess(part.substring(lastIndex, index)));
       if (nextLink.startsWith('@')) {
         content.push(
           <MentionLink username={nextLink}>
-            {nextLink}
+            {postProcess(nextLink)}
           </MentionLink>,
         );
       } else {
@@ -254,13 +223,13 @@ function addLinks(textParts: TextPart[], allowOnlyTgLinks?: boolean): TextPart[]
             <SafeLink text={nextLink} url={nextLink} />,
           );
         } else {
-          content.push(nextLink);
+          content.push(postProcess(nextLink));
         }
       }
       lastIndex = index + nextLink.length;
       nextLink = links.shift();
     }
-    content.push(part.substring(lastIndex));
+    content.push(postProcess(part.substring(lastIndex)));
 
     return [...result, ...content];
   }, []);

@@ -1,11 +1,16 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { toggleExtraClass } from '../../../lib/teact/teact-dom';
 
-import type { ApiPremiumPromo, ApiPremiumSubscriptionOption } from '../../../api/types';
-import type { ApiLimitTypeForPromo, ApiPremiumSection, GlobalState } from '../../../global/types';
+import type {
+  ApiLimitTypeForPromo,
+  ApiPremiumPromo,
+  ApiPremiumSection,
+  ApiPremiumSubscriptionOption,
+} from '../../../api/types';
+import type { GlobalState } from '../../../global/types';
+import type { LangKey, RegularLangKey } from '../../../types/language';
 
 import { PREMIUM_BOTTOM_VIDEOS, PREMIUM_FEATURE_SECTIONS, PREMIUM_LIMITS_ORDER } from '../../../config';
 import { requestMutation } from '../../../lib/fasterdom/fasterdom';
@@ -15,20 +20,21 @@ import { formatCurrency } from '../../../util/formatCurrency';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 
 import SliderDots from '../../common/SliderDots';
 import Button from '../../ui/Button';
 import PremiumLimitPreview from './common/PremiumLimitPreview';
+import PremiumFeaturePreviewNoForwards from './previews/PremiumFeaturePreviewNoForwards';
 import PremiumFeaturePreviewStickers from './previews/PremiumFeaturePreviewStickers';
 import PremiumFeaturePreviewStories from './previews/PremiumFeaturePreviewStories';
 import PremiumFeaturePreviewVideo from './previews/PremiumFeaturePreviewVideo';
 
 import styles from './PremiumFeatureModal.module.scss';
 
-export const PREMIUM_FEATURE_TITLES: Record<ApiPremiumSection, string> = {
+export const PREMIUM_FEATURE_TITLES = {
   double_limits: 'PremiumPreviewLimits',
   infinite_reactions: 'PremiumPreviewReactions2',
   premium_stickers: 'PremiumPreviewStickers',
@@ -46,10 +52,14 @@ export const PREMIUM_FEATURE_TITLES: Record<ApiPremiumSection, string> = {
   saved_tags: 'PremiumPreviewTags2',
   last_seen: 'PremiumPreviewLastSeen',
   message_privacy: 'PremiumPreviewMessagePrivacy',
-  effects: 'Premium.MessageEffects',
-};
+  effects: 'PremiumMessageEffects',
+  ai_compose: 'PremiumPreviewAiTools',
+  rich_formatting: 'PremiumPreviewRichFormatting',
+  todo: 'PremiumPreviewTodo',
+  pm_noforwards: 'PremiumPreviewNoForwards',
+} as const satisfies Record<ApiPremiumSection, RegularLangKey>;
 
-export const PREMIUM_FEATURE_DESCRIPTIONS: Record<ApiPremiumSection, string> = {
+export const PREMIUM_FEATURE_DESCRIPTIONS = {
   double_limits: 'PremiumPreviewLimitsDescription',
   infinite_reactions: 'PremiumPreviewReactions2Description',
   premium_stickers: 'PremiumPreviewStickersDescription',
@@ -67,10 +77,14 @@ export const PREMIUM_FEATURE_DESCRIPTIONS: Record<ApiPremiumSection, string> = {
   saved_tags: 'PremiumPreviewTagsDescription2',
   last_seen: 'PremiumPreviewLastSeenDescription',
   message_privacy: 'PremiumPreviewMessagePrivacyDescription',
-  effects: 'Premium.MessageEffectsInfo',
-};
+  effects: 'PremiumMessageEffectsInfo',
+  ai_compose: 'PremiumPreviewAiToolsDescription',
+  rich_formatting: 'PremiumPreviewRichFormattingDescription',
+  todo: 'PremiumPreviewTodoDescription',
+  pm_noforwards: 'PremiumPreviewNoForwardsDescription',
+} as const satisfies Record<ApiPremiumSection, LangKey>;
 
-const LIMITS_TITLES: Record<ApiLimitTypeForPromo, string> = {
+const LIMITS_TITLES = {
   channels: 'GroupsAndChannelsLimitTitle',
   dialogFolderPinned: 'PinChatsLimitTitle',
   channelsPublic: 'PublicLinksLimitTitle',
@@ -81,9 +95,10 @@ const LIMITS_TITLES: Record<ApiLimitTypeForPromo, string> = {
   dialogFilters: 'FoldersLimitTitle',
   dialogFiltersChats: 'ChatPerFolderLimitTitle',
   recommendedChannels: 'SimilarChannelsLimitTitle',
-};
+  moreAccounts: 'ConnectedAccountsLimitTitle',
+} as const satisfies Record<ApiLimitTypeForPromo, RegularLangKey>;
 
-const LIMITS_DESCRIPTIONS: Record<ApiLimitTypeForPromo, string> = {
+const LIMITS_DESCRIPTIONS = {
   channels: 'GroupsAndChannelsLimitSubtitle',
   dialogFolderPinned: 'PinChatsLimitSubtitle',
   channelsPublic: 'PublicLinksLimitSubtitle',
@@ -94,7 +109,8 @@ const LIMITS_DESCRIPTIONS: Record<ApiLimitTypeForPromo, string> = {
   dialogFilters: 'FoldersLimitSubtitle',
   dialogFiltersChats: 'ChatPerFolderLimitSubtitle',
   recommendedChannels: 'SimilarChannelsLimitSubtitle',
-};
+  moreAccounts: 'ConnectedAccountsLimitSubtitle',
+} as const satisfies Record<ApiLimitTypeForPromo, LangKey>;
 
 const BORDER_THRESHOLD = 20;
 
@@ -109,7 +125,7 @@ type OwnProps = {
   onClickSubscribe: (startParam?: string) => void;
 };
 
-const PremiumFeatureModal: FC<OwnProps> = ({
+const PremiumFeatureModal = ({
   promo,
   initialSection,
   isPremium,
@@ -118,10 +134,9 @@ const PremiumFeatureModal: FC<OwnProps> = ({
   subscriptionOption,
   onBack,
   onClickSubscribe,
-}) => {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  const lang = useLang();
+  const scrollContainerRef = useRef<HTMLDivElement>();
   const [currentSlideIndex, setCurrentSlideIndex] = useState(PREMIUM_FEATURE_SECTIONS.indexOf(initialSection));
   const [reverseAnimationSlideIndex, setReverseAnimationSlideIndex] = useState(0);
   const [isScrolling, startScrolling, stopScrolling] = useFlag();
@@ -142,7 +157,9 @@ const PremiumFeatureModal: FC<OwnProps> = ({
     const { amount, months, currency } = subscriptionOption;
     const perMonthPrice = Math.floor(amount / months);
 
-    return isPremium ? lang('OK') : lang('SubscribeToPremium', formatCurrency(perMonthPrice, currency, lang.code));
+    return isPremium
+      ? lang('OK')
+      : lang('SubscribeToPremium', { price: formatCurrency(lang, perMonthPrice, currency) }, { withNodes: true });
   }, [isPremium, lang, subscriptionOption]);
 
   const handleClick = useLastCallback(() => {
@@ -206,18 +223,21 @@ const PremiumFeatureModal: FC<OwnProps> = ({
     stopScrolling();
   });
 
+  const currentSection = filteredSections[currentSlideIndex];
+  const hasHeaderBackdrop = currentSection !== 'double_limits' &&
+    currentSection !== 'stories' && currentSection !== 'pm_noforwards';
+
   return (
     <div className={styles.root}>
       <Button
         round
-        size="smaller"
-        className={buildClassName(styles.backButton, currentSlideIndex !== 0 && styles.whiteBackButton)}
-        color={currentSlideIndex === 0 ? 'translucent' : 'translucent-white'}
+        size="tiny"
+        className={buildClassName(styles.backButton, hasHeaderBackdrop && styles.whiteBackButton)}
+        color={hasHeaderBackdrop ? 'translucent-white' : 'translucent'}
         onClick={onBack}
         ariaLabel={lang('Back')}
-      >
-        <i className="icon icon-arrow-left" />
-      </Button>
+        iconName="arrow-left"
+      />
 
       <div className={styles.preview} />
 
@@ -237,7 +257,9 @@ const PremiumFeatureModal: FC<OwnProps> = ({
                     return (
                       <PremiumLimitPreview
                         title={lang(LIMITS_TITLES[limit])}
-                        description={lang(LIMITS_DESCRIPTIONS[limit], premiumLimit)}
+                        description={limit === 'aboutLength' || limit === 'captionLength'
+                          ? lang(LIMITS_DESCRIPTIONS[limit])
+                          : lang(LIMITS_DESCRIPTIONS[limit], { count: premiumLimit })}
                         leftValue={defaultLimit}
                         rightValue={premiumLimit}
                         colorStepProgress={i / (PREMIUM_LIMITS_ORDER.length - 1)}
@@ -273,25 +295,40 @@ const PremiumFeatureModal: FC<OwnProps> = ({
             );
           }
 
+          if (section === 'pm_noforwards') {
+            return (
+              <div className={buildClassName(styles.slide, styles.noForward)}>
+                <PremiumFeaturePreviewNoForwards />
+                <div className={styles.noForwardFooter}>
+                  <h1 className={styles.title}>
+                    {lang(PREMIUM_FEATURE_TITLES.pm_noforwards)}
+                  </h1>
+                  <div className={styles.description}>
+                    {lang(PREMIUM_FEATURE_DESCRIPTIONS.pm_noforwards)}
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
           const i = promo.videoSections.indexOf(section);
-          if (i === -1) return undefined;
           return (
             <div className={styles.slide}>
               <div className={styles.frame}>
                 <PremiumFeaturePreviewVideo
                   isActive={currentSlideIndex === index}
-                  videoId={promo.videos[i].id!}
-                  videoThumbnail={promo.videos[i].thumbnail!}
+                  videoId={i !== -1 ? promo.videos[i].id : undefined}
+                  videoThumbnail={i !== -1 ? promo.videos[i].thumbnail : undefined}
                   isDown={PREMIUM_BOTTOM_VIDEOS.includes(section)}
                   index={index}
                   isReverseAnimation={index === reverseAnimationSlideIndex}
                 />
               </div>
               <h1 className={styles.title}>
-                {lang(PREMIUM_FEATURE_TITLES[promo.videoSections[i]!])}
+                {lang(PREMIUM_FEATURE_TITLES[section], undefined, { withNodes: true, renderTextFilters: ['br'] })}
               </h1>
               <div className={styles.description}>
-                {renderText(lang(PREMIUM_FEATURE_DESCRIPTIONS[promo.videoSections[i]!]), ['br'])}
+                {lang(PREMIUM_FEATURE_DESCRIPTIONS[section], undefined, { withNodes: true, renderTextFilters: ['br'] })}
               </div>
             </div>
           );
@@ -306,11 +343,11 @@ const PremiumFeatureModal: FC<OwnProps> = ({
         )}
       >
         <SliderDots
-          length={PREMIUM_FEATURE_SECTIONS.length}
+          length={filteredSections.length}
           active={currentSlideIndex}
           onSelectSlide={handleSelectSlide}
         />
-        {subscriptionButtonText && (
+        {Boolean(subscriptionButtonText) && (
           <Button
             className={buildClassName(styles.button)}
             isShiny={!isPremium}

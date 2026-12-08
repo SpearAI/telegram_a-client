@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import { memo, useCallback } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
 import type {
@@ -10,6 +9,7 @@ import type {
 } from '../../api/types';
 import type { FormEditDispatch } from '../../hooks/reducers/usePaymentReducer';
 import type { IconName } from '../../types/icons';
+import type { LangFn } from '../../util/localization';
 import { PaymentStep } from '../../types';
 
 import { getWebDocumentHash } from '../../global/helpers';
@@ -17,8 +17,9 @@ import buildClassName from '../../util/buildClassName';
 import { formatCurrency } from '../../util/formatCurrency';
 import renderText from '../common/helpers/renderText';
 
+import useLang from '../../hooks/useLang';
 import useMedia from '../../hooks/useMedia';
-import useOldLang from '../../hooks/useOldLang';
+import useMediaTransition from '../../hooks/useMediaTransition';
 
 import SafeLink from '../common/SafeLink';
 import Checkbox from '../ui/Checkbox';
@@ -53,7 +54,7 @@ export type OwnProps = {
   botName?: string;
 };
 
-const Checkout: FC<OwnProps> = ({
+const Checkout = ({
   title,
   description,
   photo,
@@ -70,10 +71,10 @@ const Checkout: FC<OwnProps> = ({
   savedCredentials,
   isPaymentFormUrl,
   botName,
-}) => {
+}: OwnProps) => {
   const { setPaymentStep } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const isInteractive = Boolean(dispatch);
 
   const {
@@ -89,6 +90,10 @@ const Checkout: FC<OwnProps> = ({
   } = (checkoutInfo || {});
 
   const photoUrl = useMedia(getWebDocumentHash(photo));
+
+  const { ref } = useMediaTransition<HTMLImageElement>({
+    hasMediaData: Boolean(photoUrl),
+  });
 
   const handleTipsClick = useCallback((tips: number) => {
     dispatch!({ type: 'setTipAmount', payload: maxTipAmount ? Math.min(tips, maxTipAmount) : tips });
@@ -114,7 +119,7 @@ const Checkout: FC<OwnProps> = ({
             {title}
           </div>
           <div>
-            {formatCurrency(tipAmount!, invoice.currency, lang.code)}
+            {formatCurrency(lang, tipAmount!, invoice.currency)}
           </div>
         </div>
         <div className={styles.tipsList}>
@@ -124,7 +129,7 @@ const Checkout: FC<OwnProps> = ({
               className={buildClassName(styles.tipsItem, tip === tipAmount && styles.tipsItem_active)}
               onClick={dispatch ? () => handleTipsClick(tip === tipAmount ? 0 : tip) : undefined}
             >
-              {formatCurrency(tip, invoice.currency, lang.code, { shouldOmitFractions: true })}
+              {formatCurrency(lang, tip, invoice.currency, { shouldOmitFractions: true })}
             </div>
           ))}
         </div>
@@ -132,26 +137,13 @@ const Checkout: FC<OwnProps> = ({
     );
   }
 
-  function renderTosLink(url: string, isRtl?: boolean) {
-    const langString = lang('PaymentCheckoutAcceptRecurrent', botName);
-    const langStringSplit = langString.split('*');
-    return (
-      <>
-        {langStringSplit[0]}
-        <SafeLink
-          url={url}
-          text={langStringSplit[1]}
-          isRtl={isRtl}
-        />
-        {langStringSplit.slice(2)}
-      </>
-    );
-  }
-
   function renderTos(url: string) {
     return (
       <Checkbox
-        label={renderTosLink(url, lang.isRtl)}
+        label={lang('PaymentCheckoutAcceptTerms', {
+          bot: botName,
+          link: <SafeLink url={url} text={lang('PaymentCheckoutAcceptTermsLink')} isRtl={lang.isRtl} />,
+        }, { withNodes: true })}
         name="checkout_tos"
         checked={Boolean(isTosAccepted)}
         className={styles.tosCheckbox}
@@ -164,12 +156,23 @@ const Checkout: FC<OwnProps> = ({
   return (
     <div className={styles.root}>
       <div className={styles.description}>
-        {photoUrl && <img className={styles.checkoutPicture} src={photoUrl} draggable={false} alt="" />}
+        {photoUrl && (
+          <img
+            ref={ref}
+            className={styles.checkoutPicture}
+            src={photoUrl}
+            draggable={false}
+            width={photo!.dimensions?.width}
+            height={photo!.dimensions?.height}
+            alt=""
+          />
+        )}
         {!photoUrl && photo && (
           <Skeleton
             width={photo.dimensions?.width}
             height={photo.dimensions?.height}
             className={styles.checkoutPicture}
+            animation="pulse"
             forceAspectRatio
           />
         )}
@@ -184,14 +187,14 @@ const Checkout: FC<OwnProps> = ({
       </div>
       <div className={styles.priceInfo}>
         {invoice.prices.map((item) => (
-          renderPaymentItem(lang.code, item.label, item.amount, invoice.currency)
+          renderPaymentItem(lang, item.label, item.amount, invoice.currency)
         ))}
         {shippingPrices && shippingPrices.map((item) => (
-          renderPaymentItem(lang.code, item.label, item.amount, invoice.currency)
+          renderPaymentItem(lang, item.label, item.amount, invoice.currency)
         ))}
         {suggestedTipAmounts && suggestedTipAmounts.length > 0 && renderTips()}
         {totalPrice !== undefined && (
-          renderPaymentItem(lang.code, lang('Checkout.TotalAmount'), totalPrice, invoice.currency, true)
+          renderPaymentItem(lang, lang('CheckoutTotalAmount'), totalPrice, invoice.currency, true)
         )}
       </div>
       <div className={styles.invoiceInfo}>
@@ -237,7 +240,7 @@ const Checkout: FC<OwnProps> = ({
 export default memo(Checkout);
 
 function renderPaymentItem(
-  langCode: string | undefined, title: string, value: number, currency: string, main = false,
+  lang: LangFn, title: string, value: number, currency: string, main = false,
 ) {
   return (
     <div className={buildClassName(styles.priceInfoItem, main && styles.priceInfoItemMain)}>
@@ -245,7 +248,7 @@ function renderPaymentItem(
         {title}
       </div>
       <div>
-        {formatCurrency(value, currency, langCode)}
+        {formatCurrency(lang, value, currency)}
       </div>
     </div>
   );
@@ -258,7 +261,7 @@ function renderCheckoutItem({
   customIcon,
   onClick,
 }: {
-  title : string | undefined;
+  title: string | undefined;
   label: string | undefined;
   icon?: IconName;
   onClick?: NoneToVoidFunction;

@@ -1,3 +1,34 @@
+import type { ApiChat } from './chats';
+import type { ApiUser } from './users';
+
+export type ApiPrivacyKey = 'phoneNumber' | 'addByPhone' | 'lastSeen' | 'profilePhoto' | 'voiceMessages' |
+  'forwards' | 'chatInvite' | 'phoneCall' | 'phoneP2P' | 'bio' | 'birthday' | 'gifts' | 'noPaidMessages' |
+  'savedMusic';
+export type PrivacyVisibility = 'everybody' | 'contacts' | 'closeFriends' | 'nonContacts' | 'nobody';
+export type BotsPrivacyType = 'allow' | 'disallow' | 'none';
+
+export interface ApiPrivacySettings {
+  visibility: PrivacyVisibility;
+  isUnspecified?: boolean;
+  allowUserIds: string[];
+  allowChatIds: string[];
+  blockUserIds: string[];
+  blockChatIds: string[];
+  shouldAllowPremium?: true;
+  botsPrivacy: BotsPrivacyType;
+}
+
+export interface ApiInputPrivacyRules {
+  visibility: PrivacyVisibility;
+  isUnspecified?: boolean;
+  allowedUsers?: ApiUser[];
+  allowedChats?: ApiChat[];
+  blockedUsers?: ApiUser[];
+  blockedChats?: ApiChat[];
+  shouldAllowPremium?: true;
+  botsPrivacy: BotsPrivacyType;
+}
+
 export interface ApiLanguage {
   isOfficial?: true;
   isRtl?: true;
@@ -12,17 +43,6 @@ export interface ApiLanguage {
   translationsUrl: string;
 }
 
-export type ApiOldLangString = string | {
-  zeroValue?: string;
-  oneValue?: string;
-  twoValue?: string;
-  fewValue?: string;
-  manyValue?: string;
-  otherValue?: string;
-};
-
-export type ApiOldLangPack = Record<string, ApiOldLangString | undefined>;
-
 export type LangPack = {
   langCode: string;
   version: number;
@@ -31,6 +51,7 @@ export type LangPack = {
 
 export type CachedLangData = {
   langPack: LangPack;
+  baseLangPack?: LangPack;
   language: ApiLanguage;
 };
 

@@ -1,24 +1,28 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiCountryCode, ApiUser } from '../../../api/types';
 
 import { CHAT_HEIGHT_PX } from '../../../config';
-import { getMainUsername, isUserId } from '../../../global/helpers';
+import { getMainUsername } from '../../../global/helpers';
 import buildClassName from '../../../util/buildClassName';
+import { isUserId } from '../../../util/entities/ids';
 import { formatPhoneNumberWithCode } from '../../../util/phoneNumber';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import Avatar from '../../common/Avatar';
 import FullNameTitle from '../../common/FullNameTitle';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Surface from '../../gili/layout/Surface';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import ListItem from '../../ui/ListItem';
 import Loading from '../../ui/Loading';
 import BlockUserModal from './BlockUserModal';
+
+import styles from './SettingsPrivacyBlockedUsers.module.scss';
 
 type OwnProps = {
   isActive?: boolean;
@@ -32,17 +36,17 @@ type StateProps = {
   phoneCodeList: ApiCountryCode[];
 };
 
-const SettingsPrivacyBlockedUsers: FC<OwnProps & StateProps> = ({
+const SettingsPrivacyBlockedUsers = ({
   isActive,
   onReset,
   chatsByIds,
   usersByIds,
   blockedIds,
   phoneCodeList,
-}) => {
+}: OwnProps & StateProps) => {
   const { unblockUser } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const [isBlockUserModalOpen, openBlockUserModal, closeBlockUserModal] = useFlag();
   const handleUnblockClick = useCallback((userId: string) => {
     unblockUser({ userId });
@@ -88,7 +92,7 @@ const SettingsPrivacyBlockedUsers: FC<OwnProps & StateProps> = ({
         narrow
         contextActions={[{
           title: 'Unblock',
-          icon: 'unlock',
+          icon: 'lock-crossed',
           handler: () => {
             handleUnblockClick(contactId);
           },
@@ -104,7 +108,12 @@ const SettingsPrivacyBlockedUsers: FC<OwnProps & StateProps> = ({
           {user?.phoneNumber && (
             <div className="contact-phone" dir="auto">{formatPhoneNumberWithCode(phoneCodeList, user.phoneNumber)}</div>
           )}
-          {userMainUsername && (<div className="contact-username" dir="auto">@{userMainUsername}</div>)}
+          {userMainUsername && (
+            <div className="contact-username" dir="auto">
+              @
+              {userMainUsername}
+            </div>
+          )}
         </div>
       </ListItem>
     );
@@ -112,34 +121,36 @@ const SettingsPrivacyBlockedUsers: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="settings-fab-wrapper">
-      <div className="settings-content infinite-scroll">
-        <div className="settings-item no-border">
-          <p className="settings-item-description-larger mt-0 mb-2" dir={lang.isRtl ? 'rtl' : undefined}>
-            {lang('BlockedUsersInfo')}
-          </p>
-        </div>
+      <Surface className={styles.surface}>
+        <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+          {lang('BlockedUsersInfo')}
+        </IslandDescription>
 
-        <div className="chat-list custom-scroll">
-          {blockedIds?.length ? (
-            <div className="scroll-container settings-item">
-              {blockedIds!.map((contactId, i) => renderContact(contactId, i, 0))}
-            </div>
-          ) : blockedIds && !blockedIds.length ? (
-            <div className="no-results" dir="auto">{lang('NoBlocked')}</div>
-          ) : (
-            <Loading key="loading" />
-          )}
-        </div>
-      </div>
+        <Island className={styles.listIsland}>
+          <div className="chat-list custom-scroll">
+            {blockedIds?.length ? (
+              <div
+                className="scroll-container"
+                style={`height: ${blockedIds.length * CHAT_HEIGHT_PX}px`}
+              >
+                {blockedIds.map((contactId, i) => renderContact(contactId, i, 0))}
+              </div>
+            ) : blockedIds && !blockedIds.length ? (
+              <div className="no-results" dir="auto">{lang('NoBlocked')}</div>
+            ) : (
+              <Loading key="loading" />
+            )}
+          </div>
+        </Island>
+      </Surface>
 
       <FloatingActionButton
         isShown
         className="block-user-button"
         onClick={openBlockUserModal}
         ariaLabel={lang('BlockContact')}
-      >
-        <i className="icon icon-add" />
-      </FloatingActionButton>
+        iconName="add"
+      />
       <BlockUserModal
         isOpen={isBlockUserModalOpen}
         onClose={closeBlockUserModal}
@@ -149,7 +160,7 @@ const SettingsPrivacyBlockedUsers: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const {
       chats: {
         byId: chatsByIds,

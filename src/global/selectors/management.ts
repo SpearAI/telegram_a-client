@@ -1,12 +1,16 @@
+import type { ApiChat } from '../../api/types';
 import type { GlobalState, TabArgs } from '../types';
 
+import { SERVICE_NOTIFICATIONS_USER_ID } from '../../config';
+import { isUserId } from '../../util/entities/ids';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
 import {
   getCanAddContact,
+  getHasAdminRight,
   isAnonymousForwardsChat,
-  isChatAdmin, isChatGroup, isUserBot, isUserId,
+  isChatAdmin, isChatGroup, isDeletedUser, isSystemBot, isUserBot, isUserRightBanned,
 } from '../helpers';
-import { selectChat, selectIsChatWithSelf } from './chats';
+import { selectChat, selectIsChatRestricted, selectIsChatWithSelf } from './chats';
 import { selectCurrentMessageList } from './messages';
 import { selectTabState } from './tabs';
 import { selectBot, selectUser } from './users';
@@ -71,7 +75,8 @@ export function selectCanManage<T extends GlobalState>(
   chatId: string,
 ) {
   const chat = selectChat(global, chatId);
-  if (!chat || chat.isRestricted) return false;
+  const isRestricted = selectIsChatRestricted(global, chatId);
+  if (!chat || isRestricted || chat.isMonoforum) return false;
 
   const isPrivate = isUserId(chat.id);
   const user = isPrivate ? selectUser(global, chatId) : undefined;
@@ -83,8 +88,40 @@ export function selectCanManage<T extends GlobalState>(
     && chat
     && !selectIsChatWithSelf(global, chat.id)
     && !isAnonymousForwardsChat(chat.id)
-    // chat.isCreator is for Basic Groups
-    && (isUserId(chat.id) || ((isChatAdmin(chat) || chat.isCreator) && !chat.isNotJoined))
+    && (isUserId(chat.id) || (isChatAdmin(chat) && !chat.isNotJoined))
     && !isBot,
   );
+}
+
+export function selectCanManageAutoDelete<T extends GlobalState>(
+  global: T,
+  chatId: string,
+) {
+  const chat = selectChat(global, chatId);
+  if (!chat || selectIsChatRestricted(global, chatId) || chat.isMonoforum) return false;
+
+  if (
+    selectIsChatWithSelf(global, chatId)
+    || isSystemBot(chatId)
+    || isAnonymousForwardsChat(chatId)
+    || chatId === SERVICE_NOTIFICATIONS_USER_ID
+  ) {
+    return false;
+  }
+
+  if (isUserId(chatId)) {
+    const user = selectUser(global, chatId);
+    return Boolean(user && !user.isSupport && !isDeletedUser(user));
+  }
+
+  return getCanChangeChatInfo(chat);
+}
+
+function getCanChangeChatInfo(chat: ApiChat) {
+  if (chat.isOwner) return true;
+  if (chat.isForbidden || chat.isNotJoined) return false;
+  if (chat.adminRights) return getHasAdminRight(chat, 'changeInfo');
+
+  // Regular members can be granted the right only in groups
+  return isChatGroup(chat) && !isUserRightBanned(chat, 'changeInfo');
 }

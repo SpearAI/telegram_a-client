@@ -1,21 +1,23 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import { memo, useState } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
+import type { ApiUser } from '../../api/types';
+
 import {
-  getPrivateChatUserId,
   getUserFirstOrLastName,
   isChatBasicGroup,
   isChatChannel,
   isChatSuperGroup,
-  isUserId,
 } from '../../global/helpers';
 import { selectChat, selectIsChatWithSelf, selectUser } from '../../global/selectors';
+import { isUserId } from '../../util/entities/ids';
 import renderText from './helpers/renderText';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
+import useLastCallback from '../../hooks/useLastCallback';
 
 import Button from '../ui/Button';
+import Checkbox from '../ui/Checkbox';
 import Modal from '../ui/Modal';
 
 export type OwnProps = {
@@ -32,36 +34,37 @@ type StateProps = {
   isGroup: boolean;
   isSuperGroup: boolean;
   canPinForAll: boolean;
-  contactName?: string;
+  contactUser?: ApiUser;
 };
 
-const PinMessageModal: FC<OwnProps & StateProps> = ({
+const PinMessageModal = ({
   isOpen,
+  chatId,
   messageId,
   isChannel,
   isGroup,
   isSuperGroup,
   canPinForAll,
-  contactName,
+  contactUser,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { pinMessage } = getActions();
 
-  const handlePinMessageForAll = useCallback(() => {
+  const [shouldPinForAll, setShouldPinForAll] = useState(true);
+
+  const handlePinMessage = useLastCallback(() => {
     pinMessage({
-      messageId, isUnpin: false,
+      chatId,
+      messageId,
+      isUnpin: false,
+      isOneSide: !shouldPinForAll,
+      isSilent: !shouldPinForAll,
     });
     onClose();
-  }, [pinMessage, messageId, onClose]);
+  });
 
-  const handlePinMessage = useCallback(() => {
-    pinMessage({
-      messageId, isUnpin: false, isOneSide: true, isSilent: true,
-    });
-    onClose();
-  }, [messageId, onClose, pinMessage]);
-
-  const lang = useOldLang();
+  const lang = useLang();
+  const contactName = getUserFirstOrLastName(lang, contactUser);
 
   function renderMessage() {
     if (isChannel) {
@@ -83,17 +86,19 @@ const PinMessageModal: FC<OwnProps & StateProps> = ({
       title={lang('PinMessageAlertTitle')}
     >
       <p>{renderMessage()}</p>
-      <div className="dialog-buttons-column">
-        <Button className="confirm-dialog-button" isText onClick={handlePinMessage}>
+      {canPinForAll && (
+        <Checkbox
+          className="dialog-checkbox"
+          label={contactName ? renderText(lang('ConversationPinMessagesFor', { user: contactName }))
+            : lang('ConversationPinMessageAlertPinAndNotifyMembers')}
+          checked={shouldPinForAll}
+          onCheck={setShouldPinForAll}
+        />
+      )}
+      <div className="dialog-buttons">
+        <Button className="confirm-dialog-button" isText testId="pin-confirm" onClick={handlePinMessage}>
           {lang('DialogPin')}
         </Button>
-        {canPinForAll && (
-          <Button className="confirm-dialog-button" isText onClick={handlePinMessageForAll}>
-            {contactName
-              ? renderText(lang('Conversation.PinMessagesFor', contactName))
-              : lang('Conversation.PinMessageAlert.PinAndNotifyMembers')}
-          </Button>
-        )}
         <Button className="confirm-dialog-button" isText onClick={onClose}>{lang('Cancel')}</Button>
       </div>
     </Modal>
@@ -101,7 +106,7 @@ const PinMessageModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const isPrivateChat = isUserId(chatId);
     const isChatWithSelf = selectIsChatWithSelf(global, chatId);
     const chat = selectChat(global, chatId);
@@ -109,8 +114,8 @@ export default memo(withGlobal<OwnProps>(
     const isGroup = Boolean(chat) && isChatBasicGroup(chat);
     const isSuperGroup = Boolean(chat) && isChatSuperGroup(chat);
     const canPinForAll = (isPrivateChat && !isChatWithSelf) || isSuperGroup || isGroup;
-    const contactName = chat && isUserId(chat.id)
-      ? getUserFirstOrLastName(selectUser(global, getPrivateChatUserId(chat)!))
+    const contactUser = chatId && isUserId(chatId)
+      ? selectUser(global, chatId)
       : undefined;
 
     return {
@@ -120,7 +125,7 @@ export default memo(withGlobal<OwnProps>(
       isGroup,
       isSuperGroup,
       canPinForAll,
-      contactName,
+      contactUser,
     };
   },
 )(PinMessageModal));

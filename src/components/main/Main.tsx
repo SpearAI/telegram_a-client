@@ -1,46 +1,54 @@
 import '../../global/actions/all';
 
-import React, {
+import {
   beginHeavyAnimation,
-  memo, useEffect, useLayoutEffect,
+  memo, onFullyIdle, useEffect, useLayoutEffect,
   useRef, useState,
 } from '../../lib/teact/teact';
-import { addExtraClass } from '../../lib/teact/teact-dom';
+import { addExtraClass, setExtraStyles } from '../../lib/teact/teact-dom';
 import { getActions, getGlobal, withGlobal } from '../../global';
 
-import type { ApiChatFolder, ApiMessage, ApiUser } from '../../api/types';
-import type { ApiLimitTypeWithModal, TabState } from '../../global/types';
-import { ElectronEvent } from '../../types/electron';
+import type { ApiChatFolder, ApiLimitTypeWithModal, ApiStarGiftAuctionState, ApiUser } from '../../api/types';
+import type { TabState } from '../../global/types';
 
-import { BASE_EMOJI_KEYWORD_LANG, DEBUG, INACTIVE_MARKER } from '../../config';
+import { BASE_EMOJI_KEYWORD_LANG, DEBUG, FOLDERS_POSITION_LEFT } from '../../config';
 import { requestNextMutation } from '../../lib/fasterdom/fasterdom';
 import {
+  selectAreFoldersPresent,
   selectCanAnimateInterface,
   selectChatFolder,
   selectChatMessage,
   selectCurrentMessageList,
+  selectIsCurrentUserFrozen,
   selectIsCurrentUserPremium,
   selectIsForwardModalOpen,
   selectIsMediaViewerOpen,
   selectIsReactionPickerOpen,
   selectIsRightColumnShown,
-  selectIsServiceChatReady,
   selectIsStoryViewerOpen,
   selectPerformanceSettingsValue,
+  selectTabSelectedGiftAuction,
   selectTabState,
   selectUser,
 } from '../../global/selectors';
+import { selectSharedSettings } from '../../global/selectors/sharedState';
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
+import { IS_ANDROID, IS_IOS, IS_MAC_OS, IS_WAVE_TRANSFORM_SUPPORTED } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
+import { startCacheCleanup } from '../../util/cacheApi';
 import { waitForTransitionEnd } from '../../util/cssAnimationEndListeners';
 import { processDeepLink } from '../../util/deeplink';
 import { Bundles, loadBundle } from '../../util/moduleLoader';
 import { parseInitialLocationHash, parseLocationHash } from '../../util/routing';
+import { reconcileCanceledStoryUploads } from '../../util/storyUploadQueue';
 import updateIcon from '../../util/updateIcon';
-import { IS_ANDROID, IS_ELECTRON, IS_WAVE_TRANSFORM_SUPPORTED } from '../../util/windowEnvironment';
 import { updateCrmWithTimeout } from '../../nreach/helpers';
+import { REM } from '../common/helpers/mediaDimensions';
+import { updateTopReserveWithScrollCompensation } from '../middle/helpers/messageListReserves';
 
 import useInterval from '../../hooks/schedulers/useInterval';
 import useTimeout from '../../hooks/schedulers/useTimeout';
+import useTauriEvent from '../../hooks/tauri/useTauriEvent';
 import useAppLayout from '../../hooks/useAppLayout';
 import useForceUpdate from '../../hooks/useForceUpdate';
 import useLang from '../../hooks/useLang';
@@ -51,6 +59,7 @@ import useSyncEffect from '../../hooks/useSyncEffect';
 import useBackgroundMode from '../../hooks/window/useBackgroundMode';
 import useBeforeUnload from '../../hooks/window/useBeforeUnload';
 import { useFullscreenStatus } from '../../hooks/window/useFullscreen';
+import { PANE_GAP_REM, type PaneState } from '../middle/hooks/useHeaderPane';
 
 import ActiveCallHeader from '../calls/ActiveCallHeader.async';
 import GroupCall from '../calls/group/GroupCall.async';
@@ -60,62 +69,64 @@ import CustomEmojiSetsModal from '../common/CustomEmojiSetsModal.async';
 import DeleteMessageModal from '../common/DeleteMessageModal.async';
 import StickerSetModal from '../common/StickerSetModal.async';
 import UnreadCount from '../common/UnreadCounter';
+import Wallpaper from '../common/Wallpaper';
 import LeftColumn from '../left/LeftColumn';
 import MediaViewer from '../mediaViewer/MediaViewer.async';
-import AudioPlayer from '../middle/AudioPlayer';
 import ReactionPicker from '../middle/message/reactions/ReactionPicker.async';
 import MessageListHistoryHandler from '../middle/MessageListHistoryHandler';
 import MiddleColumn from '../middle/MiddleColumn';
+import AudioPlayer from '../middle/panes/AudioPlayer';
+import FloatingRoundVideo from '../middle/panes/FloatingRoundVideo';
 import ModalContainer from '../modals/ModalContainer';
 import PaymentModal from '../payment/PaymentModal.async';
 import ReceiptModal from '../payment/ReceiptModal.async';
 import RightColumn from '../right/RightColumn';
+import StoryDraftsModal from '../story/publish/StoryDraftsModal.async';
+import StoryPublisher from '../story/publish/StoryPublisher.async';
 import StoryViewer from '../story/StoryViewer.async';
 import AttachBotRecipientPicker from './AttachBotRecipientPicker.async';
 import BotTrustModal from './BotTrustModal.async';
 import DeleteFolderDialog from './DeleteFolderDialog.async';
-import Dialogs from './Dialogs.async';
+import Dialogs from './Dialogs';
 import DownloadManager from './DownloadManager';
 import DraftRecipientPicker from './DraftRecipientPicker.async';
+import FoldersSidebar from './FoldersSidebar';
 import ForwardRecipientPicker from './ForwardRecipientPicker.async';
 import GameModal from './GameModal';
 import HistoryCalendar from './HistoryCalendar.async';
 import NewContactModal from './NewContactModal.async';
-import Notifications from './Notifications.async';
 import PremiumLimitReachedModal from './premium/common/PremiumLimitReachedModal.async';
 import GiveawayModal from './premium/GiveawayModal.async';
 import PremiumMainModal from './premium/PremiumMainModal.async';
 import StarsGiftingPickerModal from './premium/StarsGiftingPickerModal.async';
-import SafeLinkModal from './SafeLinkModal.async';
 import ConfettiContainer from './visualEffects/ConfettiContainer';
-import SnapEffectContainer from './visualEffects/SnapEffectContainer';
 import WaveContainer from './visualEffects/WaveContainer';
 
 import './Main.scss';
+import backgroundStyles from '../../styles/_patternBackground.module.scss';
 
 export interface OwnProps {
   isMobile?: boolean;
 }
 
 type StateProps = {
+  chatId?: string;
   isMasterTab?: boolean;
   currentUserId?: string;
+  hasCurrentUser?: boolean;
   isLeftColumnOpen: boolean;
   isMiddleColumnOpen: boolean;
   isRightColumnOpen: boolean;
   isMediaViewerOpen: boolean;
   isStoryViewerOpen: boolean;
+  isStoryPublisherOpen: boolean;
+  isStoryDraftsOpen?: boolean;
   isForwardModalOpen: boolean;
-  hasNotifications: boolean;
-  hasDialogs: boolean;
-  audioMessage?: ApiMessage;
-  safeLinkModalUrl?: string;
   isHistoryCalendarOpen: boolean;
   shouldSkipHistoryAnimations?: boolean;
   openedStickerSetShortName?: string;
   openedCustomEmojiSetIds?: string[];
   activeGroupCallId?: string;
-  isServiceChatReady?: boolean;
   wasTimeFormatSetManually?: boolean;
   isPhoneCallActive?: boolean;
   addedSetIds?: string[];
@@ -129,6 +140,7 @@ type StateProps = {
   botTrustRequest?: TabState['botTrustRequest'];
   botTrustRequestBot?: ApiUser;
   requestedAttachBotInChat?: TabState['requestedAttachBotInChat'];
+  requestedBotStartGroup?: TabState['requestedBotStartGroup'];
   requestedDraft?: TabState['requestedDraft'];
   limitReached?: ApiLimitTypeWithModal;
   deleteFolderDialog?: ApiChatFolder;
@@ -142,33 +154,37 @@ type StateProps = {
   noRightColumnAnimation?: boolean;
   withInterfaceAnimations?: boolean;
   isSynced?: boolean;
+  isAccountFrozen?: boolean;
+  isAppConfigLoaded?: boolean;
+  isFoldersSidebarShown: boolean;
+  diceEmojies?: string[];
+  selectedGiftAuction?: ApiStarGiftAuctionState;
 };
 
 const APP_OUTDATED_TIMEOUT_MS = 5 * 60 * 1000; // 5 min
 const CALL_BUNDLE_LOADING_DELAY_MS = 5000; // 5 sec
+const EDITOR_BUNDLE_LOADING_DELAY_MS = 10000; // 10 sec
+const CACHE_CLEANUP_DELAY_MS = 60000; // 1 min
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 let DEBUG_isLogged = false;
 
 const Main = ({
   isMobile,
+  chatId,
   isLeftColumnOpen,
   isMiddleColumnOpen,
   isRightColumnOpen,
   isMediaViewerOpen,
   isStoryViewerOpen,
+  isStoryPublisherOpen,
+  isStoryDraftsOpen,
   isForwardModalOpen,
-  hasNotifications,
-  hasDialogs,
-  audioMessage,
   activeGroupCallId,
-  safeLinkModalUrl,
   isHistoryCalendarOpen,
   shouldSkipHistoryAnimations,
   limitReached,
   openedStickerSetShortName,
   openedCustomEmojiSetIds,
-  isServiceChatReady,
   withInterfaceAnimations,
   wasTimeFormatSetManually,
   addedSetIds,
@@ -182,6 +198,7 @@ const Main = ({
   botTrustRequest,
   botTrustRequestBot,
   requestedAttachBotInChat,
+  requestedBotStartGroup,
   requestedDraft,
   isPremiumModalOpen,
   isGiveawayModalOpen,
@@ -196,6 +213,12 @@ const Main = ({
   noRightColumnAnimation,
   isSynced,
   currentUserId,
+  hasCurrentUser,
+  isAccountFrozen,
+  isAppConfigLoaded,
+  isFoldersSidebarShown,
+  diceEmojies,
+  selectedGiftAuction,
 }: OwnProps & StateProps) => {
   const {
     initMain,
@@ -206,13 +229,16 @@ const Main = ({
     loadNotificationExceptions,
     updateIsOnline,
     onTabFocusChange,
-    loadTopInlineBots,
+    loadTopPeers,
     loadEmojiKeywords,
     loadCountryList,
     loadAvailableReactions,
     loadStickerSets,
+    loadDiceStickers,
     loadPremiumGifts,
+    loadTonGifts,
     loadStarGifts,
+    loadMyUniqueGifts,
     loadDefaultTopicIcons,
     loadAddedStickers,
     loadFavoriteStickers,
@@ -220,10 +246,10 @@ const Main = ({
     ensureTimeFormat,
     closeStickerSetModal,
     closeCustomEmojiSets,
-    checkVersionNotification,
     loadConfig,
     loadAppConfig,
     loadAttachBots,
+    loadWalletState,
     loadContactList,
     loadCustomEmojis,
     loadGenericEmojiEffects,
@@ -233,21 +259,30 @@ const Main = ({
     openThread,
     toggleLeftColumn,
     loadRecentEmojiStatuses,
+    loadUserCollectibleStatuses,
     updatePageTitle,
     loadTopReactions,
     loadRecentReactions,
     loadDefaultTagReactions,
     loadFeaturedEmojiStickers,
-    setIsElectronUpdateAvailable,
     loadAuthorizations,
     loadPeerColors,
     loadSavedReactionTags,
     loadTimezones,
+    loadAiComposeTones,
     loadQuickReplies,
     loadStarStatus,
     loadAvailableEffects,
-    loadTopBotApps,
     loadPaidReactionPrivacy,
+    loadPasswordInfo,
+    loadBotFreezeAppeal,
+    loadAllChats,
+    loadAllStories,
+    loadAllHiddenStories,
+    loadContentSettings,
+    loadGiftAuction,
+    loadPromoData,
+    loadActiveGiftAuctions,
   } = getActions();
 
   if (DEBUG && !DEBUG_isLogged) {
@@ -263,10 +298,18 @@ const Main = ({
     void loadBundle(Bundles.Calls);
   }, CALL_BUNDLE_LOADING_DELAY_MS);
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const leftColumnRef = useRef<HTMLDivElement>(null);
+  useTimeout(() => {
+    onFullyIdle(() => {
+      void loadBundle(Bundles.Editor);
+    });
+  }, isSynced ? EDITOR_BUNDLE_LOADING_DELAY_MS : undefined);
+
+  useTimeout(() => {
+    onFullyIdle(startCacheCleanup);
+  }, CACHE_CLEANUP_DELAY_MS);
+
+  const containerRef = useRef<HTMLDivElement>();
+  const leftColumnRef = useRef<HTMLDivElement>();
 
   /* <-- NREACH CODE START --> */
   const [crmPageInitialized, setCrmPageInitialized] = useState(false);
@@ -274,8 +317,14 @@ const Main = ({
   // Example in a React component or similar central script
   useEffect(() => {
     function receiveMessage(event: MessageEvent) {
-      // eslint-disable-next-line max-len
-      const domains = ['http://localhost:3000', 'https://develop.nreach.io', 'https://app.nreach.io', 'https://develop.d25qb5qv8apj8m.amplifyapp.com', 'https://main.deq09zb7fu5m5.amplifyapp.com', 'https://feature-customer-support-product-investors-demo.d375rsht6g1ozk.amplifyapp.com'];
+      const domains = [
+        'http://localhost:3000',
+        'https://develop.nreach.io',
+        'https://app.nreach.io',
+        'https://develop.d25qb5qv8apj8m.amplifyapp.com',
+        'https://main.deq09zb7fu5m5.amplifyapp.com',
+        'https://feature-customer-support-product-investors-demo.d375rsht6g1ozk.amplifyapp.com',
+      ];
       // Check the origin for security reasons
       if (!domains.includes(event.origin)) {
         return;
@@ -338,73 +387,94 @@ const Main = ({
     }
   }, [isDesktop, isLeftColumnOpen, isMiddleColumnOpen, isMobile, toggleLeftColumn]);
 
-  useInterval(checkAppVersion, isMasterTab ? APP_OUTDATED_TIMEOUT_MS : undefined, true);
-
   useEffect(() => {
-    if (!IS_ELECTRON) {
-      return undefined;
+    if (IS_TAURI && IS_MAC_OS) {
+      window.tauri?.markTitleBarOverlay(true, isMobile);
     }
+  }, [isMobile]);
 
-    const removeUpdateAvailableListener = window.electron!.on(ElectronEvent.UPDATE_AVAILABLE, () => {
-      setIsElectronUpdateAvailable(true);
-    });
-
-    const removeUpdateErrorListener = window.electron!.on(ElectronEvent.UPDATE_ERROR, () => {
-      setIsElectronUpdateAvailable(false);
-      removeUpdateAvailableListener?.();
-    });
-
-    return () => {
-      removeUpdateErrorListener?.();
-      removeUpdateAvailableListener?.();
-    };
-  }, []);
+  useInterval(checkAppVersion, isMasterTab ? APP_OUTDATED_TIMEOUT_MS : undefined, true);
 
   // Initial API calls
   useEffect(() => {
     if (isMasterTab && isSynced) {
-      updateIsOnline(true);
+      updateIsOnline({ isOnline: true });
       loadConfig();
       loadAppConfig();
       loadPeerColors();
       initMain();
-      loadAvailableReactions();
-      loadAnimatedEmojis();
-      loadNotificationSettings();
-      loadNotificationExceptions();
-      loadAttachBots();
       loadContactList();
-      loadDefaultTopicIcons();
       checkAppVersion();
-      loadTopReactions();
-      loadRecentReactions();
-      loadDefaultTagReactions();
-      loadFeaturedEmojiStickers();
-      loadTopInlineBots();
-      loadEmojiKeywords({ language: BASE_EMOJI_KEYWORD_LANG });
-      loadTimezones();
-      loadQuickReplies();
-      loadStarStatus();
-      loadPremiumGifts();
-      loadStarGifts();
-      loadAvailableEffects();
-      loadBirthdayNumbersStickers();
-      loadRestrictedEmojiStickers();
-      loadGenericEmojiEffects();
-      loadSavedReactionTags();
       loadAuthorizations();
-      loadTopBotApps();
-      loadPaidReactionPrivacy();
+      loadPasswordInfo();
     }
   }, [isMasterTab, isSynced]);
 
+  // Initial API calls
+  useEffect(() => {
+    if (isMasterTab && isSynced && isAppConfigLoaded && !isAccountFrozen) {
+      loadAllStories();
+      loadAllHiddenStories();
+      loadPromoData();
+      loadContentSettings();
+      loadRecentReactions();
+      loadDefaultTagReactions();
+      loadAttachBots();
+
+      // `wallet.getState` creates the wallet on first call, so it is only made where the wallet is rolled out
+      if (getGlobal().appConfig.isWalletAvailable) {
+        loadWalletState();
+      }
+
+      loadNotificationSettings();
+      loadNotificationExceptions();
+      loadTopPeers({ category: 'botsInline' });
+      loadTopReactions();
+      loadStarStatus();
+      loadEmojiKeywords({ language: BASE_EMOJI_KEYWORD_LANG });
+      loadFeaturedEmojiStickers();
+      loadSavedReactionTags();
+      loadTopPeers({ category: 'botsApp' });
+      loadTopPeers({ category: 'botsGuestChat' });
+      loadPaidReactionPrivacy();
+      loadDefaultTopicIcons();
+      loadAnimatedEmojis();
+      loadAvailableReactions();
+      loadUserCollectibleStatuses();
+      loadGenericEmojiEffects();
+      loadPremiumGifts();
+      loadTonGifts();
+      loadStarGifts();
+      loadMyUniqueGifts();
+      loadAvailableEffects();
+      loadBirthdayNumbersStickers();
+      loadRestrictedEmojiStickers();
+      loadQuickReplies();
+      loadTimezones();
+      loadAiComposeTones();
+      loadActiveGiftAuctions();
+    }
+  }, [isMasterTab, isSynced, isAppConfigLoaded, isAccountFrozen]);
+
+  // The saved list is keyed on the current user, who may land in the global after the first sync
+  useEffect(() => {
+    if (isMasterTab && isSynced && isAppConfigLoaded && !isAccountFrozen && hasCurrentUser) {
+      loadAllChats({ listType: 'saved' });
+    }
+  }, [isMasterTab, isSynced, isAppConfigLoaded, isAccountFrozen, hasCurrentUser]);
+
+  // Every tab, not only the master: a reloaded tab may have left its own canceled posts
+  useEffect(() => {
+    if (isSynced && hasCurrentUser) void reconcileCanceledStoryUploads();
+  }, [isSynced, hasCurrentUser]);
+
   // Initial Premium API calls
   useEffect(() => {
-    if (isMasterTab && isCurrentUserPremium) {
+    if (isMasterTab && isCurrentUserPremium && isAppConfigLoaded && !isAccountFrozen) {
       loadDefaultStatusIcons();
       loadRecentEmojiStatuses();
     }
-  }, [isCurrentUserPremium, isMasterTab]);
+  }, [isCurrentUserPremium, isMasterTab, isAppConfigLoaded, isAccountFrozen]);
 
   // Language-based API calls
   useEffect(() => {
@@ -414,10 +484,8 @@ const Main = ({
       }
 
       loadCountryList({ langCode: lang.code });
-
-      loadAttachBots();
     }
-  }, [lang, isMasterTab]);
+  }, [lang.code, isMasterTab]);
 
   // Re-fetch cached saved emoji for `localDb`
   useEffect(() => {
@@ -431,7 +499,7 @@ const Main = ({
 
   // Sticker sets
   useEffect(() => {
-    if (isMasterTab && isSynced) {
+    if (isMasterTab && isSynced && isAppConfigLoaded && !isAccountFrozen) {
       if (!addedSetIds || !addedCustomEmojiIds) {
         loadStickerSets();
         loadFavoriteStickers();
@@ -441,14 +509,17 @@ const Main = ({
         loadAddedStickers();
       }
     }
-  }, [addedSetIds, addedCustomEmojiIds, isMasterTab, isSynced]);
+  }, [addedSetIds, addedCustomEmojiIds, isMasterTab, isSynced, isAppConfigLoaded, isAccountFrozen]);
 
-  // Check version when service chat is ready
   useEffect(() => {
-    if (isServiceChatReady && isMasterTab) {
-      checkVersionNotification();
+    if (isMasterTab && isSynced && isAppConfigLoaded && !isAccountFrozen && diceEmojies) {
+      loadDiceStickers();
     }
-  }, [isServiceChatReady, isMasterTab]);
+  }, [isMasterTab, isSynced, isAppConfigLoaded, isAccountFrozen, diceEmojies]);
+
+  useEffect(() => {
+    loadBotFreezeAppeal();
+  }, [isAppConfigLoaded]);
 
   // Ensure time format
   useEffect(() => {
@@ -463,16 +534,24 @@ const Main = ({
     updatePageTitle();
 
     const parsedInitialLocationHash = parseInitialLocationHash();
+    // The link is deleted after the first use. `isSynced` turns true again after every reconnect and unlock, and the
+    // same link would open again each time, for example putting its amount into a transfer the user is filling in.
     if (parsedInitialLocationHash?.tgaddr) {
-      processDeepLink(decodeURIComponent(parsedInitialLocationHash.tgaddr));
+      const link = parsedInitialLocationHash.tgaddr;
+      delete parsedInitialLocationHash.tgaddr;
+      processDeepLink(link, { type: 'inner' });
+    }
+
+    if (IS_TAURI) {
+      // Links that arrive before the page loads, such as the one that launched the app, cannot come as events
+      void takePendingTauriDeepLinks().then(processTauriDeepLinks);
     }
   }, [isSynced]);
 
-  useEffect(() => {
-    return window.electron?.on(ElectronEvent.DEEPLINK, (link: string) => {
-      processDeepLink(decodeURIComponent(link));
-    });
-  }, []);
+  useTauriEvent<string[]>('deeplink', (event) => {
+    // A newer link replaces the ones still waiting, such as the launch link clicked again while the app syncs
+    void takePendingTauriDeepLinks().then(() => processTauriDeepLinks(event.payload));
+  });
 
   useEffect(() => {
     const parsedLocationHash = parseLocationHash(currentUserId);
@@ -484,6 +563,15 @@ const Main = ({
       type: parsedLocationHash.type,
     });
   }, [currentUserId]);
+
+  // Refresh gift auction subscription
+  const auctionTimeout = selectedGiftAuction?.state.type === 'active' ? selectedGiftAuction?.timeout : undefined;
+  const auctionGiftId = selectedGiftAuction?.gift.id;
+  useInterval(() => {
+    if (auctionGiftId) {
+      loadGiftAuction({ giftId: auctionGiftId });
+    }
+  }, auctionTimeout ? auctionTimeout * 1000 : undefined);
 
   // Restore Transition slide class after async rendering
   useLayoutEffect(() => {
@@ -528,6 +616,7 @@ const Main = ({
   useShowTransition({
     ref: containerRef,
     isOpen: isRightColumnOpen,
+    noMountTransition: true,
     noCloseTransition: shouldSkipHistoryAnimations,
     prefix: 'right-column-',
   });
@@ -559,12 +648,17 @@ const Main = ({
     });
   }, [isMiddleColumnOpen, isRightColumnOpen, noRightColumnAnimation, forceUpdate]);
 
+  const bgClassName = buildClassName(
+    !noRightColumnAnimation && backgroundStyles.withTransition,
+  );
+
   const className = buildClassName(
     willAnimateLeftColumnRef.current && 'left-column-animating',
     willAnimateRightColumnRef.current && 'right-column-animating',
     isNarrowMessageList && 'narrow-message-list',
     shouldSkipHistoryAnimations && 'history-animation-disabled',
     isFullscreen && 'is-fullscreen',
+    isFoldersSidebarShown && 'folders-sidebar-visible',
   );
 
   const handleBlur = useLastCallback(() => {
@@ -574,11 +668,31 @@ const Main = ({
   const handleFocus = useLastCallback(() => {
     onTabFocusChange({ isBlurred: false });
 
-    if (!document.title.includes(INACTIVE_MARKER)) {
-      updatePageTitle();
-    }
+    updatePageTitle();
 
     updateIcon(false);
+  });
+
+  const playerReserveRef = useRef(0);
+  const handlePlayerPaneStateChange = useLastCallback(({ height }: PaneState) => {
+    const main = containerRef.current;
+    const middleColumn = document.getElementById('MiddleColumn');
+    if (!main || !middleColumn) return;
+    const occupiedHeight = height ? height + PANE_GAP_REM * REM : 0;
+    const heightDelta = occupiedHeight - playerReserveRef.current;
+    if (!heightDelta) return;
+    playerReserveRef.current = occupiedHeight;
+    const parkedShift = occupiedHeight ? '0px' : 'var(--middle-panel-inline-padding)';
+    updateTopReserveWithScrollCompensation(middleColumn, heightDelta, () => {
+      setExtraStyles(main, {
+        '--middle-header-player-height': `${occupiedHeight}px`,
+        '--middle-header-player-parked': parkedShift,
+      });
+      setExtraStyles(middleColumn, {
+        '--middle-header-player-height': `${occupiedHeight}px`,
+        '--middle-header-player-parked': parkedShift,
+      });
+    }, [main]);
   });
 
   const handleStickerSetModalClose = useLastCallback(() => {
@@ -590,24 +704,43 @@ const Main = ({
   });
 
   // Online status and browser tab indicators
-  useBackgroundMode(handleBlur, handleFocus, !!IS_ELECTRON);
+  useBackgroundMode(handleBlur, handleFocus, IS_TAURI);
   useBeforeUnload(handleBlur);
   usePreventPinchZoomGesture(isMediaViewerOpen || isStoryViewerOpen);
 
   return (
-    <div ref={containerRef} id="Main" className={className}>
-      <LeftColumn ref={leftColumnRef} />
-      <MiddleColumn leftColumnRef={leftColumnRef} isMobile={isMobile} />
+    <Wallpaper
+      chatId={chatId}
+      containerRef={containerRef}
+      id="Main"
+      className={className}
+      bgClassName={bgClassName}
+      shouldExtendChatWallpaper={!isMobile}
+      withSnapshot
+      browserColorMode={!IS_IOS || !isMobile ? undefined
+        : isMiddleColumnOpen && !isLeftColumnOpen && !isRightColumnOpen ? 'wallpaper' : 'surface'}
+    >
+      {IS_TAURI && IS_MAC_OS && (
+        <div className="tauri-drag-region" data-tauri-drag-region />
+      )}
+      <FoldersSidebar isMobile={isMobile} isActive={isFoldersSidebarShown} />
+      <LeftColumn ref={leftColumnRef} isFoldersSidebarShown={isFoldersSidebarShown} />
+      <MiddleColumn
+        leftColumnRef={leftColumnRef}
+        isMobile={isMobile}
+        onPlayerPaneStateChange={handlePlayerPaneStateChange}
+      />
       <RightColumn isMobile={isMobile} />
       <MediaViewer isOpen={isMediaViewerOpen} />
       <StoryViewer isOpen={isStoryViewerOpen} />
+      <StoryPublisher isOpen={isStoryPublisherOpen} />
+      <StoryDraftsModal isOpen={isStoryDraftsOpen} />
       <ForwardRecipientPicker isOpen={isForwardModalOpen} />
       <DraftRecipientPicker requestedDraft={requestedDraft} />
-      <Notifications isOpen={hasNotifications} />
-      <Dialogs isOpen={hasDialogs} />
-      {audioMessage && <AudioPlayer key={audioMessage.id} message={audioMessage} noUi />}
+      <Dialogs />
+      <AudioPlayer noUi />
+      <FloatingRoundVideo />
       <ModalContainer />
-      <SafeLinkModal url={safeLinkModalUrl} />
       <HistoryCalendar isOpen={isHistoryCalendarOpen} />
       <StickerSetModal
         isOpen={Boolean(openedStickerSetShortName)}
@@ -629,7 +762,6 @@ const Main = ({
       <DownloadManager />
       <ConfettiContainer />
       {IS_WAVE_TRANSFORM_SUPPORTED && <WaveContainer />}
-      <SnapEffectContainer />
       <PhoneCall isActive={isPhoneCallActive} />
       <UnreadCount isForAppBadge />
       <RatePhoneCallModal isOpen={isRatePhoneCallModalOpen} />
@@ -638,7 +770,10 @@ const Main = ({
         type={botTrustRequest?.type}
         shouldRequestWriteAccess={botTrustRequest?.shouldRequestWriteAccess}
       />
-      <AttachBotRecipientPicker requestedAttachBotInChat={requestedAttachBotInChat} />
+      <AttachBotRecipientPicker
+        requestedAttachBotInChat={requestedAttachBotInChat}
+        requestedBotStartGroup={requestedBotStartGroup}
+      />
       <MessageListHistoryHandler />
       <PremiumMainModal isOpen={isPremiumModalOpen} />
       <GiveawayModal isOpen={isGiveawayModalOpen} />
@@ -649,35 +784,46 @@ const Main = ({
       <DeleteFolderDialog folder={deleteFolderDialog} />
       <ReactionPicker isOpen={isReactionPickerOpen} />
       <DeleteMessageModal isOpen={isDeleteMessageModalOpen} />
-    </div>
+    </Wallpaper>
   );
 };
 
+function takePendingTauriDeepLinks() {
+  // Older app versions have no such command
+  return window.tauri.takePendingDeepLinks().catch((): string[] => []);
+}
+
+function processTauriDeepLinks(urls: string[]) {
+  urls.forEach((url) => {
+    try {
+      const decodedUrl = decodeURIComponent(url);
+      processDeepLink(decodedUrl, { type: 'inner' });
+    } catch (e) {
+      if (DEBUG) {
+        // eslint-disable-next-line no-console
+        console.error('Failed to process deep link', e);
+      }
+    }
+  });
+}
+
 export default memo(withGlobal<OwnProps>(
-  (global, { isMobile }): StateProps => {
+  (global, { isMobile }): Complete<StateProps> => {
     const {
-      settings: {
-        byKey: {
-          wasTimeFormatSetManually,
-        },
-      },
       currentUserId,
     } = global;
 
     const {
       botTrustRequest,
       requestedAttachBotInChat,
+      requestedBotStartGroup,
       requestedDraft,
-      safeLinkModalUrl,
       openedStickerSetShortName,
       openedCustomEmojiSetIds,
       shouldSkipHistoryAnimations,
       openedGame,
-      audioPlayer,
       isLeftColumnShown,
       historyCalendarSelectedAt,
-      notifications,
-      dialogs,
       newContact,
       ratingPhoneCall,
       premiumModal,
@@ -690,36 +836,36 @@ export default memo(withGlobal<OwnProps>(
       deleteFolderDialogModal,
     } = selectTabState(global);
 
-    const { chatId: audioChatId, messageId: audioMessageId } = audioPlayer;
-    const audioMessage = audioChatId && audioMessageId
-      ? selectChatMessage(global, audioChatId, audioMessageId)
-      : undefined;
+    const selectedGiftAuction = selectTabSelectedGiftAuction(global);
+
+    const { wasTimeFormatSetManually, foldersPosition } = selectSharedSettings(global);
+
     const gameMessage = openedGame && selectChatMessage(global, openedGame.chatId, openedGame.messageId);
     const gameTitle = gameMessage?.content.game?.title;
     const { chatId } = selectCurrentMessageList(global) || {};
     const noRightColumnAnimation = !selectPerformanceSettingsValue(global, 'rightColumnAnimations')
-        || !selectCanAnimateInterface(global);
+      || !selectCanAnimateInterface(global);
 
     const deleteFolderDialog = deleteFolderDialogModal ? selectChatFolder(global, deleteFolderDialogModal) : undefined;
+    const isAccountFrozen = selectIsCurrentUserFrozen(global);
 
     return {
+      chatId,
       currentUserId,
+      hasCurrentUser: Boolean(selectUser(global, currentUserId!)),
       isLeftColumnOpen: isLeftColumnShown,
       isMiddleColumnOpen: Boolean(chatId),
       isRightColumnOpen: selectIsRightColumnShown(global, isMobile),
       isMediaViewerOpen: selectIsMediaViewerOpen(global),
       isStoryViewerOpen: selectIsStoryViewerOpen(global),
+      isStoryPublisherOpen: Boolean(selectTabState(global).storyPublisher),
+      isStoryDraftsOpen: selectTabState(global).isStoryDraftsOpen,
       isForwardModalOpen: selectIsForwardModalOpen(global),
       isReactionPickerOpen: selectIsReactionPickerOpen(global),
-      hasNotifications: Boolean(notifications.length),
-      hasDialogs: Boolean(dialogs.length),
-      audioMessage,
-      safeLinkModalUrl,
       isHistoryCalendarOpen: Boolean(historyCalendarSelectedAt),
       shouldSkipHistoryAnimations,
       openedStickerSetShortName,
       openedCustomEmojiSetIds,
-      isServiceChatReady: selectIsServiceChatReady(global),
       activeGroupCallId: isMasterTab ? global.groupCalls.activeGroupCallId : undefined,
       withInterfaceAnimations: selectCanAnimateInterface(global),
       wasTimeFormatSetManually,
@@ -734,6 +880,7 @@ export default memo(withGlobal<OwnProps>(
       botTrustRequest,
       botTrustRequestBot: botTrustRequest && selectUser(global, botTrustRequest.botId),
       requestedAttachBotInChat,
+      requestedBotStartGroup,
       isCurrentUserPremium: selectIsCurrentUserPremium(global),
       isPremiumModalOpen: premiumModal?.isOpen,
       isGiveawayModalOpen: giveawayModal?.isOpen,
@@ -747,6 +894,11 @@ export default memo(withGlobal<OwnProps>(
       requestedDraft,
       noRightColumnAnimation,
       isSynced: global.isSynced,
+      isAccountFrozen,
+      isAppConfigLoaded: global.isAppConfigLoaded,
+      isFoldersSidebarShown: foldersPosition === FOLDERS_POSITION_LEFT && !isMobile && selectAreFoldersPresent(global),
+      diceEmojies: global.appConfig?.diceEmojies,
+      selectedGiftAuction,
     };
   },
 )(Main));

@@ -1,31 +1,31 @@
-import { errors } from '../../../lib/gramjs';
+import { PasskeyLoginRequestedError, UserAlreadyAuthorizedError } from '../../../lib/gramjs/errors';
 
 import type {
+  ApiPasskeyOption,
   ApiUpdateAuthorizationState,
   ApiUpdateAuthorizationStateType,
   ApiUser,
   ApiUserFullInfo,
 } from '../../types';
 
-import { DEBUG } from '../../../config';
+import { wrapError } from '../helpers/misc';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
 
-const ApiErrors: { [k: string]: string } = {
-  PHONE_NUMBER_INVALID: 'Invalid phone number.',
-  PHONE_CODE_INVALID: 'Invalid code.',
-  PASSWORD_HASH_INVALID: 'Incorrect password.',
-  PHONE_PASSWORD_FLOOD: 'Limit exceeded. Please try again later.',
-  PHONE_NUMBER_BANNED: 'This phone number is banned.',
-};
-
 const authController: {
-  resolve?: Function;
-  reject?: Function;
+  resolve?: AnyToVoidFunction;
+  reject?: (error: Error) => void;
 } = {};
 
 export function onWebAuthTokenFailed() {
   sendApiUpdate({
     '@type': 'updateWebAuthTokenFailed',
+  });
+}
+
+export function onPasskeyOption(option: ApiPasskeyOption) {
+  sendApiUpdate({
+    '@type': 'updatePasskeyOption',
+    option,
   });
 }
 
@@ -70,7 +70,7 @@ export function onRequestRegistration() {
   });
 }
 
-export function onRequestQrCode(qrCode: { token: Buffer; expires: number }) {
+export function onRequestQrCode(qrCode: { token: Uint8Array; expires: number }) {
   sendApiUpdate({
     ...buildAuthStateUpdate('authorizationStateWaitQrCode'),
     qrCode: {
@@ -85,27 +85,20 @@ export function onRequestQrCode(qrCode: { token: Buffer; expires: number }) {
 }
 
 export function onAuthError(err: Error) {
-  let message: string;
-
-  if (err instanceof errors.FloodWaitError) {
-    const hours = Math.ceil(Number(err.seconds) / 60 / 60);
-    message = `Too many attempts. Try again in ${hours > 1 ? `${hours} hours` : 'an hour'}`;
-  } else {
-    message = ApiErrors[err.message];
+  if (err instanceof UserAlreadyAuthorizedError) {
+    sendApiUpdate({
+      '@type': 'updateUserAlreadyAuthorized',
+      userId: err.userId,
+    });
+    return;
   }
 
-  if (!message) {
-    message = 'Unexpected Error';
-
-    if (DEBUG) {
-      // eslint-disable-next-line no-console
-      console.error(err);
-    }
-  }
+  const { messageKey, errorMessage } = wrapError(err);
 
   sendApiUpdate({
     '@type': 'updateAuthorizationError',
-    message,
+    errorKey: messageKey,
+    errorCode: errorMessage,
   });
 }
 
@@ -176,4 +169,12 @@ export function restartAuthWithQr() {
   }
 
   authController.reject(new Error('RESTART_AUTH_WITH_QR'));
+}
+
+export function restartAuthWithPasskey(credentialJson: AuthenticationResponseJSON) {
+  if (!authController.reject) {
+    return;
+  }
+
+  authController.reject(new PasskeyLoginRequestedError(credentialJson));
 }

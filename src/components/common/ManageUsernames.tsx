@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions } from '../../global';
@@ -9,13 +8,16 @@ import type { ApiUsername } from '../../api/types';
 import buildClassName from '../../util/buildClassName';
 import { copyTextToClipboard } from '../../util/clipboard';
 import { isBetween } from '../../util/math';
+import formatUsername from './helpers/formatUsername';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 
+import Island, { IslandDescription, IslandTitle } from '../gili/layout/Island';
+import { RowDividerInset, RowIcon } from '../gili/layout/Row';
+import ContextMenuRow from '../gili/templates/ContextMenuRow';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import Draggable from '../ui/Draggable';
-import ListItem from '../ui/ListItem';
 
 import styles from './ManageUsernames.module.scss';
 
@@ -31,13 +33,13 @@ type OwnProps = {
   onEditUsername: (username: string) => void;
 };
 
-const USERNAME_HEIGHT_PX = 60;
+const USERNAME_HEIGHT_PX = 64;
 
-const ManageUsernames: FC<OwnProps> = ({
+const ManageUsernames = ({
   chatId,
   usernames,
   onEditUsername,
-}) => {
+}: OwnProps) => {
   const {
     showNotification,
     toggleUsername,
@@ -45,7 +47,8 @@ const ManageUsernames: FC<OwnProps> = ({
     sortUsernames,
     sortChatUsernames,
   } = getActions();
-  const lang = useOldLang();
+
+  const lang = useLang();
   const [usernameForConfirm, setUsernameForConfirm] = useState<ApiUsername | undefined>();
 
   const usernameList = useMemo(() => usernames.map(({ username }) => username), [usernames]);
@@ -69,7 +72,7 @@ const ManageUsernames: FC<OwnProps> = ({
   }, [prevUsernameList, usernameList]);
 
   const handleCopyUsername = useCallback((value: string) => {
-    copyTextToClipboard(`@${value}`);
+    copyTextToClipboard(formatUsername(value));
     showNotification({
       message: lang('UsernameCopied'),
     });
@@ -145,18 +148,18 @@ const ManageUsernames: FC<OwnProps> = ({
 
   return (
     <>
-      <div className={styles.container}>
-        <h4 className={styles.header} dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('lng_usernames_subtitle')}
-        </h4>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('UsernamesSubtitle')}
+      </IslandTitle>
+      <Island className={styles.container}>
         <div className={styles.sortableContainer} style={`height: ${(usernames.length) * USERNAME_HEIGHT_PX}px`}>
           {usernames.map((usernameData, i) => {
             const isDragged = state.draggedIndex === i;
             const draggedTop = (state.orderedUsernames?.indexOf(usernameData.username) ?? 0) * USERNAME_HEIGHT_PX;
             const top = (state.dragOrderUsernames?.indexOf(usernameData.username) ?? 0) * USERNAME_HEIGHT_PX;
             const subtitle = usernameData.isEditable
-              ? 'lng_usernames_edit'
-              : (usernameData.isActive ? 'lng_usernames_active' : 'lng_usernames_non_active');
+              ? 'UsernamesEdit'
+              : (usernameData.isActive ? 'UsernamesActive' : 'UsernamesNonActive');
 
             return (
               <Draggable
@@ -165,16 +168,18 @@ const ManageUsernames: FC<OwnProps> = ({
                 onDrag={handleDrag}
                 onDragEnd={handleDragEnd}
                 style={`top: ${isDragged ? draggedTop : top}px;`}
-                knobStyle={`${lang.isRtl ? 'left' : 'right'}: 3rem;`}
+                knobStyle="inset-inline-end: 3rem;"
                 isDisabled={!usernameData.isActive}
               >
-                <ListItem
+                <ContextMenuRow
                   key={usernameData.username}
-                  className={buildClassName('drag-item mb-2 no-icon', styles.item)}
-                  narrow
-                  secondaryIcon="more"
-                  icon={usernameData.isActive ? 'link' : 'link-broken'}
-                  multiline
+                  before={<RowIcon name={usernameData.isActive ? 'link' : 'link-broken'} />}
+                  title={formatUsername(usernameData.username)}
+                  titleClassName={styles.itemText}
+                  subtitle={lang(subtitle)}
+                  subtitleClassName={styles.itemText}
+                  dividerInset={RowDividerInset.Edge}
+                  className={buildClassName('drag-item', styles.item)}
                   contextActions={[
                     {
                       handler: () => {
@@ -184,30 +189,25 @@ const ManageUsernames: FC<OwnProps> = ({
                       icon: 'copy',
                     },
                   ]}
-                  // eslint-disable-next-line react/jsx-no-bind
+                  withMenuButton
                   onClick={() => {
                     handleUsernameClick(usernameData);
                   }}
-                >
-                  <span className="title">@{usernameData.username}</span>
-                  <span className="subtitle">{lang(subtitle)}</span>
-                </ListItem>
+                />
               </Draggable>
             );
           })}
         </div>
-        <p className={styles.description} dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('lng_usernames_description')}
-        </p>
-      </div>
+      </Island>
+      <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('UsernamesDescription')}
+      </IslandDescription>
       <ConfirmDialog
         isOpen={Boolean(usernameForConfirm)}
         onClose={closeConfirmUsernameDialog}
-        title={lang(usernameForConfirm?.isActive ? 'Username.DeactivateAlertTitle' : 'Username.ActivateAlertTitle')}
-        text={lang(usernameForConfirm?.isActive ? 'Username.DeactivateAlertText' : 'Username.ActivateAlertText')}
-        confirmLabel={lang(usernameForConfirm?.isActive
-          ? 'Username.DeactivateAlertHide'
-          : 'Username.ActivateAlertShow')}
+        title={lang(usernameForConfirm?.isActive ? 'UsernameDeactivateAlertTitle' : 'UsernameActivateAlertTitle')}
+        text={lang(usernameForConfirm?.isActive ? 'UsernameDeactivateAlertText' : 'UsernameActivateAlertText')}
+        confirmLabel={lang(usernameForConfirm?.isActive ? 'UsernameDeactivateAlertHide' : 'UsernameActivateAlertShow')}
         confirmHandler={handleUsernameToggle}
         confirmIsDestructive={!usernameForConfirm?.isActive}
       />

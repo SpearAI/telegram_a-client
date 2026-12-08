@@ -1,16 +1,16 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiUser, ApiUserStatus } from '../../../api/types';
 import { StoryViewerOrigin } from '../../../types';
 
-import { filterUsersByName, sortUserIds } from '../../../global/helpers';
+import { sortUserIds } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import PrivateChatInfo from '../../common/PrivateChatInfo';
 import FloatingActionButton from '../../ui/FloatingActionButton';
@@ -30,20 +30,20 @@ type StateProps = {
   contactIds?: string[];
 };
 
-const ContactList: FC<OwnProps & StateProps> = ({
+const ContactList = ({
   isActive,
   filter,
   usersById,
   userStatusesById,
   contactIds,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     openChat,
     openNewContactDialog,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const { isMobile } = useAppLayout();
 
   useHistoryBack({
@@ -60,7 +60,7 @@ const ContactList: FC<OwnProps & StateProps> = ({
       return undefined;
     }
 
-    const filteredIds = filterUsersByName(contactIds, usersById, filter);
+    const filteredIds = filterPeersByQuery({ ids: contactIds, query: filter, type: 'user' });
 
     return sortUserIds(filteredIds, usersById, userStatusesById);
   }, [contactIds, filter, usersById, userStatusesById]);
@@ -74,7 +74,6 @@ const ContactList: FC<OwnProps & StateProps> = ({
           <ListItem
             key={id}
             className="chat-item-clickable contact-list-item"
-            // eslint-disable-next-line react/jsx-no-bind
             onClick={() => handleClick(id)}
           >
             <PrivateChatInfo
@@ -89,7 +88,7 @@ const ContactList: FC<OwnProps & StateProps> = ({
         ))
       ) : viewportIds && !viewportIds.length ? (
         <p className="no-results" key="no-results" dir="auto">
-          {filter.length ? 'No contacts matched your search.' : 'Contact list is empty.'}
+          {lang(filter.length ? 'NoContactsFound' : 'ContactListEmpty')}
         </p>
       ) : (
         <Loading key="loading" />
@@ -99,15 +98,14 @@ const ContactList: FC<OwnProps & StateProps> = ({
         isShown
         onClick={openNewContactDialog}
         ariaLabel={lang('CreateNewContact')}
-      >
-        <i className="icon icon-add-user-filled" />
-      </FloatingActionButton>
+        iconName="add-user-filled"
+      />
     </InfiniteScroll>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { userIds: contactIds } = global.contactList || {};
     const { byId: usersById, statusesById: userStatusesById } = global.users;
 

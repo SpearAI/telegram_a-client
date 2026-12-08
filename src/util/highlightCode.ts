@@ -1,72 +1,56 @@
 import type { Element, Root } from 'hast';
-import { lowlight } from 'lowlight/lib/core';
+import { createLowlight } from 'lowlight';
 import type { TeactNode } from '../lib/teact/teact';
 import Teact from '../lib/teact/teact';
 
-const SUPPORTED_LANGUAGES: Record<string, string[]> = {
-  '1c': ['1с'], // Allow cyrillic
-  bash: ['sh'],
-  c: ['h'],
-  cpp: ['cc', 'c++', 'h++', 'hpp', 'hh', 'hxx', 'cxx'],
-  csharp: ['cs', 'c#'],
-  css: [],
-  erlang: ['erl'],
-  elixir: ['ex', 'exs'],
-  go: ['golang'],
-  handlebars: ['hbs', 'html.hbs', 'html.handlebars', 'htmlbars'],
-  haskell: ['hs'],
-  ini: ['toml'],
-  java: ['jsp'],
-  javascript: ['js', 'jsx', 'mjs', 'cjs'],
-  json: [],
-  kotlin: ['kt', 'kts'],
-  lisp: [],
-  lua: [],
-  makefile: ['mk', 'mak', 'make'],
-  markdown: ['md', 'mkdown', 'mkd'],
-  matlab: [],
-  objectivec: ['mm', 'objc', 'obj-c', 'obj-c++', 'objective-c++'],
-  perl: ['pl', 'pm'],
-  php: [],
-  python: ['py', 'gyp', 'ipython'],
-  r: [],
-  ruby: ['rb', 'gemspec', 'podspec', 'thor', 'irb'],
-  rust: ['rs'],
-  scheme: [],
-  scss: [],
-  smalltalk: ['st'],
-  sql: [],
-  swift: [],
-  twig: ['craftcms'],
-  typelanguage: ['tl'],
-  typescript: ['ts', 'tsx'],
-  xml: ['html', 'xhtml', 'rss', 'atom', 'xjb', 'xsd', 'xsl', 'plist', 'wsf', 'svg'],
-  yaml: [],
-};
+import { createCallbackManager } from './callbacks';
+import { getCodeLanguageName } from './codeLanguages';
 
 const THIRD_PARTY_LANGUAGES = ['typelanguage'];
+export const CODE_HIGHLIGHTING_CHANGED_META = 'codeHighlightingChanged';
 
+// Must list every highlight.js language from `CODE_LANGUAGE_ALIASES` in `codeLanguages.ts`
+const LANGUAGE_MODULES = import.meta.glob([
+  '../../node_modules/highlight.js/es/languages/{1c,ada,arduino,armasm,bash,basic,c,cpp,csharp,css,dart}.js',
+  '../../node_modules/highlight.js/es/languages/{dockerfile,elixir,erlang,go,handlebars,haskell,ini,java}.js',
+  '../../node_modules/highlight.js/es/languages/{javascript,json,kotlin,latex,lisp,lua,makefile,markdown}.js',
+  '../../node_modules/highlight.js/es/languages/{matlab,nginx,objectivec,perl,php,plaintext,powershell}.js',
+  '../../node_modules/highlight.js/es/languages/{python,r,ruby,rust,scheme,scss,shell,smalltalk,sql,swift}.js',
+  '../../node_modules/highlight.js/es/languages/{twig,typescript,xml,yaml}.js',
+]) as Record<
+  string,
+  () => Promise<{ default: any }>
+>;
+
+const {
+  addCallback: subscribeToCodeLanguageLoad,
+  runCallbacks: runLanguageLoadCallbacks,
+} = createCallbackManager<NoneToVoidFunction>();
 const languagePromises = new Map<string, Promise<any>>();
+export const lowlight = createLowlight({});
+export { subscribeToCodeLanguageLoad };
+
+export function requestCodeBlockHighlightRefresh() {
+  runLanguageLoadCallbacks();
+}
 
 export default async function highlightCode(text: string, language: string) {
   const lowLang = language.toLowerCase();
-  const result = await ensureLanguage(lowLang);
+  const langCode = getCodeLanguageName(lowLang);
+  if (!langCode) return undefined;
+
+  const result = await ensureCodeLanguage(langCode);
   if (!result) return undefined;
-  const tree = lowlight.highlight(lowLang, text);
+  const tree = lowlight.highlight(langCode, text);
   return treeToElements(tree);
 }
 
-function getLanguageName(alias: string) {
-  return Object.entries(SUPPORTED_LANGUAGES)
-    .find(([langName, aliases]) => langName === alias || aliases.includes(alias))?.[0];
-}
-
-async function ensureLanguage(language: string) {
+export async function ensureCodeLanguage(language: string) {
   if (lowlight.registered(language)) {
     return true;
   }
 
-  const langCode = getLanguageName(language);
+  const langCode = getCodeLanguageName(language);
   if (!langCode) {
     return false;
   }
@@ -81,19 +65,23 @@ async function ensureLanguage(language: string) {
   if (!languagePromise) return false;
 
   const syntax = await languagePromise;
-  lowlight.registerLanguage(langCode, syntax.default);
+  lowlight.register(langCode, syntax.default);
   if (langCode === '1c') {
     lowlight.registerAlias('1c', '1с'); // Allow cyrillic
   }
+  notifyLanguageLoad();
   return true;
 }
 
+function notifyLanguageLoad() {
+  runLanguageLoadCallbacks();
+}
+
 function loadFirstPartyLanguage(langCode: string) {
-  // Funky webpack bug https://github.com/webpack/webpack/issues/13865
-  const languagePromise = import(
-    /* webpackChunkName: "Highlight for [request]" */
-    `../../node_modules/highlight.js/lib/languages/${langCode}`
-  );
+  const loadLanguageModule = LANGUAGE_MODULES[`../../node_modules/highlight.js/es/languages/${langCode}.js`];
+  if (!loadLanguageModule) return undefined;
+
+  const languagePromise = loadLanguageModule();
   languagePromises.set(langCode, languagePromise);
   return languagePromise;
 }

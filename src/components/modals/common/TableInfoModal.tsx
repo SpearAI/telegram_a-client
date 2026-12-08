@@ -1,4 +1,4 @@
-import React, { memo, type TeactNode } from '../../../lib/teact/teact';
+import { memo, type TeactNode } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiPeer } from '../../../api/types';
@@ -9,15 +9,13 @@ import buildClassName from '../../../util/buildClassName';
 import useLastCallback from '../../../hooks/useLastCallback';
 
 import Avatar from '../../common/Avatar';
-import PickerSelectedItem from '../../common/pickers/PickerSelectedItem';
 import Button from '../../ui/Button';
 import Modal from '../../ui/Modal';
+import TableInfo, { type TableData } from './TableInfo';
 
 import styles from './TableInfoModal.module.scss';
 
-type ChatItem = { chatId: string };
-
-export type TableData = [TeactNode | undefined, TeactNode | ChatItem][];
+export type { TableData };
 
 type OwnProps = {
   isOpen?: boolean;
@@ -25,11 +23,22 @@ type OwnProps = {
   tableData?: TableData;
   headerAvatarPeer?: ApiPeer | CustomPeer;
   header?: TeactNode;
+  modalHeader?: TeactNode;
   footer?: TeactNode;
   buttonText?: string;
   className?: string;
+  contentClassName?: string;
+  tableClassName?: string;
+  hasBackdrop?: boolean;
+  isNativeDialog?: boolean;
+  closeButtonColor?: 'translucent' | 'translucent-white';
+  moreMenuItems?: TeactNode;
+  headerRightToolBar?: TeactNode;
   onClose: NoneToVoidFunction;
   onButtonClick?: NoneToVoidFunction;
+  withBalanceBar?: boolean;
+  currencyInBalanceBar?: 'TON' | 'XTR';
+  isLowStackPriority?: true;
 };
 
 const TableInfoModal = ({
@@ -38,14 +47,26 @@ const TableInfoModal = ({
   tableData,
   headerAvatarPeer,
   header,
+  modalHeader,
   footer,
   buttonText,
   className,
+  contentClassName,
+  tableClassName,
+  hasBackdrop,
+  isNativeDialog,
+  closeButtonColor,
+  moreMenuItems,
+  headerRightToolBar,
   onClose,
   onButtonClick,
+  withBalanceBar,
+  isLowStackPriority,
+  currencyInBalanceBar,
 }: OwnProps) => {
   const { openChat } = getActions();
-  const handleOpenChat = useLastCallback((peerId: string) => {
+
+  const handleChatClick = useLastCallback((peerId: string) => {
     openChat({ id: peerId });
     onClose();
   });
@@ -55,42 +76,32 @@ const TableInfoModal = ({
       isOpen={isOpen}
       hasCloseButton={Boolean(title)}
       hasAbsoluteCloseButton={!title}
+      absoluteCloseButtonColor={closeButtonColor || (hasBackdrop ? 'translucent-white' : undefined)}
       isSlim
+      isNativeDialog={isNativeDialog}
+      header={modalHeader}
       title={title}
       className={className}
-      contentClassName={styles.content}
+      contentClassName={buildClassName(styles.content, contentClassName)}
+      moreMenuItems={moreMenuItems}
+      headerRightToolBar={headerRightToolBar}
       onClose={onClose}
+      withBalanceBar={withBalanceBar}
+      currencyInBalanceBar={currencyInBalanceBar}
+      isLowStackPriority={isLowStackPriority}
     >
       {headerAvatarPeer && (
         <Avatar peer={headerAvatarPeer} size="jumbo" className={styles.avatar} />
       )}
       {header}
-      <div className={styles.table}>
-        {tableData?.map(([label, value]) => (
-          <>
-            {label && <div className={buildClassName(styles.cell, styles.title)}>{label}</div>}
-            <div className={buildClassName(styles.cell, styles.value, !label && styles.fullWidth)}>
-              {typeof value === 'object' && 'chatId' in value ? (
-                <PickerSelectedItem
-                  peerId={value.chatId}
-                  className={styles.chatItem}
-                  forceShowSelf
-                  fluid
-                  clickArg={value.chatId}
-                  onClick={handleOpenChat}
-                />
-              ) : value}
-            </div>
-          </>
-        ))}
-      </div>
+      <TableInfo tableData={tableData} className={tableClassName} onChatClick={handleChatClick} />
       {footer}
       {buttonText && (
         <Button
           className={!footer ? styles.noFooter : undefined}
-          size="smaller"
           onClick={onButtonClick || onClose}
-        >{buttonText}
+        >
+          {buttonText}
         </Button>
       )}
     </Modal>

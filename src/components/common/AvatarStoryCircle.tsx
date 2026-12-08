@@ -1,24 +1,31 @@
-import React, {
+import {
   memo, useLayoutEffect, useMemo, useRef,
 } from '../../lib/teact/teact';
 import { withGlobal } from '../../global';
 
 import type { ApiTypeStory } from '../../api/types';
 import type { ThemeKey } from '../../types';
-import type { AvatarSize } from './Avatar';
 
+import { requestMeasure, requestMutation } from '../../lib/fasterdom/fasterdom';
 import { selectPeerStories, selectTheme } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
+import buildStyle from '../../util/buildStyle';
 import { REM } from './helpers/mediaDimensions';
 
 import useDevicePixelRatio from '../../hooks/window/useDevicePixelRatio';
 
+import styles from './AvatarStoryCircle.module.scss';
+
 interface OwnProps {
-  // eslint-disable-next-line react/no-unused-prop-types
   peerId: string;
   className?: string;
-  size: AvatarSize;
+  size: number;
   withExtraGap?: boolean;
+  extraGapPercent?: number;
+  colors?: string[];
+  isUploading?: boolean;
+  isUploadFailed?: boolean;
+  style?: string;
 }
 
 interface StateProps {
@@ -28,48 +35,40 @@ interface StateProps {
   appTheme: ThemeKey;
 }
 
-const SIZES: Record<AvatarSize, number> = {
-  micro: 1.125 * REM,
-  tiny: 2.125 * REM,
-  mini: 1.625 * REM,
-  small: 2.25 * REM,
-  'small-mobile': 2.625 * REM,
-  medium: 2.875 * REM,
-  large: 3.5 * REM,
-  giant: 5.125 * REM,
-  huge: 6.125 * REM,
-  jumbo: 7.625 * REM,
-};
-
 const BLUE = ['#34C578', '#3CA3F3'];
 const GREEN = ['#C9EB38', '#09C167'];
-const PURPLE = ['#A667FF', '#55A5FF'];
 const GRAY = '#C4C9CC';
 const DARK_GRAY = '#737373';
 const STROKE_WIDTH = 0.125 * REM;
-const STROKE_WIDTH_READ = 0.0625 * REM;
+const STROKE_WIDTH_LARGE = 0.25 * REM;
 const GAP_PERCENT = 2;
 const SEGMENTS_MAX = 45; // More than this breaks rendering in Safari and Chrome
+const LARGE_SIZE = 4 * REM;
 
 const GAP_PERCENT_EXTRA = 10;
 const EXTRA_GAP_ANGLE = Math.PI / 4;
-const EXTRA_GAP_SIZE = (GAP_PERCENT_EXTRA / 100) * (2 * Math.PI);
-const EXTRA_GAP_START = EXTRA_GAP_ANGLE - EXTRA_GAP_SIZE / 2;
-const EXTRA_GAP_END = EXTRA_GAP_ANGLE + EXTRA_GAP_SIZE / 2;
 
 function AvatarStoryCircle({
-  size = 'large',
+  size,
   className,
   peerStories,
   storyIds,
   lastReadId,
   withExtraGap,
+  extraGapPercent,
   appTheme,
+  colors,
+  isUploading,
+  isUploadFailed,
+  style,
 }: OwnProps & StateProps) {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLCanvasElement>(null);
+  const ref = useRef<HTMLCanvasElement>();
 
   const dpr = useDevicePixelRatio();
+
+  const isLarge = size > LARGE_SIZE;
+  const strokeWidth = isLarge ? STROKE_WIDTH_LARGE : STROKE_WIDTH;
+  const adaptedSize = size + strokeWidth + (isLarge ? 0.25 * REM : 0); // Add extra gap space for large avatars
 
   const values = useMemo(() => {
     return (storyIds || []).reduce((acc, id) => {
@@ -98,38 +97,63 @@ function AvatarStoryCircle({
   }, [lastReadId, peerStories, storyIds]);
 
   useLayoutEffect(() => {
-    if (!ref.current) {
-      return;
+    const canvas = ref.current;
+    if (!canvas) {
+      return undefined;
     }
 
-    drawGradientCircle({
-      canvas: ref.current,
-      size: SIZES[size] * dpr,
-      segmentsCount: values.total,
-      color: isCloseFriend ? 'green' : 'blue',
-      readSegmentsCount: values.read,
-      withExtraGap,
-      readSegmentColor: appTheme === 'dark' ? DARK_GRAY : GRAY,
-      dpr,
-    });
-  }, [appTheme, isCloseFriend, size, values.read, values.total, withExtraGap, dpr]);
+    function draw(colorStops: string[]) {
+      drawGradientCircle({
+        canvas: canvas!,
+        size: adaptedSize,
+        strokeWidth,
+        segmentsCount: isUploading ? 1 : values.total,
+        colorStops,
+        readSegmentsCount: isUploading ? 0 : values.read,
+        withExtraGap,
+        extraGapPercent,
+        readSegmentColor: appTheme === 'dark' ? DARK_GRAY : GRAY,
+        dpr,
+      });
+    }
 
-  if (!values.total) {
+    if (!isUploadFailed) {
+      draw(colors || (isCloseFriend && !isUploading ? GREEN : BLUE));
+      return undefined;
+    }
+
+    let isCancelled = false;
+    requestMeasure(() => {
+      if (isCancelled) return;
+
+      const errorColor = canvas.ownerDocument.defaultView!.getComputedStyle(canvas).color;
+      requestMutation(() => {
+        if (!isCancelled) draw([errorColor]);
+      });
+    });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    appTheme, isCloseFriend, adaptedSize, values.read, values.total, withExtraGap, extraGapPercent, dpr, colors,
+    size, strokeWidth, isUploading, isUploadFailed,
+  ]);
+
+  if (!values.total && !isUploading) {
     return undefined;
   }
-
-  const maxSize = SIZES[size];
 
   return (
     <canvas
       ref={ref}
-      className={buildClassName('story-circle', size, className)}
-      style={`max-width: ${maxSize}px; max-height: ${maxSize}px;`}
+      className={buildClassName('story-circle', isUploadFailed && styles.failed, className)}
+      style={buildStyle(`max-width: ${adaptedSize}px`, `max-height: ${adaptedSize}px`, style)}
     />
   );
 }
 
-export default memo(withGlobal<OwnProps>((global, { peerId }): StateProps => {
+export default memo(withGlobal<OwnProps>((global, { peerId }): Complete<StateProps> => {
   const peerStories = selectPeerStories(global, peerId);
   const appTheme = selectTheme(global);
 
@@ -144,19 +168,23 @@ export default memo(withGlobal<OwnProps>((global, { peerId }): StateProps => {
 export function drawGradientCircle({
   canvas,
   size,
-  color,
+  strokeWidth: strokeWidthPx = STROKE_WIDTH,
+  colorStops,
   segmentsCount,
   readSegmentsCount = 0,
   withExtraGap = false,
+  extraGapPercent = GAP_PERCENT_EXTRA,
   readSegmentColor,
   dpr,
 }: {
   canvas: HTMLCanvasElement;
+  strokeWidth?: number;
   size: number;
-  color: string;
+  colorStops: string[];
   segmentsCount: number;
   readSegmentsCount?: number;
   withExtraGap?: boolean;
+  extraGapPercent?: number;
   readSegmentColor: string;
   dpr: number;
 }) {
@@ -166,33 +194,45 @@ export function drawGradientCircle({
     segmentsCount = SEGMENTS_MAX;
   }
 
-  const strokeModifier = Math.max(Math.max(size - SIZES.large * dpr, 0) / dpr / REM / 1.5, 1) * dpr;
+  const sizeModifier = dpr;
+  const strokeModifier = dpr;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     return;
   }
 
-  canvas.width = size;
-  canvas.height = size;
-  const centerCoordinate = size / 2;
-  const radius = (size - STROKE_WIDTH * strokeModifier) / 2;
+  const canvasSize = size * sizeModifier;
+  const strokeWidth = strokeWidthPx * strokeModifier;
+
+  canvas.width = canvasSize;
+  canvas.height = canvasSize;
+  const centerCoordinate = canvasSize / 2;
+  const radius = (canvasSize - strokeWidth) / 2;
   const segmentAngle = (2 * Math.PI) / segmentsCount;
   const gapSize = (GAP_PERCENT / 100) * (2 * Math.PI);
   const gradient = ctx.createLinearGradient(
     0,
     0,
-    Math.ceil(size * Math.cos(Math.PI / 2)),
-    Math.ceil(size * Math.sin(Math.PI / 2)),
+    Math.ceil(canvasSize * Math.cos(Math.PI / 2)),
+    Math.ceil(canvasSize * Math.sin(Math.PI / 2)),
   );
 
-  const colorStops = color === 'purple' ? PURPLE : color === 'green' ? GREEN : BLUE;
-  colorStops.forEach((colorStop, index) => {
-    gradient.addColorStop(index / (colorStops.length - 1), colorStop);
-  });
+  if (colorStops.length === 1) {
+    gradient.addColorStop(0, colorStops[0]);
+    gradient.addColorStop(1, colorStops[0]);
+  } else {
+    colorStops.forEach((colorStop, index) => {
+      gradient.addColorStop(index / (colorStops.length - 1), colorStop);
+    });
+  }
 
   ctx.lineCap = 'round';
-  ctx.clearRect(0, 0, size, size);
+  ctx.clearRect(0, 0, canvasSize, canvasSize);
+
+  const extraGapSize = (extraGapPercent / 100) * (2 * Math.PI);
+  const extraGapStart = EXTRA_GAP_ANGLE - extraGapSize / 2;
+  const extraGapEnd = EXTRA_GAP_ANGLE + extraGapSize / 2;
 
   Array.from({ length: segmentsCount }).forEach((_, i) => {
     const isRead = i < readSegmentsCount;
@@ -200,21 +240,21 @@ export function drawGradientCircle({
     let endAngle = startAngle + segmentAngle - (segmentsCount > 1 ? gapSize : 0);
 
     ctx.strokeStyle = isRead ? readSegmentColor : gradient;
-    ctx.lineWidth = (isRead ? STROKE_WIDTH_READ : STROKE_WIDTH) * strokeModifier;
+    ctx.lineWidth = strokeWidth * (isRead ? 0.5 : 1);
 
     if (withExtraGap) {
-      if (startAngle >= EXTRA_GAP_START && endAngle <= EXTRA_GAP_END) { // Segment is inside extra gap
+      if (startAngle >= extraGapStart && endAngle <= extraGapEnd) { // Segment is inside extra gap
         return;
-      } else if (startAngle < EXTRA_GAP_START && endAngle > EXTRA_GAP_END) { // Extra gap is inside segment
+      } else if (startAngle < extraGapStart && endAngle > extraGapEnd) { // Extra gap is inside segment
         ctx.beginPath();
-        ctx.arc(centerCoordinate, centerCoordinate, radius, EXTRA_GAP_END, endAngle);
+        ctx.arc(centerCoordinate, centerCoordinate, radius, extraGapEnd, endAngle);
         ctx.stroke();
 
-        endAngle = EXTRA_GAP_START;
-      } else if (startAngle < EXTRA_GAP_START && endAngle > EXTRA_GAP_START) { // Segment ends in extra gap
-        endAngle = EXTRA_GAP_START;
-      } else if (startAngle < EXTRA_GAP_END && endAngle > EXTRA_GAP_END) { // Segment starts in extra gap
-        startAngle = EXTRA_GAP_END;
+        endAngle = extraGapStart;
+      } else if (startAngle < extraGapStart && endAngle > extraGapStart) { // Segment ends in extra gap
+        endAngle = extraGapStart;
+      } else if (startAngle < extraGapEnd && endAngle > extraGapEnd) { // Segment starts in extra gap
+        startAngle = extraGapEnd;
       }
     }
 

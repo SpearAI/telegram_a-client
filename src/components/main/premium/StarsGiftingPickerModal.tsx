@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useMemo,
   useState,
 } from '../../../lib/teact/teact';
@@ -7,13 +6,14 @@ import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import { SERVICE_NOTIFICATIONS_USER_ID } from '../../../config';
 import {
-  filterUsersByName, isDeletedUser, isUserBot,
+  isDeletedUser, isUserBot,
 } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { unique } from '../../../util/iteratees';
 import sortChatIds from '../../common/helpers/sortChatIds';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import PeerPicker from '../../common/pickers/PeerPicker';
 import PickerModal from '../../common/pickers/PickerModal';
@@ -31,30 +31,32 @@ interface StateProps {
   archivedListIds?: string[];
 }
 
-const StarsGiftingPickerModal: FC<OwnProps & StateProps> = ({
+const StarsGiftingPickerModal = ({
   isOpen,
   currentUserId,
   activeListIds,
   archivedListIds,
   userIds,
-}) => {
+}: OwnProps & StateProps) => {
   const { closeStarsGiftingPickerModal, openStarsGiftModal } = getActions();
 
-  const oldLang = useOldLang();
+  const lang = useLang();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const displayedUserIds = useMemo(() => {
     const usersById = getGlobal().users.byId;
-    const combinedIds = [
+    const combinedIds = unique([
       ...(userIds || []),
       ...(activeListIds || []),
       ...(archivedListIds || []),
-    ];
+    ]);
 
-    const filteredContactIds = filterUsersByName(combinedIds, usersById, searchQuery);
+    const filteredUserIds = filterPeersByQuery({
+      ids: combinedIds, query: searchQuery, type: 'user',
+    });
 
-    return sortChatIds(unique(filteredContactIds).filter((id) => {
+    return sortChatIds(filteredUserIds.filter((id) => {
       const user = usersById[id];
 
       if (!user) {
@@ -79,18 +81,18 @@ const StarsGiftingPickerModal: FC<OwnProps & StateProps> = ({
       className={styles.root}
       isOpen={isOpen}
       onClose={closeStarsGiftingPickerModal}
-      title={oldLang('GiftStarsTitle')}
+      title={lang('GiftStarsTitle')}
       hasCloseButton
-      shouldAdaptToSearch
       withFixedHeight
-      confirmButtonText={oldLang('Continue')}
+      confirmButtonText={lang('Continue')}
       onEnter={closeStarsGiftingPickerModal}
     >
       <PeerPicker
+        withIslands
         className={styles.picker}
         itemIds={displayedUserIds}
         filterValue={searchQuery}
-        filterPlaceholder={oldLang('Search')}
+        filterPlaceholder={lang('Search')}
         onFilterChange={setSearchQuery}
         isSearchable
         withDefaultPadding
@@ -101,7 +103,7 @@ const StarsGiftingPickerModal: FC<OwnProps & StateProps> = ({
   );
 };
 
-export default memo(withGlobal<OwnProps>((global): StateProps => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const {
     chats: {
       listIds,

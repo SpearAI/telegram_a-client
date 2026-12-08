@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
@@ -8,8 +7,10 @@ import buildClassName from '../../../util/buildClassName';
 import { copyTextToClipboard } from '../../../util/clipboard';
 import { areLinesWrapping } from '../helpers/renderText';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 import useWindowSize from '../../../hooks/window/useWindowSize';
+
+import Icon from '../icons/Icon';
 
 import styles from './CodeOverlay.module.scss';
 
@@ -20,14 +21,13 @@ export type OwnProps = {
   onWordWrapToggle?: (wrap: boolean) => void;
 };
 
-const CodeOverlay: FC<OwnProps> = ({
+const CodeOverlay = ({
   text, className, noCopy, onWordWrapToggle,
-}) => {
+}: OwnProps) => {
   const { showNotification } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
   const windowSize = useWindowSize();
-  const lang = useOldLang();
+  const lang = useLang();
   const [isWordWrap, setIsWordWrap] = useState(true);
   const [withWordWrapButton, setWithWordWrapButton] = useState(false);
 
@@ -62,13 +62,13 @@ const CodeOverlay: FC<OwnProps> = ({
     <div className={overlayClass} ref={ref}>
       <div className={contentClass}>
         {withWordWrapButton && (
-          <div className={wrapClass} onClick={handleWordWrapClick} title="Word Wrap">
-            <i className="icon icon-word-wrap" />
+          <div className={wrapClass} onClick={handleWordWrapClick} title={lang('AriaCodeWordWrap')}>
+            <Icon name="word-wrap" />
           </div>
         )}
         {!noCopy && (
           <div className={styles.copy} onClick={handleCopy} title={lang('Copy')}>
-            <i className="icon icon-copy" />
+            <Icon name="copy" />
           </div>
         )}
       </div>

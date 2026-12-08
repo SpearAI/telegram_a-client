@@ -1,18 +1,23 @@
-import type { FC, TeactNode } from '../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../lib/teact/teact';
+import type { TeactNode } from '../../../lib/teact/teact';
+import { memo, useMemo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type {
   ApiAvailableReaction, ApiMessage, ApiMessageOutgoingStatus, ApiThreadInfo,
 } from '../../../api/types';
+import type { LangFn } from '../../../util/localization';
 
 import buildClassName from '../../../util/buildClassName';
-import { formatDateTimeToString, formatPastTimeShort, formatTime } from '../../../util/dates/dateFormat';
-import { formatIntegerCompact } from '../../../util/textFormat';
+import {
+  formatCalendarDate, formatCompactTimestamp, formatDateTime, isSameLocalDay, secondsToDate,
+} from '../../../util/localization/dateFormat';
+import { formatStarsAsIcon } from '../../../util/localization/format';
+import { getRepeatPeriodText } from '../../../util/scheduledMessages';
+import { formatIntegerCompact } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import AnimatedCounter from '../../common/AnimatedCounter';
 import Icon from '../../common/icons/Icon';
@@ -31,15 +36,17 @@ type OwnProps = {
   isTranslated?: boolean;
   isPinned?: boolean;
   withFullDate?: boolean;
+  isMessagePrimaryEditedDateEnabled: boolean;
   effectEmoji?: string;
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   onTranslationClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   onEffectClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   renderQuickReactionButton?: () => TeactNode | undefined;
   onOpenThread: NoneToVoidFunction;
+  paidMessageStars?: number;
 };
 
-const MessageMeta: FC<OwnProps> = ({
+const MessageMeta = ({
   message,
   outgoingStatus,
   signature,
@@ -55,16 +62,22 @@ const MessageMeta: FC<OwnProps> = ({
   onTranslationClick,
   onEffectClick,
   onOpenThread,
-}) => {
+  paidMessageStars,
+  isMessagePrimaryEditedDateEnabled,
+}: OwnProps) => {
   const { showNotification } = getActions();
-  const lang = useOldLang();
+
   const [isActivated, markActivated] = useFlag();
+
+  const lang = useLang();
 
   function handleImportedClick(e: React.MouseEvent) {
     e.stopPropagation();
 
     showNotification({
-      message: lang('ImportedInfo'),
+      message: {
+        key: 'ImportedInfo',
+      },
     });
   }
 
@@ -73,42 +86,77 @@ const MessageMeta: FC<OwnProps> = ({
     onOpenThread();
   }
 
-  const title = useMemo(() => {
+  const repeatPeriodText = useMemo(() => {
+    return getRepeatPeriodText(message.scheduleRepeatPeriod, lang);
+  }, [message.scheduleRepeatPeriod, lang]);
+
+  const dateTitle = useMemo(() => {
     if (!isActivated) return undefined;
-    const createDateTime = formatDateTimeToString(message.date * 1000, lang.code, undefined, lang.timeFormat);
+    const createDateTime = formatDateTime(lang, secondsToDate(message.date), { date: 'short', time: 'long' });
     const editDateTime = message.isEdited
-      && formatDateTimeToString(message.editDate! * 1000, lang.code, undefined, lang.timeFormat);
+      && formatDateTime(lang, secondsToDate(message.editDate!), { date: 'short', time: 'long' });
     const forwardedDateTime = message.forwardInfo
-      && formatDateTimeToString(
-        (message.forwardInfo.savedDate || message.forwardInfo.date) * 1000,
-        lang.code,
-        undefined,
-        lang.timeFormat,
+      && formatDateTime(
+        lang,
+        secondsToDate(message.forwardInfo.savedDate || message.forwardInfo.date),
+        { date: 'short', time: 'long' },
       );
 
     let text = createDateTime;
     if (editDateTime) {
       text += '\n';
-      text += lang('lng_edited_date').replace('{date}', editDateTime);
+      text += lang('MessageTooltipEditedDate', { date: editDateTime });
     }
     if (forwardedDateTime) {
       text += '\n';
-      text += lang('lng_forwarded_date').replace('{date}', forwardedDateTime);
+      text += lang('MessageTooltipForwardedDate', { date: forwardedDateTime });
     }
 
     return text;
-    // We need to listen to timeformat change
-    // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
-  }, [isActivated, lang, message, lang.timeFormat]);
+  }, [isActivated, lang, message]);
 
-  const date = useMemo(() => {
-    const time = formatTime(lang, message.date * 1000);
-    if (!withFullDate) {
-      return time;
+  const viewsTitle = useMemo(() => {
+    if (!message.viewsCount) return undefined;
+    let text = lang('MessageTooltipViews', {
+      count: lang.number(message.viewsCount),
+    }, { pluralValue: message.viewsCount });
+    if (message.forwardsCount) {
+      text += '\n';
+      text += lang('MessageTooltipForwards', {
+        count: lang.number(message.forwardsCount),
+      }, { pluralValue: message.forwardsCount });
     }
 
-    return formatPastTimeShort(lang, (message.forwardInfo?.date || message.date) * 1000, true);
-  }, [lang, message.date, message.forwardInfo?.date, withFullDate]);
+    return text;
+  }, [lang, message.forwardsCount, message.viewsCount]);
+
+  const repliesTitle = useMemo(() => {
+    const count = repliesThreadInfo?.messagesCount;
+    if (!count) return undefined;
+    return lang('MessageTooltipReplies', { count }, { pluralValue: count });
+  }, [lang, repliesThreadInfo]);
+
+  const shouldShowPrimaryEditedDate = Boolean(message.isEdited && isMessagePrimaryEditedDateEnabled);
+
+  const date = useMemo(() => {
+    if (shouldShowPrimaryEditedDate) {
+      return formatEditedDate(lang, message.date, message.editDate!, withFullDate, message.isVideoProcessingPending);
+    }
+
+    const time = formatDateTime(lang, secondsToDate(message.date), { time: 'short' });
+    const baseDate = !withFullDate
+      ? time
+      : formatCompactTimestamp(lang, secondsToDate(message.forwardInfo?.date || message.date), { withTime: true });
+
+    if (repeatPeriodText) {
+      return lang('FormatDateAtTime', { date: repeatPeriodText, time: baseDate });
+    }
+
+    return baseDate;
+  }, [
+    lang, message.date, message.editDate, message.forwardInfo?.date, message.isVideoProcessingPending,
+    repeatPeriodText, shouldShowPrimaryEditedDate, withFullDate,
+  ]);
 
   const fullClassName = buildClassName(
     'MessageMeta',
@@ -122,6 +170,7 @@ const MessageMeta: FC<OwnProps> = ({
       dir={lang.isRtl ? 'rtl' : 'ltr'}
       onClick={onClick}
       data-ignore-on-paste
+      data-testid="message-meta"
     >
       {effectEmoji && (
         <span className="message-effect-icon" onClick={onEffectClick}>
@@ -133,36 +182,47 @@ const MessageMeta: FC<OwnProps> = ({
       )}
       {Boolean(message.viewsCount) && (
         <>
-          <span className="message-views">
-            {formatIntegerCompact(message.viewsCount!)}
+          <span className="message-views" title={viewsTitle} data-testid="message-views">
+            {formatIntegerCompact(lang, message.viewsCount)}
           </span>
-          <Icon name="channelviews" />
+          <Icon name="eye" />
         </>
       )}
       {!noReplies && Boolean(repliesThreadInfo?.messagesCount) && (
-        <span onClick={handleOpenThread} className="message-replies-wrapper">
+        <span onClick={handleOpenThread} className="message-replies-wrapper" title={repliesTitle}>
           <span className="message-replies">
-            <AnimatedCounter text={formatIntegerCompact(repliesThreadInfo!.messagesCount!)} />
+            <AnimatedCounter text={formatIntegerCompact(lang, repliesThreadInfo.messagesCount)} />
           </span>
           <Icon name="reply-filled" />
         </span>
       )}
       {isPinned && (
-        <Icon name="pinned-message" className="message-pinned" />
+        <Icon name="pin-filled" className="message-pinned" />
       )}
       {signature && (
         <span className="message-signature">{renderText(signature)}</span>
       )}
-      <span className="message-time" title={title} onMouseEnter={markActivated}>
+      {Boolean(paidMessageStars) && (
+        <span className="message-price">
+          {
+            formatStarsAsIcon(lang, paidMessageStars, {
+              asFont: true,
+            })
+          }
+        </span>
+      )}
+      <span className="message-time" title={dateTitle} onMouseEnter={markActivated}>
+        {Boolean(message.anchorMsgId) && `${lang('EphemeralUpdated')} `}
         {message.forwardInfo?.isImported && (
           <>
             <span className="message-imported" onClick={handleImportedClick}>
-              {formatDateTimeToString(message.forwardInfo.date * 1000, lang.code, true)}
+              {formatDateTime(lang, secondsToDate(message.forwardInfo.date), { date: 'short', time: 'short' })}
             </span>
-            <span className="message-imported" onClick={handleImportedClick}>{lang('ImportedMessage')}</span>
+            <span className="message-imported" onClick={handleImportedClick}>{lang('MessageMetaImported')}</span>
           </>
         )}
-        {message.isEdited && `${lang('EditedMessage')} `}
+        {message.isEdited && !shouldShowPrimaryEditedDate && `${lang('MessageMetaEdited')} `}
+        {message.isVideoProcessingPending && !shouldShowPrimaryEditedDate && `${lang('MessageMetaApproximate')} `}
         {date}
       </span>
       {outgoingStatus && (
@@ -172,5 +232,23 @@ const MessageMeta: FC<OwnProps> = ({
     </span>
   );
 };
+
+function formatEditedDate(
+  lang: LangFn, messageDate: number, editDate: number, withFullDate?: boolean, isApproximate?: boolean,
+) {
+  const editedDate = secondsToDate(editDate);
+  const originalDate = secondsToDate(messageDate);
+  const formattedTime = formatDateTime(lang, editedDate, { time: 'short' });
+  const time = isApproximate ? `${lang('MessageMetaApproximate')} ${formattedTime}` : formattedTime;
+  const shouldShowDate = withFullDate || !isSameLocalDay(editedDate, originalDate);
+
+  if (!shouldShowDate) {
+    return lang('MessageMetaEditedAtTime', { time });
+  }
+
+  const date = formatCalendarDate(lang, editedDate, { variant: 'absolute', isShort: true });
+
+  return lang('MessageMetaEditedOnDateAtTime', { date, time });
+}
 
 export default memo(MessageMeta);

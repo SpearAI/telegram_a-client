@@ -5,8 +5,7 @@ import useLastCallback from '../../../hooks/useLastCallback';
 import useRunDebounced from '../../../hooks/useRunDebounced';
 
 const DEBOUNCE = 1000;
-const STICKY_TOP = 10;
-const STICKY_TOP_WITH_TOOLS = 60;
+const STICKY_SELECTORS = ['.sticky-date', '.sticky-topic'];
 
 export default function useStickyDates() {
   // For some reason we can not synchronously hide a sticky element (from `useLayoutEffect`) when chat opens
@@ -15,7 +14,7 @@ export default function useStickyDates() {
 
   const runDebounced = useRunDebounced(DEBOUNCE, true);
 
-  const updateStickyDates = useLastCallback((container: HTMLDivElement, hasTools?: boolean) => {
+  const updateStickyDates = useLastCallback((container: HTMLDivElement) => {
     markIsScrolled();
 
     if (!document.body.classList.contains('is-scrolling-messages')) {
@@ -25,18 +24,19 @@ export default function useStickyDates() {
     }
 
     runDebounced(() => {
-      const stuckDateEl = findStuckDate(container, hasTools);
-      if (stuckDateEl) {
-        requestMutation(() => {
-          stuckDateEl.classList.add('stuck');
-        });
-      }
+      // A hidden list has no layout, so every element would match
+      const stuckElements = container.offsetParent
+        ? STICKY_SELECTORS.flatMap((selector) => findStuckElements(container, selector))
+        : [];
 
       requestMutation(() => {
-        const currentStuck = document.querySelector('.stuck');
-        if (currentStuck) {
-          currentStuck.classList.remove('stuck');
-        }
+        container.querySelectorAll('.stuck').forEach((el) => {
+          el.classList.remove('stuck');
+        });
+
+        stuckElements.forEach((el) => {
+          el.classList.add('stuck');
+        });
 
         document.body.classList.remove('is-scrolling-messages');
       });
@@ -49,13 +49,14 @@ export default function useStickyDates() {
   };
 }
 
-function findStuckDate(container: HTMLElement, hasTools?: boolean) {
-  const allElements = container.querySelectorAll<HTMLDivElement>('.sticky-date');
-  const containerTop = container.scrollTop;
+function findStuckElements(container: HTMLElement, selector: string) {
+  const allElements = container.querySelectorAll<HTMLDivElement>(selector);
+  const containerTop = container.getBoundingClientRect().top;
 
-  return Array.from(allElements).find((el) => {
-    const { offsetTop, offsetHeight } = el;
-    const top = offsetTop - containerTop;
-    return -offsetHeight <= top && top <= (hasTools ? STICKY_TOP_WITH_TOOLS : STICKY_TOP);
+  return Array.from(allElements).filter((el) => {
+    const { top: elementTop, height } = el.getBoundingClientRect();
+    const top = elementTop - containerTop;
+    const stickyTop = parseFloat(getComputedStyle(el).top) || 0;
+    return -height <= top && top <= stickyTop;
   });
 }

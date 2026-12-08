@@ -1,10 +1,8 @@
-import React from '../../../lib/teact/teact';
-
 interface OwnProps {
   isOwn?: boolean;
 }
 
-function MessageAppendix({ isOwn } : OwnProps) {
+function MessageAppendix({ isOwn }: OwnProps) {
   const path = isOwn
     ? 'M6 17H0V0c.193 2.84.876 5.767 2.05 8.782.904 2.325 2.446 4.485 4.625 6.48A1 1 0 016 17z'
     : 'M3 17h6V0c-.193 2.84-.876 5.767-2.05 8.782-.904 2.325-2.446 4.485-4.625 6.48A1 1 0 003 17z';
@@ -20,9 +18,9 @@ function MessageAppendix({ isOwn } : OwnProps) {
           />
         </filter>
       </defs>
-      <g fill="none" fill-rule="evenodd">
+      <g className="appendix-parts" fill="none" fill-rule="evenodd">
         <path d={path} fill="#000" filter="url(#messageAppendix)" />
-        <path d={path} fill={isOwn ? '#EEFFDE' : 'FFF'} className="corner" />
+        <path d={path} fill={isOwn ? '#E1FFC7' : 'FFF'} className="corner" />
       </g>
     </svg>
   );

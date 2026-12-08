@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -15,14 +14,14 @@ import buildClassName from '../../util/buildClassName';
 import { REM } from '../common/helpers/mediaDimensions';
 
 import useHistoryBack from '../../hooks/useHistoryBack';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import CustomEmojiPicker from '../common/CustomEmojiPicker';
 import TopicIcon from '../common/TopicIcon';
+import Island from '../gili/layout/Island';
 import FloatingActionButton from '../ui/FloatingActionButton';
 import InputText from '../ui/InputText';
 import Loading from '../ui/Loading';
-import Spinner from '../ui/Spinner';
 import Transition from '../ui/Transition';
 
 import styles from './ManageTopic.module.scss';
@@ -42,18 +41,18 @@ type StateProps = {
   isCurrentUserPremium?: boolean;
 };
 
-const EditTopic: FC<OwnProps & StateProps> = ({
+const EditTopic = ({
   isActive,
   chat,
   topic,
   editTopicPanel,
   isCurrentUserPremium,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { editTopic, openPremiumModal } = getActions();
   const [title, setTitle] = useState('');
   const [iconEmojiId, setIconEmojiId] = useState<string | undefined>(undefined);
-  const lang = useOldLang();
+  const lang = useLang();
 
   const isLoading = Boolean(editTopicPanel?.isLoading);
   const isGeneral = topic?.id === GENERAL_TOPIC_ID;
@@ -95,6 +94,15 @@ const EditTopic: FC<OwnProps & StateProps> = ({
     });
   }, [chat, editTopic, iconEmojiId, title, topic]);
 
+  const handleTitleKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.isComposing || isLoading || !isTouched) {
+      return;
+    }
+
+    e.preventDefault();
+    handleEditTopic();
+  }, [handleEditTopic, isLoading, isTouched]);
+
   const handleCustomEmojiSelect = useCallback((emoji: ApiSticker) => {
     if (!emoji.isFree && !isCurrentUserPremium && emoji.id !== DEFAULT_TOPIC_ICON_STICKER_ID) {
       openPremiumModal({ initialSection: 'animated_emoji' });
@@ -127,7 +135,7 @@ const EditTopic: FC<OwnProps & StateProps> = ({
         {!topic && <Loading />}
         {topic && (
           <>
-            <div className={buildClassName(styles.section, styles.top, isGeneral && styles.general)}>
+            <Island className={styles.top}>
               <span className={styles.heading}>{lang(isGeneral ? 'CreateGeneralTopicTitle' : 'CreateTopicTitle')}</span>
               <Transition
                 name="zoomFade"
@@ -146,13 +154,14 @@ const EditTopic: FC<OwnProps & StateProps> = ({
               <InputText
                 value={title}
                 onChange={handleTitleChange}
-                label={lang('lng_forum_topic_title')}
+                onKeyDown={handleTitleKeyDown}
+                label={lang('ForumTopicTitle')}
                 disabled={isLoading}
                 teactExperimentControlled
               />
-            </div>
+            </Island>
             {!isGeneral && (
-              <div className={buildClassName(styles.section, styles.bottom)}>
+              <Island className={styles.bottom}>
                 <CustomEmojiPicker
                   idPrefix="edit-topic-icons-set-"
                   isHidden={!isActive}
@@ -162,7 +171,7 @@ const EditTopic: FC<OwnProps & StateProps> = ({
                   pickerListClassName="fab-padding-bottom"
                   withDefaultTopicIcons
                 />
-              </div>
+              </Island>
             )}
           </>
         )}
@@ -172,19 +181,15 @@ const EditTopic: FC<OwnProps & StateProps> = ({
         disabled={isLoading}
         onClick={handleEditTopic}
         ariaLabel={lang('Save')}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
     </div>
   );
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { editTopicPanel } = selectTabState(global);
     const chat = editTopicPanel?.chatId ? selectChat(global, editTopicPanel.chatId) : undefined;
     const topic = editTopicPanel?.chatId && editTopicPanel?.topicId

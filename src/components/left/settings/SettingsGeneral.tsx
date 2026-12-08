@@ -1,130 +1,102 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useEffect, useState,
+import {
+  memo, useCallback,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ISettings, TimeFormat } from '../../../types';
+import type { SharedSettings } from '../../../global/types';
+import type { ThemeKey, TimeFormat } from '../../../types';
 import type { IRadioOption } from '../../ui/RadioGroup';
 import { SettingsScreens } from '../../../types';
 
-import { pick } from '../../../util/iteratees';
-import { setTimeFormat } from '../../../util/oldLangProvider';
+import { selectSharedSettings } from '../../../global/selectors/sharedState';
+import { IS_IOS } from '../../../util/browser/windowEnvironment';
 import { getSystemTheme } from '../../../util/systemTheme';
-import {
-  IS_ANDROID, IS_ELECTRON, IS_IOS, IS_MAC_OS, IS_WINDOWS,
-} from '../../../util/windowEnvironment';
 
-import useAppLayout from '../../../hooks/useAppLayout';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 import RadioGroup from '../../ui/RadioGroup';
 import RangeSlider from '../../ui/RangeSlider';
+import ChatThemesPicker from './ChatThemesPicker';
 
 type OwnProps = {
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
 type StateProps =
-  Pick<ISettings, (
+  Pick<SharedSettings, (
     'messageTextSize' |
-    'animationLevel' |
-    'messageSendKeyCombo' |
-    'timeFormat'
-  )> & {
-    theme: ISettings['theme'];
-    shouldUseSystemTheme: boolean;
-  };
+    'shouldReplaceTextShortcuts' |
+    'timeFormat' |
+    'theme' |
+    'shouldUseSystemTheme'
+  )>;
 
-const TIME_FORMAT_OPTIONS: IRadioOption[] = [{
-  label: '12-hour',
-  value: '12h',
-}, {
-  label: '24-hour',
-  value: '24h',
-}];
-
-const SettingsGeneral: FC<OwnProps & StateProps> = ({
+const SettingsGeneral = ({
   isActive,
-  onScreenSelect,
-  onReset,
   messageTextSize,
-  messageSendKeyCombo,
+  shouldReplaceTextShortcuts,
   timeFormat,
   theme,
   shouldUseSystemTheme,
-}) => {
+  onReset,
+}: OwnProps & StateProps) => {
   const {
-    setSettingOption,
+    setSharedSettingOption, openSettingsScreen,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
-  const { isMobile } = useAppLayout();
-  const isMobileDevice = isMobile && (IS_IOS || IS_ANDROID);
-
-  const appearanceThemeOptions: IRadioOption[] = [{
-    label: lang('EmptyChat.Appearance.Light'),
-    value: 'light',
+  const timeFormatOptions: IRadioOption[] = [{
+    label: lang('SettingsTimeFormat12'),
+    value: '12h',
   }, {
-    label: lang('EmptyChat.Appearance.Dark'),
-    value: 'dark',
-  }, {
-    label: lang('EmptyChat.Appearance.System'),
-    value: 'auto',
+    label: lang('SettingsTimeFormat24'),
+    value: '24h',
   }];
 
-  const keyboardSendOptions = !isMobileDevice ? [
-    { value: 'enter', label: lang('lng_settings_send_enter'), subLabel: 'New line by Shift + Enter' },
-    {
-      value: 'ctrl-enter',
-      label: lang(IS_MAC_OS || IS_IOS ? 'lng_settings_send_cmdenter' : 'lng_settings_send_ctrlenter'),
-      subLabel: 'New line by Enter',
-    },
-  ] : undefined;
+  const appearanceThemeOptions: IRadioOption[] = [{
+    label: lang('EmptyChatAppearanceSystem'),
+    value: 'auto',
+  }, {
+    label: lang('EmptyChatAppearanceLight'),
+    value: 'light',
+  }, {
+    label: lang('EmptyChatAppearanceDark'),
+    value: 'dark',
+  }];
 
   const handleMessageTextSizeChange = useCallback((newSize: number) => {
     document.documentElement.style.setProperty(
       '--composer-text-size', `${Math.max(newSize, IS_IOS ? 16 : 15)}px`,
     );
-    document.documentElement.style.setProperty('--message-meta-height', `${Math.floor(newSize * 1.3125)}px`);
+    document.documentElement.style.setProperty('--message-meta-height', `${Math.floor(newSize * 1.25)}px`);
     document.documentElement.style.setProperty('--message-text-size', `${newSize}px`);
     document.documentElement.setAttribute('data-message-text-size', newSize.toString());
 
-    setSettingOption({ messageTextSize: newSize });
-  }, [setSettingOption]);
+    setSharedSettingOption({ messageTextSize: newSize });
+  }, []);
 
   const handleAppearanceThemeChange = useCallback((value: string) => {
-    const newTheme = value === 'auto' ? getSystemTheme() : value as ISettings['theme'];
+    const newTheme = value === 'auto' ? getSystemTheme() : value as ThemeKey;
 
-    setSettingOption({ theme: newTheme });
-    setSettingOption({ shouldUseSystemTheme: value === 'auto' });
-  }, [setSettingOption]);
+    setSharedSettingOption({ theme: newTheme });
+    setSharedSettingOption({ shouldUseSystemTheme: value === 'auto' });
+  }, []);
 
   const handleTimeFormatChange = useCallback((newTimeFormat: string) => {
-    setSettingOption({ timeFormat: newTimeFormat as TimeFormat });
-    setSettingOption({ wasTimeFormatSetManually: true });
-
-    setTimeFormat(newTimeFormat as TimeFormat);
-  }, [setSettingOption]);
-
-  const handleMessageSendComboChange = useCallback((newCombo: string) => {
-    setSettingOption({ messageSendKeyCombo: newCombo as ISettings['messageSendKeyCombo'] });
-  }, [setSettingOption]);
-
-  const [isTrayIconEnabled, setIsTrayIconEnabled] = useState(false);
-  useEffect(() => {
-    window.electron?.getIsTrayIconEnabled().then(setIsTrayIconEnabled);
+    setSharedSettingOption({ timeFormat: newTimeFormat as TimeFormat });
+    setSharedSettingOption({ wasTimeFormatSetManually: true });
   }, []);
 
-  const handleIsTrayIconEnabledChange = useCallback((isChecked: boolean) => {
-    window.electron?.setIsTrayIconEnabled(isChecked);
-  }, []);
+  const handleTextShortcutReplacementChange = useLastCallback((shouldReplace: boolean) => {
+    setSharedSettingOption({ shouldReplaceTextShortcuts: shouldReplace });
+  });
 
   useHistoryBack({
     isActive,
@@ -133,88 +105,72 @@ const SettingsGeneral: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="settings-content custom-scroll">
-      <div className="settings-item pt-3">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('SETTINGS')}</h4>
-
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('Settings')}</IslandTitle>
+      <Island>
         <RangeSlider
           label={lang('TextSize')}
           min={12}
           max={20}
           value={messageTextSize}
+          testId="text-size-slider"
           onChange={handleMessageTextSizeChange}
         />
+        <Row
+          before={<RowIcon name="appearance-filled" color="orange" />}
+          title={lang('ChatBackground')}
+          dividerInset={RowDividerInset.IconCompact}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.GeneralChatBackground })}
+        />
+      </Island>
 
-        <ListItem
-          icon="photo"
-          narrow
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.GeneralChatBackground)}
-        >
-          {lang('ChatBackground')}
-        </ListItem>
-
-        {IS_ELECTRON && IS_WINDOWS && (
-          <Checkbox
-            label={lang('GeneralSettings.StatusBarItem')}
-            checked={Boolean(isTrayIconEnabled)}
-            onCheck={handleIsTrayIconEnabledChange}
-          />
-        )}
-      </div>
-
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('Theme')}
-        </h4>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('ColorTheme')}</IslandTitle>
+      <Island>
+        <ChatThemesPicker />
         <RadioGroup
           name="theme"
           options={appearanceThemeOptions}
           selected={shouldUseSystemTheme ? 'auto' : theme}
           onChange={handleAppearanceThemeChange}
         />
-      </div>
+      </Island>
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          Time Format
-        </h4>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('SettingsTimeFormat')}</IslandTitle>
+      <Island>
         <RadioGroup
           name="timeformat"
-          options={TIME_FORMAT_OPTIONS}
+          options={timeFormatOptions}
           selected={timeFormat}
           onChange={handleTimeFormatChange}
         />
-      </div>
+      </Island>
 
-      {keyboardSendOptions && (
-        <div className="settings-item">
-          <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('VoiceOver.Keyboard')}</h4>
-
-          <RadioGroup
-            name="keyboard-send-settings"
-            options={keyboardSendOptions}
-            onChange={handleMessageSendComboChange}
-            selected={messageSendKeyCombo}
-          />
-        </div>
-      )}
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('SettingsKeyboard')}</IslandTitle>
+      <Island>
+        <Checkbox
+          label={lang('SettingsAutomaticTextReplacements')}
+          subLabel={lang('SettingsAutomaticTextReplacementsInfo')}
+          checked={shouldReplaceTextShortcuts}
+          onCheck={handleTextShortcutReplacementChange}
+        />
+      </Island>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
-    const { theme, shouldUseSystemTheme } = global.settings.byKey;
+  (global): Complete<StateProps> => {
+    const {
+      theme,
+      shouldUseSystemTheme,
+      shouldReplaceTextShortcuts,
+      messageTextSize,
+      timeFormat,
+    } = selectSharedSettings(global);
 
     return {
-      ...pick(global.settings.byKey, [
-        'messageTextSize',
-        'animationLevel',
-        'messageSendKeyCombo',
-        'isSensitiveEnabled',
-        'canChangeSensitive',
-        'timeFormat',
-      ]),
+      shouldReplaceTextShortcuts,
+      messageTextSize,
+      timeFormat,
       theme,
       shouldUseSystemTheme,
     };

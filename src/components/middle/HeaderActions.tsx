@@ -1,20 +1,19 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useMemo, useRef, useState,
+import {
+  memo, useCallback, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type { MessageListType } from '../../global/types';
-import type { IAnchorPosition, ThreadId } from '../../types';
+import type { IAnchorPosition, MessageListType, ThreadId, TranslationTone } from '../../types';
 import { MAIN_THREAD_ID } from '../../api/types';
 import { ManagementScreens } from '../../types';
 
+import { COCOON_EMOJI_ID } from '../../config';
 import { requestMeasure, requestNextMutation } from '../../lib/fasterdom/fasterdom';
 import {
   getHasAdminRight,
   getIsSavedDialog,
   isAnonymousForwardsChat,
-  isChatBasicGroup, isChatChannel, isChatSuperGroup, isUserId,
+  isChatChannel, isChatSuperGroup,
 } from '../../global/helpers';
 import {
   selectBot,
@@ -22,33 +21,40 @@ import {
   selectCanTranslateChat,
   selectChat,
   selectChatFullInfo,
-  selectIsChatBotNotStarted,
+  selectIsChatRestricted,
   selectIsChatWithSelf,
+  selectIsCurrentUserFrozen,
   selectIsInSelectMode,
   selectIsRightColumnShown,
-  selectIsUserBlocked,
   selectLanguageCode,
   selectRequestedChatTranslationLanguage,
+  selectRequestedChatTranslationTone,
   selectTranslationLanguage,
   selectUserFullInfo,
 } from '../../global/selectors';
-import { ARE_CALLS_SUPPORTED, IS_APP } from '../../util/windowEnvironment';
+import { ARE_CALLS_SUPPORTED } from '../../util/browser/windowEnvironment';
+import { isUserId } from '../../util/entities/ids';
+import focusNoScroll from '../../util/focusNoScroll';
 
-import { useHotkeys } from '../../hooks/useHotkeys';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useKeyboardShortcuts from '../../hooks/useKeyboardShortcuts';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
+import CustomEmoji from '../common/CustomEmoji';
+import Icon from '../common/icons/Icon';
 import Button from '../ui/Button';
 import DropdownMenu from '../ui/DropdownMenu';
+import Link from '../ui/Link';
 import MenuItem from '../ui/MenuItem';
 import MenuSeparator from '../ui/MenuSeparator';
+import NestedMenuItem from '../ui/NestedMenuItem';
 import HeaderMenuContainer from './HeaderMenuContainer.async';
 
 interface OwnProps {
   chatId: string;
   threadId: ThreadId;
   messageListType: MessageListType;
-  canExpandActions: boolean;
   isForForum?: boolean;
   isMobile?: boolean;
   onTopicSearch?: NoneToVoidFunction;
@@ -58,9 +64,6 @@ interface StateProps {
   noMenu?: boolean;
   isChannel?: boolean;
   isRightColumnShown?: boolean;
-  canStartBot?: boolean;
-  canRestartBot?: boolean;
-  canUnblock?: boolean;
   canSubscribe?: boolean;
   canSearch?: boolean;
   canCall?: boolean;
@@ -72,9 +75,8 @@ interface StateProps {
   canLeave?: boolean;
   canEnterVoiceChat?: boolean;
   canCreateVoiceChat?: boolean;
+  channelMonoforumId?: string;
   pendingJoinRequests?: number;
-  shouldJoinToSend?: boolean;
-  shouldSendJoinRequest?: boolean;
   noAnimation?: boolean;
   canTranslate?: boolean;
   isTranslating?: boolean;
@@ -82,20 +84,16 @@ interface StateProps {
   language: string;
   detectedChatLanguage?: string;
   doNotTranslate: string[];
+  isAccountFrozen?: boolean;
+  currentTone?: TranslationTone;
 }
 
-// Chrome breaks layout when focusing input during transition
-const SEARCH_FOCUS_DELAY_MS = 320;
-
-const HeaderActions: FC<OwnProps & StateProps> = ({
+const HeaderActions = ({
   chatId,
   threadId,
   noMenu,
   isMobile,
   isChannel,
-  canStartBot,
-  canRestartBot,
-  canUnblock,
   canSubscribe,
   canSearch,
   canCall,
@@ -107,12 +105,10 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
   canLeave,
   canEnterVoiceChat,
   canCreateVoiceChat,
+  channelMonoforumId,
   pendingJoinRequests,
   isRightColumnShown,
   isForForum,
-  canExpandActions,
-  shouldJoinToSend,
-  shouldSendJoinRequest,
   noAnimation,
   canTranslate,
   isTranslating,
@@ -120,27 +116,30 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
   language,
   detectedChatLanguage,
   doNotTranslate,
+  isAccountFrozen,
+  currentTone,
   onTopicSearch,
-}) => {
+}: OwnProps & StateProps) => {
   const {
-    joinChannel,
-    sendBotCommand,
     openMiddleSearch,
-    restartBot,
     requestMasterAndRequestCall,
     requestNextManagementScreen,
     showNotification,
     openChat,
     requestChatTranslation,
+    setChatTranslationTone,
     togglePeerTranslations,
     openChatLanguageModal,
     setSettingOption,
-    unblockUser,
     setViewForumAsMessages,
+    openFrozenAccountModal,
+    openCocoonModal,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const lang = useOldLang();
+  const menuButtonRef = useRef<HTMLButtonElement>();
+
+  const lang = useLang();
+  const searchLabel = useKeyboardShortcutHint(lang('ConversationSearchPlaceholder'), 'searchInChat');
+
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<IAnchorPosition | undefined>(undefined);
 
@@ -156,27 +155,6 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
 
   const handleHeaderMenuHide = useLastCallback(() => {
     setMenuAnchor(undefined);
-  });
-
-  const handleSubscribeClick = useLastCallback(() => {
-    joinChannel({ chatId });
-    if (shouldSendJoinRequest) {
-      showNotification({
-        message: isChannel ? lang('RequestToJoinChannelSentDescription') : lang('RequestToJoinGroupSentDescription'),
-      });
-    }
-  });
-
-  const handleStartBot = useLastCallback(() => {
-    sendBotCommand({ command: '/start' });
-  });
-
-  const handleRestartBot = useLastCallback(() => {
-    restartBot({ chatId });
-  });
-
-  const handleUnblock = useLastCallback(() => {
-    unblockUser({ userId: chatId });
   });
 
   const handleTranslateClick = useLastCallback(() => {
@@ -200,16 +178,13 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
 
     openMiddleSearch();
 
-    if (isMobile) {
-      // iOS requires synchronous focus on user event.
-      setFocusInSearchInput();
-    } else if (noAnimation) {
+    if (noAnimation) {
       // The second RAF is necessary because Teact must update the state and render the async component
       requestMeasure(() => {
         requestNextMutation(setFocusInSearchInput);
       });
     } else {
-      setTimeout(setFocusInSearchInput, SEARCH_FOCUS_DELAY_MS);
+      setFocusInSearchInput();
     }
   });
 
@@ -219,30 +194,21 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
   });
 
   const handleRequestCall = useLastCallback(() => {
+    if (isAccountFrozen) {
+      openFrozenAccountModal();
+      return;
+    }
     requestMasterAndRequestCall({ userId: chatId });
   });
 
-  const handleHotkeySearchClick = useLastCallback((e: KeyboardEvent) => {
-    if (!canSearch || !IS_APP || e.shiftKey) {
-      return;
-    }
-
-    e.preventDefault();
-    handleSearchClick();
-  });
-
-  const getTextWithLanguage = useLastCallback((langKey: string, langCode: string) => {
-    const simplified = langCode.split('-')[0];
-    const translationKey = `TranslateLanguage${simplified.toUpperCase()}`;
-    const name = lang(translationKey);
-    if (name !== translationKey) {
-      return lang(langKey, name);
-    }
-
+  const getTextWithLanguage = useCallback((
+    key: 'TranslateToButton' | 'DoNotTranslateLanguage' | 'AddedToDoNotTranslate',
+    langCode: string,
+  ) => {
     const translatedNames = new Intl.DisplayNames([language], { type: 'language' });
     const translatedName = translatedNames.of(langCode)!;
-    return lang(`${langKey}Other`, translatedName);
-  });
+    return lang(key, { language: translatedName });
+  }, [language, lang]);
 
   const buttonText = useMemo(() => {
     if (isTranslating) return lang('ShowOriginalButton');
@@ -265,6 +231,10 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
     openChatLanguageModal({ chatId });
   });
 
+  const handleCocoonClick = useLastCallback(() => {
+    openCocoonModal();
+  });
+
   const handleDoNotTranslate = useLastCallback(() => {
     if (!detectedChatLanguage) return;
 
@@ -276,12 +246,17 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
     showNotification({ message: getTextWithLanguage('AddedToDoNotTranslate', detectedChatLanguage) });
   });
 
-  useHotkeys(useMemo(() => ({
-    'Mod+F': handleHotkeySearchClick,
-  }), []));
+  const handleSetTone = useLastCallback((tone: TranslationTone) => {
+    setChatTranslationTone({ chatId, tone });
+    setSettingOption({ translationTone: tone });
+  });
 
-  const MoreMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen }) => (
+  useKeyboardShortcuts(useMemo(() => (canSearch ? {
+    searchInChat: handleSearchClick,
+  } : undefined), [canSearch]));
+
+  const MoreMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen }: { onTrigger: () => void; isOpen?: boolean }) => (
       <Button
         round
         ripple={isRightColumnShown}
@@ -289,10 +264,9 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
         size="smaller"
         className={isOpen ? 'active' : ''}
         onClick={onTrigger}
-        ariaLabel={lang('TranslateMessage')}
-      >
-        <i className="icon icon-language" aria-hidden />
-      </Button>
+        ariaLabel={lang('AiMessageEditorTranslate')}
+        iconName="language"
+      />
     );
   }, [isRightColumnShown, lang]);
 
@@ -308,66 +282,63 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
             {buttonText}
           </MenuItem>
           <MenuItem icon="replace" onClick={handleChangeLanguage}>
-            {lang('Chat.Translate.Menu.To')}
+            {lang('ChatTranslateMenuTo')}
           </MenuItem>
+          <NestedMenuItem
+            icon="tone"
+            submenuClassName="translation-tone-menu"
+            submenu={(
+              <>
+                <MenuItem
+                  icon={currentTone === 'neutral' ? 'check' : undefined}
+                  customIcon={currentTone !== 'neutral' ? <Icon name="placeholder" /> : undefined}
+                  onClick={() => handleSetTone('neutral')}
+                >
+                  {lang('TranslationToneNeutral')}
+                </MenuItem>
+                <MenuItem
+                  icon={currentTone === 'formal' ? 'check' : undefined}
+                  customIcon={currentTone !== 'formal' ? <Icon name="placeholder" /> : undefined}
+                  onClick={() => handleSetTone('formal')}
+                >
+                  {lang('TranslationToneFormal')}
+                </MenuItem>
+                <MenuItem
+                  icon={currentTone === 'casual' ? 'check' : undefined}
+                  customIcon={currentTone !== 'casual' ? <Icon name="placeholder" /> : undefined}
+                  onClick={() => handleSetTone('casual')}
+                >
+                  {lang('TranslationToneCasual')}
+                </MenuItem>
+              </>
+            )}
+          >
+            {lang('TranslationTone')}
+          </NestedMenuItem>
           <MenuSeparator />
           {detectedChatLanguage
             && <MenuItem icon="hand-stop" onClick={handleDoNotTranslate}>{doNotTranslateText}</MenuItem>}
           <MenuItem icon="close-circle" onClick={handleHide}>{lang('Hide')}</MenuItem>
+          <MenuSeparator />
+          <MenuItem withWrap onClick={handleCocoonClick}>
+            {lang('TranslateMenuCocoon', {
+              link: (
+                <Link isPrimary onClick={(e) => e.preventDefault()}>
+                  {lang('TranslateMenuCocoonLinkText')}
+                </Link>
+              ),
+            }, {
+              withNodes: true,
+              withMarkdown: true,
+              specialReplacement: {
+                '🥚': <CustomEmoji documentId={COCOON_EMOJI_ID} />,
+              },
+            })}
+          </MenuItem>
         </DropdownMenu>
       )}
       {!isMobile && (
         <>
-          {canExpandActions && !shouldSendJoinRequest && (canSubscribe || shouldJoinToSend) && (
-            <Button
-              size="tiny"
-              ripple
-              fluid
-              onClick={handleSubscribeClick}
-            >
-              {lang(isChannel ? 'ProfileJoinChannel' : 'ProfileJoinGroup')}
-            </Button>
-          )}
-          {canExpandActions && shouldSendJoinRequest && (
-            <Button
-              size="tiny"
-              ripple
-              fluid
-              onClick={handleSubscribeClick}
-            >
-              {lang('ChannelJoinRequest')}
-            </Button>
-          )}
-          {canExpandActions && canStartBot && (
-            <Button
-              size="tiny"
-              ripple
-              fluid
-              onClick={handleStartBot}
-            >
-              {lang('BotStart')}
-            </Button>
-          )}
-          {canExpandActions && canRestartBot && (
-            <Button
-              size="tiny"
-              ripple
-              fluid
-              onClick={handleRestartBot}
-            >
-              {lang('BotRestart')}
-            </Button>
-          )}
-          {canExpandActions && canUnblock && (
-            <Button
-              size="tiny"
-              ripple
-              fluid
-              onClick={handleUnblock}
-            >
-              {lang('Unblock')}
-            </Button>
-          )}
           {canSearch && (
             <Button
               round
@@ -375,10 +346,10 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
               color="translucent"
               size="smaller"
               onClick={handleSearchClick}
-              ariaLabel={lang('Conversation.SearchPlaceholder')}
-            >
-              <i className="icon icon-search" aria-hidden />
-            </Button>
+              ariaLabel={searchLabel}
+              iconName="search"
+              testId="chat-search-button"
+            />
           )}
           {canCall && (
             <Button
@@ -386,10 +357,9 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
               color="translucent"
               size="smaller"
               onClick={handleRequestCall}
-              ariaLabel="Call"
-            >
-              <i className="icon icon-phone" aria-hidden />
-            </Button>
+              ariaLabel={lang('Call')}
+              iconName="phone"
+            />
           )}
         </>
       )}
@@ -400,10 +370,10 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
           ripple={isRightColumnShown}
           color="translucent"
           size="smaller"
+          iconName="user"
           onClick={handleJoinRequestsClick}
           ariaLabel={isChannel ? lang('SubscribeRequests') : lang('MemberRequests')}
         >
-          <i className="icon icon-user" aria-hidden />
           <div className="badge">{pendingJoinRequests}</div>
         </Button>
       )}
@@ -415,21 +385,18 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
         size="smaller"
         color="translucent"
         disabled={noMenu}
-        ariaLabel="More actions"
+        ariaLabel={lang('AccDescrMoreOptions')}
         onClick={handleHeaderMenuOpen}
-      >
-        <i className="icon icon-more" aria-hidden />
-      </Button>
+        iconName="more"
+      />
       {menuAnchor && (
         <HeaderMenuContainer
           chatId={chatId}
           threadId={threadId}
           isOpen={isMenuOpen}
           anchor={menuAnchor}
-          withExtraActions={isMobile || !canExpandActions}
           isChannel={isChannel}
-          canStartBot={canStartBot}
-          canSubscribe={canSubscribe}
+          canSubscribe={isForForum ? canSubscribe : undefined}
           canSearch={canSearch}
           canCall={canCall}
           canMute={canMute}
@@ -443,7 +410,7 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
           pendingJoinRequests={pendingJoinRequests}
           onJoinRequestsClick={handleJoinRequestsClick}
           withForumActions={isForForum}
-          onSubscribeChannel={handleSubscribeClick}
+          channelMonoforumId={channelMonoforumId}
           onSearchClick={handleSearchClick}
           onAsMessagesClick={handleAsMessagesClick}
           onClose={handleHeaderMenuClose}
@@ -457,22 +424,24 @@ const HeaderActions: FC<OwnProps & StateProps> = ({
 export default memo(withGlobal<OwnProps>(
   (global, {
     chatId, threadId, messageListType, isMobile,
-  }): StateProps => {
+  }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const isChannel = Boolean(chat && isChatChannel(chat));
     const isSuperGroup = Boolean(chat && isChatSuperGroup(chat));
     const language = selectLanguageCode(global);
     const translationLanguage = selectTranslationLanguage(global);
     const isPrivate = isUserId(chatId);
-    const { doNotTranslate } = global.settings.byKey;
+    const { doNotTranslate, translationTone } = global.settings.byKey;
 
-    if (!chat || chat.isRestricted || selectIsInSelectMode(global)) {
+    const isRestricted = selectIsChatRestricted(global, chatId);
+    if (!chat || isRestricted || selectIsInSelectMode(global)) {
       return {
         noMenu: true,
         language,
         translationLanguage,
         doNotTranslate,
-      };
+        currentTone: translationTone,
+      } as Complete<StateProps>;
     }
 
     const bot = selectBot(global, chatId);
@@ -486,12 +455,8 @@ export default memo(withGlobal<OwnProps>(
 
     const isSavedDialog = getIsSavedDialog(chatId, threadId, global.currentUserId);
 
-    const isUserBlocked = isPrivate ? selectIsUserBlocked(global, chatId) : false;
-    const canRestartBot = Boolean(bot && isUserBlocked);
-    const canStartBot = !canRestartBot && Boolean(selectIsChatBotNotStarted(global, chatId));
-    const canUnblock = isUserBlocked && !bot;
     const canSubscribe = Boolean(
-      (isMainThread || chat.isForum) && (isChannel || isSuperGroup) && chat.isNotJoined,
+      (isMainThread || chat.isForum) && (isChannel || isSuperGroup) && chat.isNotJoined && !chat.isMonoforum,
     );
     const canSearch = isMainThread || isDiscussionThread;
     const canCall = ARE_CALLS_SUPPORTED && isUserId(chat.id) && !isChatWithSelf && !bot && !chat.isSupport
@@ -500,26 +465,26 @@ export default memo(withGlobal<OwnProps>(
     const canLeave = isSavedDialog || (isMainThread && !canSubscribe);
     const canEnterVoiceChat = ARE_CALLS_SUPPORTED && isMainThread && chat.isCallActive;
     const canCreateVoiceChat = ARE_CALLS_SUPPORTED && isMainThread && !chat.isCallActive
-      && (chat.adminRights?.manageCall || (chat.isCreator && isChatBasicGroup(chat)));
+      && getHasAdminRight(chat, 'manageCall') && !chat.isMonoforum;
     const canViewStatistics = isMainThread && chatFullInfo?.canViewStatistics;
     const canViewMonetization = isMainThread && chatFullInfo?.canViewMonetization;
-    const canViewBoosts = isMainThread
+    const canViewBoosts = isMainThread && !chat.isMonoforum
       && (isSuperGroup || isChannel) && (canViewStatistics || getHasAdminRight(chat, 'postStories'));
-    const canShowBoostModal = !canViewBoosts && (isSuperGroup || isChannel);
+    const canShowBoostModal = !canViewBoosts && (isSuperGroup || isChannel) && !chat.isMonoforum;
     const pendingJoinRequests = isMainThread ? chatFullInfo?.requestsPending : undefined;
-    const shouldJoinToSend = Boolean(chat?.isNotJoined && chat.isJoinToSend);
-    const shouldSendJoinRequest = Boolean(chat?.isNotJoined && chat.isJoinRequest);
     const noAnimation = !selectCanAnimateInterface(global);
 
     const isTranslating = Boolean(selectRequestedChatTranslationLanguage(global, chatId));
     const canTranslate = selectCanTranslateChat(global, chatId) && !fullInfo?.isTranslationDisabled;
+    const isAccountFrozen = selectIsCurrentUserFrozen(global);
+    const currentTone = selectRequestedChatTranslationTone(global, chatId);
+
+    const channelMonoforumId = isChatChannel(chat) ? chat.linkedMonoforumId : undefined;
 
     return {
       noMenu: false,
       isChannel,
       isRightColumnShown,
-      canStartBot,
-      canRestartBot,
       canSubscribe,
       canSearch,
       canCall,
@@ -532,8 +497,6 @@ export default memo(withGlobal<OwnProps>(
       canEnterVoiceChat,
       canCreateVoiceChat,
       pendingJoinRequests,
-      shouldJoinToSend,
-      shouldSendJoinRequest,
       noAnimation,
       canTranslate,
       isTranslating,
@@ -541,12 +504,16 @@ export default memo(withGlobal<OwnProps>(
       language,
       doNotTranslate,
       detectedChatLanguage: chat.detectedLanguage,
-      canUnblock,
+      isAccountFrozen,
+      channelMonoforumId,
+      currentTone,
     };
   },
 )(HeaderActions));
 
 function setFocusInSearchInput() {
   const searchInput = document.querySelector<HTMLInputElement>('#MiddleSearch input');
-  searchInput?.focus();
+  if (searchInput) {
+    focusNoScroll(searchInput);
+  }
 }

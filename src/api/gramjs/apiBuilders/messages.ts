@@ -1,81 +1,106 @@
 import { Api as GramJs } from '../../../lib/gramjs';
 
-import type { ApiDraft } from '../../../global/types';
 import type {
-  ApiAction,
+  ApiAiComposeStyle,
   ApiAttachment,
+  ApiAudio,
+  ApiBaseThreadInfo,
   ApiChat,
+  ApiCommentsInfo,
   ApiContact,
+  ApiDice,
+  ApiDraft,
   ApiFactCheck,
-  ApiFormattedText,
-  ApiGroupCall,
   ApiInputMessageReplyInfo,
   ApiInputReplyInfo,
-  ApiKeyboardButton,
+  ApiInputRichMessage,
+  ApiInputSuggestedPostInfo,
+  ApiMediaTodo,
   ApiMessage,
-  ApiMessageActionStarGift,
   ApiMessageEntity,
   ApiMessageForwardInfo,
+  ApiMessagePoll,
   ApiMessageReportResult,
+  ApiMessageThreadInfo,
+  ApiNewMediaTodo,
   ApiNewPoll,
   ApiPeer,
   ApiPhoto,
-  ApiPoll,
+  ApiPollResult,
+  ApiPreparedInlineMessage,
   ApiQuickReply,
   ApiReplyInfo,
-  ApiReplyKeyboard,
+  ApiSavedAiComposeTone,
+  ApiSearchPostsFlood,
   ApiSponsoredMessage,
   ApiSticker,
   ApiStory,
   ApiStorySkipped,
+  ApiSuggestedPost,
   ApiThreadInfo,
   ApiVideo,
   MediaContent,
-  PhoneCallAction,
 } from '../../types';
-import {
-  ApiMessageEntityTypes, MAIN_THREAD_ID,
-} from '../../types';
+import type { ApiMessageAction } from '../../types/messageActions';
+import { ApiMessageEntityTypes, MAIN_THREAD_ID } from '../../types';
 
 import {
   DELETED_COMMENTS_CHANNEL_ID,
+  LOCAL_MESSAGES_LIMIT,
   SERVICE_NOTIFICATIONS_USER_ID,
   SPONSORED_MESSAGE_CACHE_MS,
-  STARS_CURRENCY_CODE,
-  SUPPORTED_AUDIO_CONTENT_TYPES,
-  SUPPORTED_PHOTO_CONTENT_TYPES,
-  SUPPORTED_VIDEO_CONTENT_TYPES,
 } from '../../../config';
 import { getEmojiOnlyCountForMessage } from '../../../global/helpers/getEmojiOnlyCountForMessage';
-import { omitUndefined, pick } from '../../../util/iteratees';
-import { getServerTime, getServerTimeOffset } from '../../../util/serverTime';
-import { interpolateArray } from '../../../util/waveform';
-import { buildPeer } from '../gramjsBuilders';
+import buildUploadingMedia from '../../../util/buildUploadingMedia';
+import { addTimestampEntities } from '../../../util/dates/timestamp';
+import { omitUndefined } from '../../../util/iteratees';
+import { getEphemeralMessageId } from '../../../util/keys/messageKey';
+import { toJSNumber } from '../../../util/numbers';
+import { getServerTime } from '../../../util/serverTime';
 import {
+  buildApiCurrencyAmount,
+} from '../apiBuilders/payments';
+import { buildPeer, getEntityTypeById } from '../gramjsBuilders';
+import {
+  addDocumentToLocalDb,
   addPhotoToLocalDb,
+  addWebDocumentToLocalDb,
   type MediaRepairContext,
-  resolveMessageApiChatId,
-  serializeBytes,
-} from '../helpers';
-import { buildApiCallDiscardReason } from './calls';
+} from '../helpers/localDb';
+import { resolveMessageApiChatId, serializeBytes } from '../helpers/misc';
+import {
+  buildApiBotInlineMediaResult,
+  buildApiBotInlineResult,
+  buildApiInlineQueryPeerType,
+  buildReplyButtons,
+} from './bots';
 import {
   buildApiFormattedText,
   buildApiPhoto,
 } from './common';
-import { buildMessageContent, buildMessageMediaContent, buildMessageTextContent } from './messageContent';
-import { buildApiStarGift } from './payments';
+import { type OmitVirtualFields } from './helpers';
+import { buildApiRichText } from './instantView';
+import { buildApiMessageAction } from './messageActions';
+import {
+  buildApiRichMessage,
+  buildMessageContent,
+  buildMessageMediaContent,
+  buildMessageTextContent,
+  buildWebPageFromMedia,
+} from './messageContent';
+import { buildApiRestrictionReasons } from './misc';
 import { buildApiPeerColor, buildApiPeerId, getApiChatIdFromMtpPeer } from './peers';
 import { buildMessageReactions } from './reactions';
 
-const LOCAL_MESSAGES_LIMIT = 1e6; // 1M
-
-const LOCAL_MEDIA_UPLOADING_TEMP_ID = 'temp';
-const INPUT_WAVEFORM_LENGTH = 63;
 const MIN_SCHEDULED_PERIOD = 10;
 
 let localMessageCounter = 0;
 function getNextLocalMessageId(lastMessageId = 0) {
   return lastMessageId + (++localMessageCounter / LOCAL_MESSAGES_LIMIT);
+}
+
+export function incrementLocalMessageCounter() {
+  localMessageCounter++;
 }
 
 let currentUserId!: string;
@@ -133,12 +158,43 @@ export function buildApiMessage(mtpMessage: GramJs.TypeMessage): ApiMessage | un
   return buildApiMessageWithChatId(chatId, mtpMessage);
 }
 
+export function buildApiEphemeralMessage(mtpMessage: GramJs.EphemeralMessage): ApiMessage {
+  const fromId = getApiChatIdFromMtpPeer(mtpMessage.fromId);
+  const receiverId = buildApiPeerId(mtpMessage.receiverId, 'user');
+  const peerId = mtpMessage.peerId || (mtpMessage.out ? buildPeer(receiverId) : mtpMessage.fromId);
+  const chatId = getApiChatIdFromMtpPeer(peerId);
+  const message = buildApiMessageWithChatId(chatId, {
+    id: getEphemeralMessageId(mtpMessage.id),
+    date: mtpMessage.date,
+    peerId,
+    fromId: mtpMessage.fromId,
+    out: mtpMessage.out,
+    message: mtpMessage.message,
+    entities: mtpMessage.entities,
+    media: mtpMessage.media,
+    richMessage: mtpMessage.richMessage,
+    replyMarkup: mtpMessage.replyMarkup,
+    replyTo: mtpMessage.replyTo,
+    invertMedia: mtpMessage.invertMedia,
+    noforwards: mtpMessage.noforwards,
+  });
+
+  return {
+    ...message,
+    content: message.content.pollId ? {} : message.content,
+    ephemeralBotId: mtpMessage.out ? receiverId : fromId,
+    ephemeralReceiverId: receiverId,
+    anchorMsgId: mtpMessage.anchorMsgId,
+    ephemeralTopMsgId: mtpMessage.topMsgId,
+    isEphemeral: true,
+  };
+}
+
 export function buildApiMessageFromShort(mtpMessage: GramJs.UpdateShortMessage): ApiMessage {
   const chatId = buildApiPeerId(mtpMessage.userId, 'user');
 
   return buildApiMessageWithChatId(chatId, {
     ...mtpMessage,
-    fromId: buildPeer(mtpMessage.out ? currentUserId : buildApiPeerId(mtpMessage.userId, 'user')),
     peerId: buildPeer(mtpMessage.out ? buildApiPeerId(mtpMessage.userId, 'user') : currentUserId),
   });
 }
@@ -165,21 +221,26 @@ export function buildApiMessageFromNotification(
     chatId: SERVICE_NOTIFICATIONS_USER_ID,
     date: notification.inboxDate || currentDate,
     content,
+    isInvertedMedia: notification.invertMedia,
     isOutgoing: false,
   };
 }
 
+type TypeMessageWithContent = OmitVirtualFields<GramJs.Message> & OmitVirtualFields<GramJs.MessageService>;
 export type UniversalMessage = (
-  Pick<GramJs.Message & GramJs.MessageService, ('id' | 'date' | 'peerId')>
-  & Partial<GramJs.Message & GramJs.MessageService>
+  Pick<TypeMessageWithContent, ('id' | 'date' | 'peerId')>
+  & Partial<TypeMessageWithContent>
 );
 
 export function buildApiMessageWithChatId(
   chatId: string,
   mtpMessage: UniversalMessage,
 ): ApiMessage {
-  const fromId = mtpMessage.fromId ? getApiChatIdFromMtpPeer(mtpMessage.fromId) : undefined;
-  const peerId = mtpMessage.peerId ? getApiChatIdFromMtpPeer(mtpMessage.peerId) : undefined;
+  const isPrivateChat = getEntityTypeById(chatId) === 'user';
+  // Server can return `fromId` for our own messages in private chats, but not for incoming ones
+  // This can break grouping logic, as we do not fill `fromId` for `UpdateShortMessage` case
+  const fromId = mtpMessage.fromId && (!isPrivateChat || mtpMessage.guestchatViaFrom)
+    ? getApiChatIdFromMtpPeer(mtpMessage.fromId) : undefined;
 
   const isChatWithSelf = !fromId && chatId === currentUserId;
   const forwardInfo = mtpMessage.fwdFrom && buildApiMessageForwardInfo(mtpMessage.fwdFrom, isChatWithSelf);
@@ -189,8 +250,7 @@ export function buildApiMessageWithChatId(
   const isOutgoing = !isChatWithSelf ? Boolean(mtpMessage.out && !mtpMessage.post)
     : isSavedOutgoing;
   const content = buildMessageContent(mtpMessage);
-  const action = mtpMessage.action
-    && buildAction(mtpMessage.action, fromId, peerId, Boolean(mtpMessage.post), isOutgoing);
+  const action = mtpMessage.action && buildApiMessageAction(mtpMessage.action);
   if (action) {
     content.action = action;
   }
@@ -201,10 +261,10 @@ export function buildApiMessageWithChatId(
 
   const isEdited = Boolean(mtpMessage.editDate) && !mtpMessage.editHide;
   const {
-    inlineButtons, keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective,
-  } = buildReplyButtons(mtpMessage, isInvoiceMedia) || {};
+    inlineButtons, keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective, isKeyboardFullHeight,
+  } = buildReplyButtons(mtpMessage.replyMarkup) || {};
   const { mediaUnread: isMediaUnread, postAuthor } = mtpMessage;
-  const groupedId = mtpMessage.groupedId && String(mtpMessage.groupedId);
+  const groupedId = mtpMessage.groupedId !== undefined ? String(mtpMessage.groupedId) : undefined;
   const isInAlbum = Boolean(groupedId) && !(content.document || content.audio || content.sticker);
   const shouldHideKeyboardButtons = mtpMessage.replyMarkup instanceof GramJs.ReplyKeyboardHide;
   const isHideKeyboardSelective = mtpMessage.replyMarkup instanceof GramJs.ReplyKeyboardHide
@@ -212,35 +272,44 @@ export function buildApiMessageWithChatId(
   const isProtected = mtpMessage.noforwards || isInvoiceMedia;
   const isForwardingAllowed = !mtpMessage.noforwards;
   const emojiOnlyCount = getEmojiOnlyCountForMessage(content, groupedId);
+  if (content.text && emojiOnlyCount) content.text.emojiOnlyCount = emojiOnlyCount;
+
   const hasComments = mtpMessage.replies?.comments;
   const senderBoosts = mtpMessage.fromBoostsApplied;
   const factCheck = mtpMessage.factcheck && buildApiFactCheck(mtpMessage.factcheck);
+  const isVideoProcessingPending = mtpMessage.videoProcessingPending;
+  const areReactionsPossible = mtpMessage.reactionsArePossible;
 
   const isInvertedMedia = mtpMessage.invertMedia;
 
   const savedPeerId = mtpMessage.savedPeerId && getApiChatIdFromMtpPeer(mtpMessage.savedPeerId);
 
-  return omitUndefined<ApiMessage>({
+  const restrictionReasons = buildApiRestrictionReasons(mtpMessage.restrictionReason);
+
+  return {
     id: mtpMessage.id,
     chatId,
     isOutgoing,
     content,
     date: mtpMessage.date,
     senderId: fromId,
+    ttlPeriod: mtpMessage.ttlPeriod,
     viewsCount: mtpMessage.views,
     forwardsCount: mtpMessage.forwards,
     isScheduled,
+    scheduleRepeatPeriod: mtpMessage.scheduleRepeatPeriod,
     isFromScheduled: mtpMessage.fromScheduled,
     isSilent: mtpMessage.silent,
     isPinned: mtpMessage.pinned,
     reactions: mtpMessage.reactions && buildMessageReactions(mtpMessage.reactions),
-    emojiOnlyCount,
     ...(mtpMessage.replyTo && { replyInfo: buildApiReplyInfo(mtpMessage.replyTo, mtpMessage) }),
+    ...(mtpMessage.suggestedPost && { suggestedPostInfo: buildApiSuggestedPost(mtpMessage.suggestedPost) }),
     forwardInfo,
     isEdited,
     editDate: mtpMessage.editDate,
     isMediaUnread,
     hasUnreadMention: mtpMessage.mentioned && isMediaUnread,
+    areReactionsPossible,
     isMentioned: mtpMessage.mentioned,
     ...(groupedId && {
       groupedId,
@@ -248,7 +317,7 @@ export function buildApiMessageWithChatId(
     }),
     inlineButtons,
     ...(keyboardButtons && {
-      keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective,
+      keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective, isKeyboardFullHeight,
     }),
     ...(shouldHideKeyboardButtons && { shouldHideKeyboardButtons, isHideKeyboardSelective }),
     ...(mtpMessage.viaBotId && { viaBotId: buildApiPeerId(mtpMessage.viaBotId, 'user') }),
@@ -262,7 +331,51 @@ export function buildApiMessageWithChatId(
     factCheck,
     effectId: mtpMessage.effect?.toString(),
     isInvertedMedia,
-  });
+    isVideoProcessingPending,
+    reportDeliveryUntilDate: mtpMessage.reportDeliveryUntilDate,
+    paidMessageStars: toJSNumber(mtpMessage.paidMessageStars),
+    restrictionReasons,
+    summaryLanguageCode: mtpMessage.summaryFromLanguage,
+    fromRank: mtpMessage.fromRank,
+    guestChatViaId: mtpMessage.guestchatViaFrom && getApiChatIdFromMtpPeer(mtpMessage.guestchatViaFrom),
+  };
+}
+
+function buildApiSavedAiComposeTone(tone?: GramJs.TypeInputAiComposeTone): ApiSavedAiComposeTone | undefined {
+  if (tone instanceof GramJs.InputAiComposeToneDefault) {
+    return tone.tone ? { type: 'default', tone: tone.tone } : undefined;
+  }
+
+  if (tone instanceof GramJs.InputAiComposeToneID) {
+    return { type: 'id', id: tone.id.toString(), accessHash: tone.accessHash.toString() };
+  }
+
+  if (tone instanceof GramJs.InputAiComposeToneSlug) {
+    return { type: 'slug', slug: tone.slug };
+  }
+
+  return undefined;
+}
+
+export function buildApiAiComposeStyle(draft?: GramJs.TypeDraftMessage): ApiAiComposeStyle | undefined {
+  const aiStyle = draft?.aiStyle;
+  if (!aiStyle) return undefined;
+
+  if (aiStyle.tone instanceof GramJs.InputAiComposeToneSingleUse) return undefined;
+
+  const tone = buildApiSavedAiComposeTone(aiStyle.tone);
+  const translateToLang = aiStyle.toLang || undefined;
+  const isEmojify = aiStyle.emojify || undefined;
+  const shouldProofread = aiStyle.proofread || undefined;
+
+  if (!tone && !translateToLang && !isEmojify && !shouldProofread) return undefined;
+
+  return {
+    tone,
+    translateToLang,
+    isEmojify,
+    shouldProofread,
+  };
 }
 
 export function buildMessageDraft(draft: GramJs.TypeDraftMessage): ApiDraft | undefined {
@@ -271,7 +384,7 @@ export function buildMessageDraft(draft: GramJs.TypeDraftMessage): ApiDraft | un
   }
 
   const {
-    message, entities, replyTo, date, effect,
+    message, entities, replyTo, date, effect, suggestedPost, richMessage,
   } = draft;
 
   const replyInfo = replyTo instanceof GramJs.InputReplyToMessage ? {
@@ -279,18 +392,44 @@ export function buildMessageDraft(draft: GramJs.TypeDraftMessage): ApiDraft | un
     replyToMsgId: replyTo.replyToMsgId,
     replyToTopId: replyTo.topMsgId,
     replyToPeerId: replyTo.replyToPeerId && getApiChatIdFromMtpPeer(replyTo.replyToPeerId),
+    monoforumPeerId: replyTo.monoforumPeerId && getApiChatIdFromMtpPeer(replyTo.monoforumPeerId),
     quoteText: replyTo.quoteText ? buildMessageTextContent(replyTo.quoteText, replyTo.quoteEntities) : undefined,
+    quoteRich: replyTo.quoteRich?.map((text) => buildApiRichText(text, { photosById: {}, documentsById: {} })),
+    quoteOffset: replyTo.quoteOffset,
+    todoItemId: replyTo.todoItemId,
+    pollOption: replyTo.pollOption && serializeBytes(replyTo.pollOption),
   } satisfies ApiInputMessageReplyInfo : undefined;
 
+  const suggestedPostInfo = suggestedPost instanceof GramJs.SuggestedPost ? {
+    isAccepted: suggestedPost.accepted,
+    isRejected: suggestedPost.rejected,
+    price: suggestedPost.price ? buildApiCurrencyAmount(suggestedPost.price) : undefined,
+    scheduleDate: suggestedPost.scheduleDate,
+  } satisfies ApiInputSuggestedPostInfo : undefined;
+
   return {
-    text: message ? buildMessageTextContent(message, entities) : undefined,
+    text: richMessage ? undefined : message ? buildMessageTextContent(message, entities) : undefined,
+    richMessage: richMessage ? buildApiRichMessage(richMessage) : undefined,
     replyInfo,
+    suggestedPostInfo,
     date,
     effectId: effect?.toString(),
   };
 }
 
-function buildApiMessageForwardInfo(fwdFrom: GramJs.MessageFwdHeader, isChatWithSelf = false): ApiMessageForwardInfo {
+function buildApiSuggestedPost(suggestedPost: GramJs.SuggestedPost): ApiSuggestedPost {
+  return {
+    isAccepted: suggestedPost.accepted,
+    isRejected: suggestedPost.rejected,
+    price: suggestedPost.price ? buildApiCurrencyAmount(suggestedPost.price) : undefined,
+    scheduleDate: suggestedPost.scheduleDate,
+  };
+}
+
+function buildApiMessageForwardInfo(
+  fwdFrom: GramJs.MessageFwdHeader,
+  isChatWithSelf = false,
+): ApiMessageForwardInfo {
   const savedFromPeerId = fwdFrom.savedFromPeer && getApiChatIdFromMtpPeer(fwdFrom.savedFromPeer);
   const fromId = fwdFrom.fromId && getApiChatIdFromMtpPeer(fwdFrom.fromId);
 
@@ -300,7 +439,8 @@ function buildApiMessageForwardInfo(fwdFrom: GramJs.MessageFwdHeader, isChatWith
     isImported: fwdFrom.imported,
     isChannelPost: Boolean(fwdFrom.channelPost),
     channelPostId: fwdFrom.channelPost,
-    isLinkedChannelPost: Boolean(fwdFrom.channelPost && savedFromPeerId && !isChatWithSelf),
+    isLinkedChannelPost: Boolean(fwdFrom.channelPost && savedFromPeerId === fromId
+      && fwdFrom.savedFromMsgId === fwdFrom.channelPost && !isChatWithSelf),
     savedFromPeerId,
     isSavedOutgoing: fwdFrom.savedOut,
     fromId,
@@ -333,7 +473,26 @@ function buildApiReplyInfo(
       quote,
       quoteText,
       quoteEntities,
+      quoteRich,
+      quoteOffset,
+      replyToEphemeral,
+      todoItemId,
+      pollOption,
     } = replyHeader;
+
+    if (replyToEphemeral) {
+      return {
+        type: 'ephemeral',
+        replyToMsgId: getEphemeralMessageId(replyToMsgId!),
+      };
+    }
+
+    const replyWebPage = replyMedia && buildWebPageFromMedia(replyMedia);
+    const serializedPollOption = pollOption && serializeBytes(pollOption);
+    const replyPollAnswer = serializedPollOption !== undefined && replyMedia instanceof GramJs.MessageMediaPoll
+      ? replyMedia.poll.answers.find((answer) => (
+        answer instanceof GramJs.PollAnswer && serializeBytes(answer.option) === serializedPollOption
+      )) : undefined;
 
     return {
       type: 'message',
@@ -343,8 +502,14 @@ function buildApiReplyInfo(
       replyFrom: replyFrom && buildApiMessageForwardInfo(replyFrom),
       replyToPeerId: replyToPeerId && getApiChatIdFromMtpPeer(replyToPeerId),
       replyMedia: replyMedia && buildMessageMediaContent(replyMedia, context),
+      replyWebPage: replyWebPage?.webpageType === 'full' ? replyWebPage : undefined,
       isQuote: quote,
+      todoItemId,
+      pollOption: serializedPollOption,
+      replyOptionText: replyPollAnswer && buildApiFormattedText(replyPollAnswer.text),
       quoteText: quoteText ? buildMessageTextContent(quoteText, quoteEntities) : undefined,
+      quoteRich: quoteRich?.map((text) => buildApiRichText(text, { photosById: {}, documentsById: {} })),
+      quoteOffset,
     };
   }
 
@@ -360,629 +525,153 @@ export function buildApiFactCheck(factCheck: GramJs.FactCheck): ApiFactCheck {
   };
 }
 
-function buildApiMessageActionStarGift(action: GramJs.MessageActionStarGift) : ApiMessageActionStarGift {
-  const {
-    nameHidden, saved, converted, gift, message, convertStars,
-  } = action;
+function buildNewLocalPoll(poll: ApiNewPoll): ApiMessagePoll {
+  const resultByOption = poll.correctAnswers?.length
+    ? poll.summary.answers.reduce((acc, answer, index) => {
+      const isCorrect = poll.correctAnswers?.includes(index);
 
-  return {
-    isNameHidden: Boolean(nameHidden),
-    isSaved: Boolean(saved),
-    isConverted: Boolean(converted),
-    gift: buildApiStarGift(gift),
-    message: message && buildApiFormattedText(message),
-    starsToConvert: convertStars.toJSNumber(),
-  };
-}
-
-function buildAction(
-  action: GramJs.TypeMessageAction,
-  senderId: string | undefined,
-  targetPeerId: string | undefined,
-  isChannelPost: boolean,
-  isOutgoing: boolean,
-): ApiAction | undefined {
-  if (action instanceof GramJs.MessageActionEmpty) {
-    return undefined;
-  }
-
-  let phoneCall: PhoneCallAction | undefined;
-  let call: Partial<ApiGroupCall> | undefined;
-  let amount: number | undefined;
-  let stars: number | undefined;
-  let starGift: ApiMessageActionStarGift | undefined;
-  let currency: string | undefined;
-  let giftCryptoInfo: {
-    currency: string;
-    amount: number;
-  } | undefined;
-  let text: string;
-  const translationValues: string[] = [];
-  let type: ApiAction['type'] = 'other';
-  let photo: ApiPhoto | undefined;
-  let score: number | undefined;
-  let months: number | undefined;
-  let topicEmojiIconId: string | undefined;
-  let isTopicAction: boolean | undefined;
-  let slug: string | undefined;
-  let isGiveaway: boolean | undefined;
-  let isUnclaimed: boolean | undefined;
-  let pluralValue: number | undefined;
-  let transactionId: string | undefined;
-  let message: ApiFormattedText | undefined;
-
-  let targetUserIds = 'users' in action
-    ? action.users && action.users.map((id) => buildApiPeerId(id, 'user'))
-    : ('userId' in action && [buildApiPeerId(action.userId, 'user')]) || [];
-
-  let targetChatId;
-  if (action instanceof GramJs.MessageActionChatCreate) {
-    text = 'Notification.CreatedChatWithTitle';
-    translationValues.push('%action_origin%', action.title);
-    type = 'chatCreate';
-  } else if (action instanceof GramJs.MessageActionChatEditTitle) {
-    if (isChannelPost) {
-      text = 'Channel.MessageTitleUpdated';
-      translationValues.push(action.title);
-    } else {
-      text = 'Notification.ChangedGroupName';
-      translationValues.push('%action_origin%', action.title);
-    }
-  } else if (action instanceof GramJs.MessageActionChatEditPhoto) {
-    if (isChannelPost) {
-      text = 'Channel.MessagePhotoUpdated';
-    } else {
-      text = 'Notification.ChangedGroupPhoto';
-      translationValues.push('%action_origin%');
-    }
-  } else if (action instanceof GramJs.MessageActionChatDeletePhoto) {
-    if (isChannelPost) {
-      text = 'Channel.MessagePhotoRemoved';
-    } else {
-      text = 'Group.MessagePhotoRemoved';
-    }
-  } else if (action instanceof GramJs.MessageActionChatAddUser) {
-    if (!senderId || targetUserIds.includes(senderId)) {
-      text = 'Notification.JoinedChat';
-      translationValues.push('%target_user%');
-    } else {
-      text = 'Notification.Invited';
-      translationValues.push('%action_origin%', '%target_user%');
-    }
-  } else if (action instanceof GramJs.MessageActionChatDeleteUser) {
-    if (!senderId || targetUserIds.includes(senderId)) {
-      text = 'Notification.LeftChat';
-      translationValues.push('%target_user%');
-    } else {
-      text = 'Notification.Kicked';
-      translationValues.push('%action_origin%', '%target_user%');
-    }
-  } else if (action instanceof GramJs.MessageActionChatJoinedByLink) {
-    text = 'Notification.JoinedGroupByLink';
-    translationValues.push('%action_origin%');
-  } else if (action instanceof GramJs.MessageActionChannelCreate) {
-    text = 'Notification.CreatedChannel';
-  } else if (action instanceof GramJs.MessageActionChatMigrateTo) {
-    targetChatId = getApiChatIdFromMtpPeer(action);
-    text = 'Migrated to %target_chat%';
-    translationValues.push('%target_chat%');
-  } else if (action instanceof GramJs.MessageActionChannelMigrateFrom) {
-    targetChatId = getApiChatIdFromMtpPeer(action);
-    text = 'Migrated from %target_chat%';
-    translationValues.push('%target_chat%');
-  } else if (action instanceof GramJs.MessageActionPinMessage) {
-    text = 'Chat.Service.Group.UpdatedPinnedMessage1';
-    translationValues.push('%action_origin%', '%message%');
-  } else if (action instanceof GramJs.MessageActionHistoryClear) {
-    text = 'HistoryCleared';
-    type = 'historyClear';
-  } else if (action instanceof GramJs.MessageActionPhoneCall) {
-    const withDuration = Boolean(action.duration);
-    text = [
-      withDuration ? 'ChatList.Service' : 'Chat',
-      action.video ? 'VideoCall' : 'Call',
-      isOutgoing ? (withDuration ? 'outgoing' : 'Outgoing') : (withDuration ? 'incoming' : 'Incoming'),
-    ].join('.');
-
-    if (withDuration) {
-      const mins = Math.max(Math.round(action.duration! / 60), 1);
-      translationValues.push(`${mins} min${mins > 1 ? 's' : ''}`);
-    }
-
-    phoneCall = {
-      isOutgoing,
-      isVideo: action.video,
-      duration: action.duration,
-      reason: buildApiCallDiscardReason(action.reason),
-    };
-  } else if (action instanceof GramJs.MessageActionInviteToGroupCall) {
-    text = 'Notification.VoiceChatInvitation';
-    call = {
-      id: action.call.id.toString(),
-      accessHash: action.call.accessHash.toString(),
-    };
-    translationValues.push('%action_origin%', '%target_user%');
-  } else if (action instanceof GramJs.MessageActionContactSignUp) {
-    text = 'Notification.Joined';
-    translationValues.push('%action_origin%');
-    type = 'contactSignUp';
-  } else if (action instanceof GramJs.MessageActionPaymentSent) {
-    amount = Number(action.totalAmount);
-    currency = action.currency;
-    text = 'PaymentSuccessfullyPaid';
-    type = 'receipt';
-    if (targetPeerId) {
-      targetUserIds.push(targetPeerId);
-    }
-    translationValues.push('%payment_amount%', '%target_user%', '%product%');
-  } else if (action instanceof GramJs.MessageActionGroupCall) {
-    if (action.duration) {
-      const mins = Math.max(Math.round(action.duration / 60), 1);
-      text = 'Notification.VoiceChatEnded';
-      translationValues.push(`${mins} min${mins > 1 ? 's' : ''}`);
-    } else {
-      text = 'Notification.VoiceChatStartedChannel';
-      call = {
-        id: action.call.id.toString(),
-        accessHash: action.call.accessHash.toString(),
+      acc[answer.option] = {
+        option: answer.option,
+        votersCount: 0,
+        isCorrect: isCorrect ? true : undefined,
       };
-    }
-  } else if (action instanceof GramJs.MessageActionBotAllowed) {
-    if (action.domain) {
-      text = 'ActionBotAllowed';
-      translationValues.push(action.domain);
-    } else if (action.fromRequest) {
-      text = 'lng_action_webapp_bot_allowed';
-    } else {
-      text = 'ActionAttachMenuBotAllowed';
-    }
-  } else if (action instanceof GramJs.MessageActionCustomAction) {
-    text = action.message;
-  } else if (action instanceof GramJs.MessageActionChatJoinedByRequest) {
-    text = 'ChatService.UserJoinedGroupByRequest';
-    translationValues.push('%action_origin%');
-  } else if (action instanceof GramJs.MessageActionGameScore) {
-    text = senderId === currentUserId ? 'ActionYouScoredInGame' : 'ActionUserScoredInGame';
-    translationValues.push('%score%');
-    score = action.score;
-  } else if (action instanceof GramJs.MessageActionWebViewDataSent) {
-    text = 'Notification.WebAppSentData';
-    translationValues.push(action.text);
-  } else if (action instanceof GramJs.MessageActionGiftPremium) {
-    type = 'giftPremium';
-    text = isOutgoing ? 'ActionGiftOutbound' : 'ActionGiftInbound';
-    if (isOutgoing) {
-      translationValues.push('%gift_payment_amount%');
-    } else {
-      translationValues.push('%action_origin%', '%gift_payment_amount%');
-    }
-    if (action.message) {
-      message = buildApiFormattedText(action.message);
-    }
-    if (targetPeerId) {
-      targetUserIds.push(targetPeerId);
-    }
-    currency = action.currency;
-    if (action.cryptoCurrency) {
-      giftCryptoInfo = {
-        currency: action.cryptoCurrency,
-        amount: action.cryptoAmount!.toJSNumber(),
-      };
-    }
-    amount = action.amount.toJSNumber();
-    months = action.months;
-  } else if (action instanceof GramJs.MessageActionTopicCreate) {
-    text = 'TopicWasCreatedAction';
-    type = 'topicCreate';
-    translationValues.push(action.title);
-  } else if (action instanceof GramJs.MessageActionTopicEdit) {
-    if (action.closed !== undefined) {
-      text = action.closed ? 'TopicWasClosedAction' : 'TopicWasReopenedAction';
-      translationValues.push('%action_origin%', '%action_topic%');
-    } else if (action.hidden !== undefined) {
-      text = action.hidden ? 'TopicHidden2' : 'TopicShown';
-    } else if (action.title) {
-      text = 'TopicRenamedTo';
-      translationValues.push('%action_origin%', action.title);
-    } else if (action.iconEmojiId) {
-      text = 'TopicWasIconChangedToAction';
-      translationValues.push('%action_origin%', '%action_topic_icon%');
-      topicEmojiIconId = action.iconEmojiId.toString();
-    } else {
-      text = 'ChatList.UnsupportedMessage';
-    }
-    isTopicAction = true;
-  } else if (action instanceof GramJs.MessageActionSuggestProfilePhoto) {
-    const isVideo = action.photo instanceof GramJs.Photo && action.photo.videoSizes?.length;
-    text = senderId === currentUserId
-      ? (isVideo ? 'ActionSuggestVideoFromYouDescription' : 'ActionSuggestPhotoFromYouDescription')
-      : (isVideo ? 'ActionSuggestVideoToYouDescription' : 'ActionSuggestPhotoToYouDescription');
-    type = 'suggestProfilePhoto';
-    translationValues.push('%target_user%');
 
-    if (targetPeerId) targetUserIds.push(targetPeerId);
-  } else if (action instanceof GramJs.MessageActionGiveawayLaunch) {
-    text = 'BoostingGiveawayJustStarted';
-    translationValues.push('%action_origin%');
-  } else if (action instanceof GramJs.MessageActionGiftCode) {
-    type = 'giftCode';
-    text = isOutgoing ? 'ActionGiftOutbound' : 'BoostingReceivedGiftNoName';
-    slug = action.slug;
-    months = action.months;
-    amount = action.amount?.toJSNumber();
-    isGiveaway = Boolean(action.viaGiveaway);
-    isUnclaimed = Boolean(action.unclaimed);
-    if (isOutgoing) {
-      translationValues.push('%gift_payment_amount%');
-    }
-    if (action.message) {
-      message = buildApiFormattedText(action.message);
-    }
+      return acc;
+    }, {} as Record<string, ApiPollResult>)
+    : undefined;
 
-    currency = action.currency;
-    if (action.cryptoCurrency) {
-      giftCryptoInfo = {
-        currency: action.cryptoCurrency,
-        amount: action.cryptoAmount!.toJSNumber(),
-      };
-    }
-    if (action.boostPeer) {
-      targetChatId = getApiChatIdFromMtpPeer(action.boostPeer);
-    }
-    if (targetPeerId) {
-      targetUserIds.push(targetPeerId);
-    }
-  } else if (action instanceof GramJs.MessageActionGiveawayResults) {
-    if (!action.winnersCount) {
-      text = 'lng_action_giveaway_results_none';
-    } else if (action.unclaimedCount) {
-      text = 'lng_action_giveaway_results_some';
-    } else {
-      text = 'BoostingGiveawayServiceWinnersSelected';
-      translationValues.push('%amount%');
-      amount = action.winnersCount;
-      pluralValue = action.winnersCount;
-    }
-  } else if (action instanceof GramJs.MessageActionPrizeStars) {
-    type = 'prizeStars';
-    isUnclaimed = Boolean(action.unclaimed);
-    if (action.boostPeer) {
-      targetChatId = getApiChatIdFromMtpPeer(action.boostPeer);
-    }
-    text = 'Notification.StarsPrize';
-    stars = action.stars.toJSNumber();
-    transactionId = action.transactionId;
-  } else if (action instanceof GramJs.MessageActionBoostApply) {
-    type = 'chatBoost';
-    if (action.boosts === 1) {
-      text = senderId === currentUserId ? 'BoostingBoostsGroupByYouServiceMsg' : 'BoostingBoostsGroupByUserServiceMsg';
-      translationValues.push('%action_origin%');
-    } else {
-      text = senderId === currentUserId ? 'BoostingBoostsGroupByYouServiceMsgCount'
-        : 'BoostingBoostsGroupByUserServiceMsgCount';
-      translationValues.push(action.boosts.toString());
-      if (senderId !== currentUserId) {
-        translationValues.unshift('%action_origin%');
-      }
-      pluralValue = action.boosts;
-    }
-  } else if (action instanceof GramJs.MessageActionPaymentRefunded) {
-    text = 'ActionRefunded';
-    amount = Number(action.totalAmount);
-    currency = action.currency;
-  } else if (action instanceof GramJs.MessageActionRequestedPeer) {
-    text = 'ActionRequestedPeer';
-    if (action.peers) {
-      targetUserIds = action.peers?.map((peer) => getApiChatIdFromMtpPeer(peer));
-    }
-    if (targetPeerId) {
-      translationValues.unshift('%action_origin%');
-    }
-  } else if (action instanceof GramJs.MessageActionGiftStars) {
-    type = 'giftStars';
-    text = isOutgoing ? 'ActionGiftOutbound' : targetPeerId ? 'ActionGiftInbound' : 'BoostingReceivedGiftNoName';
-    if (isOutgoing) {
-      translationValues.push('%gift_payment_amount%');
-    } else {
-      translationValues.push('%action_origin%', '%gift_payment_amount%');
-    }
-    if (targetPeerId) {
-      targetUserIds.push(targetPeerId);
-      targetChatId = targetPeerId;
-    }
-
-    if (action.cryptoCurrency) {
-      giftCryptoInfo = {
-        currency: action.cryptoCurrency,
-        amount: action.cryptoAmount!.toJSNumber(),
-      };
-    }
-
-    currency = action.currency;
-    amount = action.amount.toJSNumber();
-    stars = action.stars.toJSNumber();
-    transactionId = action.transactionId;
-  } else if (action instanceof GramJs.MessageActionStarGift) {
-    type = 'starGift';
-    if (isOutgoing) {
-      text = 'ActionGiftOutbound';
-      translationValues.push('%gift_payment_amount%');
-    } else {
-      text = 'ActionGiftInbound';
-      translationValues.push('%action_origin%', '%gift_payment_amount%');
-    }
-
-    if (targetPeerId) {
-      targetUserIds.push(targetPeerId);
-      targetChatId = targetPeerId;
-    }
-
-    amount = action.gift.stars.toJSNumber();
-    currency = STARS_CURRENCY_CODE;
-    starGift = buildApiMessageActionStarGift(action);
-  } else {
-    text = 'ChatList.UnsupportedMessage';
-  }
-
-  if ('photo' in action && action.photo instanceof GramJs.Photo) {
-    addPhotoToLocalDb(action.photo);
-    photo = buildApiPhoto(action.photo);
-  }
-
-  return {
-    mediaType: 'action',
-    text,
-    type,
-    targetUserIds,
-    targetChatId,
-    photo, // TODO Only used internally now, will be used for the UI in future
-    amount,
-    stars,
-    starGift,
-    currency,
-    giftCryptoInfo,
-    isGiveaway,
-    slug,
-    translationValues,
-    call,
-    phoneCall,
-    score,
-    months,
-    topicEmojiIconId,
-    isTopicAction,
-    isUnclaimed,
-    pluralValue,
-    transactionId,
-    message,
-  };
-}
-
-function buildReplyButtons(message: UniversalMessage, shouldSkipBuyButton?: boolean): ApiReplyKeyboard | undefined {
-  const { replyMarkup, media } = message;
-
-  if (!(replyMarkup instanceof GramJs.ReplyKeyboardMarkup || replyMarkup instanceof GramJs.ReplyInlineMarkup)) {
-    return undefined;
-  }
-
-  const markup = replyMarkup.rows.map(({ buttons }) => {
-    return buttons.map((button): ApiKeyboardButton | undefined => {
-      const { text } = button;
-
-      if (button instanceof GramJs.KeyboardButton) {
-        return {
-          type: 'command',
-          text,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonUrl) {
-        if (button.url.includes('?startgroup=')) {
-          return {
-            type: 'unsupported',
-            text,
-          };
-        }
-
-        return {
-          type: 'url',
-          text,
-          url: button.url,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonCallback) {
-        if (button.requiresPassword) {
-          return {
-            type: 'unsupported',
-            text,
-          };
-        }
-
-        return {
-          type: 'callback',
-          text,
-          data: serializeBytes(button.data),
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonRequestPoll) {
-        return {
-          type: 'requestPoll',
-          text,
-          isQuiz: button.quiz,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonRequestPhone) {
-        return {
-          type: 'requestPhone',
-          text,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonBuy) {
-        if (media instanceof GramJs.MessageMediaInvoice && media.receiptMsgId) {
-          return {
-            type: 'receipt',
-            receiptMessageId: media.receiptMsgId,
-          };
-        }
-        if (shouldSkipBuyButton) return undefined;
-        return {
-          type: 'buy',
-          text,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonGame) {
-        return {
-          type: 'game',
-          text,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonSwitchInline) {
-        return {
-          type: 'switchBotInline',
-          text,
-          query: button.query,
-          isSamePeer: button.samePeer,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonUserProfile) {
-        return {
-          type: 'userProfile',
-          text,
-          userId: button.userId.toString(),
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonSimpleWebView) {
-        return {
-          type: 'simpleWebView',
-          text,
-          url: button.url,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonWebView) {
-        return {
-          type: 'webView',
-          text,
-          url: button.url,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonUrlAuth) {
-        return {
-          type: 'urlAuth',
-          text,
-          url: button.url,
-          buttonId: button.buttonId,
-        };
-      }
-
-      if (button instanceof GramJs.KeyboardButtonCopy) {
-        return {
-          type: 'copy',
-          text,
-          copyText: button.copyText,
-        };
-      }
-
-      return {
-        type: 'unsupported',
-        text,
-      };
-    }).filter(Boolean);
-  });
-
-  if (markup.every((row) => !row.length)) return undefined;
-
-  return {
-    [replyMarkup instanceof GramJs.ReplyKeyboardMarkup ? 'keyboardButtons' : 'inlineButtons']: markup,
-    ...(replyMarkup instanceof GramJs.ReplyKeyboardMarkup && {
-      keyboardPlaceholder: replyMarkup.placeholder,
-      isKeyboardSingleUse: replyMarkup.singleUse,
-      isKeyboardSelective: replyMarkup.selective,
-    }),
-  };
-}
-
-function buildNewPoll(poll: ApiNewPoll, localId: number): ApiPoll {
   return {
     mediaType: 'poll',
-    id: String(localId),
-    summary: pick(poll.summary, ['question', 'answers']),
-    results: {},
+    summary: poll.summary,
+    results: {
+      resultByOption,
+      solution: poll.solution,
+      solutionEntities: poll.solutionEntities,
+      solutionMedia: poll.solutionMedia ? buildUploadingMedia(poll.solutionMedia) : undefined,
+    },
+    attachedMedia: poll.attachedMedia ? buildUploadingMedia(poll.attachedMedia) : undefined,
   };
 }
 
-export function buildLocalMessage(
-  chat: ApiChat,
-  lastMessageId?: number,
-  text?: string,
-  entities?: ApiMessageEntity[],
-  replyInfo?: ApiInputReplyInfo,
-  attachment?: ApiAttachment,
-  sticker?: ApiSticker,
-  gif?: ApiVideo,
-  poll?: ApiNewPoll,
-  contact?: ApiContact,
-  groupedId?: string,
-  scheduledAt?: number,
-  sendAs?: ApiPeer,
-  story?: ApiStory | ApiStorySkipped,
-  isInvertedMedia?: true,
-  effectId?: string,
-) {
+function buildNewLocalTodo(todo: ApiNewMediaTodo): ApiMediaTodo {
+  return {
+    mediaType: 'todo',
+    todo: todo.todo,
+  };
+}
+
+export function buildLocalMessage({
+  chat,
+  lastMessageId,
+  text,
+  entities,
+  richMessage,
+  replyInfo,
+  suggestedPostInfo,
+  attachment,
+  sticker,
+  gif,
+  audio,
+  poll,
+  todo,
+  contact,
+  groupedId,
+  scheduledAt,
+  scheduleRepeatPeriod,
+  sendAs,
+  story,
+  isInvertedMedia,
+  effectId,
+  isPending,
+  messagePriceInStars,
+  dice,
+  action,
+}: {
+  chat: ApiChat;
+  lastMessageId?: number;
+  text?: string;
+  entities?: ApiMessageEntity[];
+  richMessage?: ApiInputRichMessage;
+  replyInfo?: ApiInputReplyInfo;
+  suggestedPostInfo?: ApiInputSuggestedPostInfo;
+  attachment?: ApiAttachment;
+  sticker?: ApiSticker;
+  gif?: ApiVideo;
+  audio?: ApiAudio;
+  poll?: ApiNewPoll;
+  todo?: ApiNewMediaTodo;
+  contact?: ApiContact;
+  groupedId?: string;
+  scheduledAt?: number;
+  scheduleRepeatPeriod?: number;
+  sendAs?: ApiPeer;
+  story?: ApiStory | ApiStorySkipped;
+  isInvertedMedia?: true;
+  effectId?: string;
+  isPending?: true;
+  messagePriceInStars?: number;
+  dice?: string;
+  action?: ApiMessageAction;
+}) {
   const localId = getNextLocalMessageId(lastMessageId);
   const media = attachment && buildUploadingMedia(attachment);
   const isChannel = chat.type === 'chatTypeChannel';
 
   const resultReplyInfo = replyInfo && buildReplyInfo(replyInfo, chat.isForum);
 
-  const localPoll = poll && buildNewPoll(poll, localId);
+  const localPoll = poll && buildNewLocalPoll(poll);
+  const localTodo = todo && buildNewLocalTodo(todo);
+
+  const localDice = dice ? {
+    mediaType: 'dice',
+    value: -1,
+    emoticon: dice,
+  } satisfies ApiDice : undefined;
+
+  const formattedText = text && !dice ? addTimestampEntities(
+    { text, entities, emojiOnlyCount: undefined },
+  ) : undefined;
 
   const message = {
     id: localId,
     chatId: chat.id,
     content: omitUndefined({
-      text: text ? {
-        text,
-        entities,
-      } : undefined,
+      text: formattedText,
+      richMessage,
       ...media,
       sticker,
       video: gif || media?.video,
+      audio: audio || media?.audio,
       contact,
       storyData: story && { mediaType: 'storyData', ...story },
-      pollId: localPoll?.id,
+      pollId: localPoll?.summary.id,
+      todo: localTodo,
+      dice: localDice,
+      action,
     }),
-    date: scheduledAt || Math.round(Date.now() / 1000) + getServerTimeOffset(),
+    date: scheduledAt || getServerTime(),
     isOutgoing: !isChannel,
-    senderId: sendAs?.id || currentUserId,
+    senderId: chat.type !== 'chatTypePrivate' ? (sendAs?.id || currentUserId) : undefined,
     replyInfo: resultReplyInfo,
+    suggestedPostInfo,
     ...(groupedId && {
       groupedId,
       ...(media && (media.photo || media.video) && { isInAlbum: true }),
     }),
     ...(scheduledAt && { isScheduled: true }),
+    scheduleRepeatPeriod,
     isForwardingAllowed: true,
     isInvertedMedia,
     effectId,
+    ...(isPending && { sendingState: 'messageSendingStatePending' }),
+    ...(messagePriceInStars && { paidMessageStars: messagePriceInStars }),
   } satisfies ApiMessage;
 
   const emojiOnlyCount = getEmojiOnlyCountForMessage(message.content, message.groupedId);
-
-  const finalMessage = {
-    ...message,
-    ...(emojiOnlyCount && { emojiOnlyCount }),
-  };
+  if (emojiOnlyCount && message.content.text) message.content.text.emojiOnlyCount = emojiOnlyCount;
 
   return {
-    message: finalMessage,
+    message,
     poll: localPoll,
   };
 }
@@ -992,34 +681,39 @@ export function buildLocalForwardedMessage({
   toThreadId,
   message,
   scheduledAt,
+  scheduleRepeatPeriod,
   noAuthors,
   noCaptions,
+  privateForwardName,
   isCurrentUserPremium,
   lastMessageId,
+  sendAs,
+  effectId,
 }: {
   toChat: ApiChat;
   toThreadId?: number;
   message: ApiMessage;
   scheduledAt?: number;
+  scheduleRepeatPeriod?: number;
   noAuthors?: boolean;
   noCaptions?: boolean;
+  privateForwardName?: string;
   isCurrentUserPremium?: boolean;
   lastMessageId?: number;
+  sendAs?: ApiPeer;
+  effectId?: string;
 }): ApiMessage {
   const localId = getNextLocalMessageId(lastMessageId);
   const {
     content,
     chatId: fromChatId,
-    id: fromMessageId,
-    senderId,
     groupedId,
     isInAlbum,
     isInvertedMedia,
   } = message;
 
-  const isAudio = content.audio;
   const asIncomingInChatWithSelf = (
-    toChat.id === currentUserId && (fromChatId !== toChat.id || message.forwardInfo) && !isAudio
+    toChat.id === currentUserId && (fromChatId !== toChat.id || message.forwardInfo)
   );
   const shouldHideText = Object.keys(content).length > 1 && content.text && noCaptions;
   const shouldDropCustomEmoji = !isCurrentUserPremium;
@@ -1027,11 +721,22 @@ export function buildLocalForwardedMessage({
     text: content.text.text,
     entities: content.text.entities.filter((entity) => entity.type !== ApiMessageEntityTypes.CustomEmoji),
   } : content.text;
+  const textWithTimestamps = strippedText && addTimestampEntities(strippedText);
   const emojiOnlyCount = getEmojiOnlyCountForMessage(content, groupedId);
+  if (emojiOnlyCount && textWithTimestamps) textWithTimestamps.emojiOnlyCount = emojiOnlyCount;
+  const forwardInfo = buildLocalForwardInfo(message, privateForwardName, noAuthors);
 
   const updatedContent = {
     ...content,
-    text: !shouldHideText ? strippedText : undefined,
+    text: !shouldHideText ? textWithTimestamps : undefined,
+    // A forward is a copy: no queries and no chat state, its shared state and widget id stay (tgw-format.md)
+    widget: content.widget ? {
+      ...content.widget,
+      isCopy: true as const,
+      canQuery: undefined,
+      canBackgroundQuery: undefined,
+      chatData: undefined,
+    } : undefined,
   };
 
   // TODO Prepare reply info between forwarded messages locally, to prevent height jumps
@@ -1047,32 +752,49 @@ export function buildLocalForwardedMessage({
     id: localId,
     chatId: toChat.id,
     content: updatedContent,
-    date: scheduledAt || Math.round(Date.now() / 1000) + getServerTimeOffset(),
+    date: scheduledAt || getServerTime(),
+    scheduleRepeatPeriod,
     isOutgoing: !asIncomingInChatWithSelf && toChat.type !== 'chatTypeChannel',
-    senderId: currentUserId,
+    senderId: toChat.type !== 'chatTypePrivate' ? (sendAs?.id || currentUserId) : undefined,
     sendingState: 'messageSendingStatePending',
     groupedId,
     isInAlbum,
     isForwardingAllowed: true,
     replyInfo,
     isInvertedMedia,
+    effectId,
+    forwardInfo,
     ...(toThreadId && toChat?.isForum && { isTopicReply: true }),
-
-    ...(emojiOnlyCount && { emojiOnlyCount }),
-    // Forward info doesn't get added when users forwards his own messages, also when forwarding audio
-    ...(message.chatId !== currentUserId && !isAudio && !noAuthors && {
-      forwardInfo: {
-        date: message.forwardInfo?.date || message.date,
-        savedDate: message.date,
-        isChannelPost: false,
-        fromChatId,
-        fromMessageId,
-        fromId: senderId,
-        savedFromPeerId: message.chatId,
-      },
-    }),
-    ...(message.chatId === currentUserId && !noAuthors && { forwardInfo: message.forwardInfo }),
     ...(scheduledAt && { isScheduled: true }),
+  };
+}
+
+function buildLocalForwardInfo(
+  message: ApiMessage,
+  privateForwardName?: string,
+  noAuthors?: boolean,
+): ApiMessageForwardInfo | undefined {
+  if (noAuthors || message.isOutgoing) return undefined;
+  if (message.chatId === currentUserId) return message.forwardInfo;
+
+  const date = message.forwardInfo?.date || message.date;
+  if (privateForwardName !== undefined) {
+    return {
+      date,
+      savedDate: message.date,
+      isChannelPost: false,
+      hiddenUserName: privateForwardName,
+    };
+  }
+
+  return {
+    date,
+    savedDate: message.date,
+    isChannelPost: false,
+    fromChatId: message.chatId,
+    fromMessageId: message.id,
+    fromId: message.senderId,
+    savedFromPeerId: message.chatId,
   };
 }
 
@@ -1085,106 +807,25 @@ function buildReplyInfo(inputInfo: ApiInputReplyInfo, isForum?: boolean): ApiRep
     };
   }
 
+  if (inputInfo.type === 'ephemeral') {
+    return {
+      type: 'ephemeral',
+      replyToMsgId: inputInfo.replyToMsgId,
+    };
+  }
+
   return {
     type: 'message',
     replyToMsgId: inputInfo.replyToMsgId,
     replyToTopId: inputInfo.replyToTopId,
     replyToPeerId: inputInfo.replyToPeerId,
     quoteText: inputInfo.quoteText,
+    quoteRich: inputInfo.quoteRich,
+    quoteOffset: inputInfo.quoteOffset,
+    todoItemId: inputInfo.todoItemId,
+    pollOption: inputInfo.pollOption,
     isForumTopic: isForum && inputInfo.replyToTopId ? true : undefined,
-    ...(Boolean(inputInfo.quoteText) && { isQuote: true }),
-  };
-}
-
-export function buildUploadingMedia(
-  attachment: ApiAttachment,
-): MediaContent {
-  const {
-    filename: fileName,
-    blobUrl,
-    previewBlobUrl,
-    mimeType,
-    size,
-    audio,
-    shouldSendAsFile,
-    shouldSendAsSpoiler,
-    ttlSeconds,
-  } = attachment;
-
-  if (!shouldSendAsFile) {
-    if (attachment.quick) {
-      // TODO Handle GIF as video, but support playback in <video>
-      if (SUPPORTED_PHOTO_CONTENT_TYPES.has(mimeType)) {
-        const { width, height } = attachment.quick;
-        return {
-          photo: {
-            mediaType: 'photo',
-            id: LOCAL_MEDIA_UPLOADING_TEMP_ID,
-            sizes: [],
-            thumbnail: { width, height, dataUri: previewBlobUrl || blobUrl },
-            blobUrl,
-            date: Math.round(Date.now() / 1000),
-            isSpoiler: shouldSendAsSpoiler,
-          },
-        };
-      }
-      if (SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType)) {
-        const { width, height, duration } = attachment.quick;
-        return {
-          video: {
-            mediaType: 'video',
-            id: LOCAL_MEDIA_UPLOADING_TEMP_ID,
-            mimeType,
-            duration: duration || 0,
-            fileName,
-            width,
-            height,
-            blobUrl,
-            ...(previewBlobUrl && { thumbnail: { width, height, dataUri: previewBlobUrl } }),
-            size,
-            isSpoiler: shouldSendAsSpoiler,
-          },
-        };
-      }
-    }
-    if (attachment.voice) {
-      const { duration, waveform } = attachment.voice;
-      const { data: inputWaveform } = interpolateArray(waveform, INPUT_WAVEFORM_LENGTH);
-      return {
-        voice: {
-          mediaType: 'voice',
-          id: LOCAL_MEDIA_UPLOADING_TEMP_ID,
-          duration,
-          waveform: inputWaveform,
-          size,
-        },
-        ttlSeconds,
-      };
-    }
-    if (SUPPORTED_AUDIO_CONTENT_TYPES.has(mimeType)) {
-      const { duration, performer, title } = audio || {};
-      return {
-        audio: {
-          mediaType: 'audio',
-          id: LOCAL_MEDIA_UPLOADING_TEMP_ID,
-          mimeType,
-          fileName,
-          size,
-          duration: duration || 0,
-          title,
-          performer,
-        },
-      };
-    }
-  }
-  return {
-    document: {
-      mediaType: 'document',
-      mimeType,
-      fileName,
-      size,
-      ...(previewBlobUrl && { previewBlobUrl }),
-    },
+    isQuote: inputInfo.quoteText || inputInfo.quoteRich?.length ? true : undefined,
   };
 }
 
@@ -1199,44 +840,55 @@ export function buildApiThreadInfoFromMessage(
     return undefined;
   }
 
-  return buildApiThreadInfo(mtpMessage.replies, mtpMessage.id, chatId);
+  return buildApiThreadInfo(chatId, mtpMessage.id, mtpMessage.replies, mtpMessage.fwdFrom);
 }
 
 export function buildApiThreadInfo(
-  messageReplies: GramJs.TypeMessageReplies, messageId: number, chatId: string,
+  chatId: string,
+  messageId: number,
+  messageReplies: GramJs.TypeMessageReplies,
+  messageForwardInfo?: GramJs.MessageFwdHeader,
 ): ApiThreadInfo | undefined {
   const {
-    channelId, replies, maxId, readMaxId, recentRepliers, comments,
+    channelId, replies, maxId = messageId, recentRepliers, comments, readMaxId,
   } = messageReplies;
+
+  const {
+    fromId, channelPost, savedFromPeer, savedFromMsgId,
+  } = messageForwardInfo || {};
+  const fromChannelPeer = savedFromPeer || fromId;
+  const fromMessageId = savedFromMsgId || channelPost;
 
   const apiChannelId = channelId ? buildApiPeerId(channelId, 'channel') : undefined;
   if (apiChannelId === DELETED_COMMENTS_CHANNEL_ID) {
     return undefined;
   }
 
-  const baseThreadInfo = {
+  const baseThreadInfo: Partial<ApiBaseThreadInfo> = {
     messagesCount: replies,
-    ...(maxId && { lastMessageId: maxId }),
-    ...(readMaxId && { lastReadMessageId: readMaxId }),
-    ...(recentRepliers && { recentReplierIds: recentRepliers.map(getApiChatIdFromMtpPeer) }),
+    lastMessageId: maxId,
+    recentReplierIds: recentRepliers?.map(getApiChatIdFromMtpPeer),
   };
 
   if (comments) {
-    return {
+    return omitUndefined<ApiCommentsInfo>({
       ...baseThreadInfo,
       isCommentsInfo: true,
       chatId: apiChannelId!,
       originChannelId: chatId,
       originMessageId: messageId,
-    };
+      hasUnread: Boolean(readMaxId && maxId && readMaxId < maxId),
+    });
   }
 
-  return {
+  return omitUndefined<ApiMessageThreadInfo>({
     ...baseThreadInfo,
     isCommentsInfo: false,
     chatId,
     threadId: messageId,
-  };
+    fromChannelId: fromChannelPeer && fromMessageId ? getApiChatIdFromMtpPeer(fromChannelPeer) : undefined,
+    fromMessageId,
+  });
 }
 
 export function buildApiQuickReply(reply: GramJs.TypeQuickReply): ApiQuickReply {
@@ -1275,5 +927,52 @@ export function buildApiReportResult(
     type: 'selectOption',
     title,
     options,
+  };
+}
+
+function processInlineBotResult(queryId: string, result: GramJs.TypeBotInlineResult) {
+  if (result instanceof GramJs.BotInlineMediaResult) {
+    if (result.document instanceof GramJs.Document) {
+      addDocumentToLocalDb(result.document);
+    }
+
+    if (result.photo instanceof GramJs.Photo) {
+      addPhotoToLocalDb(result.photo);
+    }
+
+    return buildApiBotInlineMediaResult(result, queryId);
+  }
+
+  if (result.thumb) {
+    addWebDocumentToLocalDb(result.thumb);
+  }
+
+  return buildApiBotInlineResult(result, queryId);
+}
+
+export function buildPreparedInlineMessage(
+  result: GramJs.messages.TypePreparedInlineMessage,
+): ApiPreparedInlineMessage {
+  const queryId = result.queryId.toString();
+
+  return {
+    queryId,
+    result: processInlineBotResult(queryId, result.result),
+    peerTypes: result.peerTypes?.map(buildApiInlineQueryPeerType),
+    cacheTime: result.cacheTime,
+  };
+}
+
+export function buildApiSearchPostsFlood(
+  searchFlood: GramJs.SearchPostsFlood,
+  query?: string,
+): ApiSearchPostsFlood {
+  return {
+    query,
+    queryIsFree: searchFlood.queryIsFree,
+    totalDaily: searchFlood.totalDaily,
+    remains: searchFlood.remains,
+    waitTill: searchFlood.waitTill,
+    starsAmount: toJSNumber(searchFlood.starsAmount),
   };
 }

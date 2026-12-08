@@ -1,54 +1,77 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useState,
+import {
+  memo, useMemo, useRef,
 } from '../../../lib/teact/teact';
-import { getActions, withGlobal } from '../../../global';
+import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type {
-  ApiChat, ApiCountryCode, ApiUser, ApiUserFullInfo, ApiUsername,
+  ApiBotVerification,
+  ApiChat,
+  ApiCountryCode,
+  ApiUser,
+  ApiUserFullInfo,
+  ApiUsername,
 } from '../../../api/types';
+import type { RegularLangKey } from '../../../types/language';
 import { MAIN_THREAD_ID } from '../../../api/types';
+import { type BotAppPermissions, ManagementScreens } from '../../../types';
 
-import { FRAGMENT_PHONE_CODE, FRAGMENT_PHONE_LENGTH } from '../../../config';
 import {
-  buildStaticMapHash,
+  FRAGMENT_PHONE_CODE, FRAGMENT_PHONE_LENGTH, MUTE_INDEFINITE_TIMESTAMP, UNMUTE_TIMESTAMP,
+} from '../../../config';
+import {
   getChatLink,
   getHasAdminRight,
+  getMainUsername,
+  getUserFullName,
+  isChatAdmin,
   isChatChannel,
+  isUserBot,
   isUserRightBanned,
-  selectIsChatMuted,
 } from '../../../global/helpers';
+import { getIsChatMuted } from '../../../global/helpers/notifications';
+import { getPeerTitle } from '../../../global/helpers/peers';
 import {
+  selectBotAppPermissions,
+  selectBotInviteOwner,
+  selectBotInviter,
   selectChat,
   selectChatFullInfo,
   selectCurrentMessageList,
-  selectNotifyExceptions,
-  selectNotifySettings,
+  selectIsChatRestricted,
+  selectNotifyDefaults,
+  selectNotifyException,
   selectTopicLink,
   selectUser,
   selectUserFullInfo,
 } from '../../../global/selectors';
+import { VTT_PROFILE_NOTE_COLLAPSE, VTT_PROFILE_NOTE_EXPAND } from '../../../util/animations/viewTransitionTypes';
+import buildClassName from '../../../util/buildClassName';
 import { copyTextToClipboard } from '../../../util/clipboard';
 import { formatPhoneNumberWithCode } from '../../../util/phoneNumber';
-import { debounce } from '../../../util/schedulers';
 import stopEvent from '../../../util/stopEvent';
 import { extractCurrentThemeParams } from '../../../util/themeStyle';
 import { ChatAnimationTypes } from '../../left/main/hooks';
 import formatUsername from '../helpers/formatUsername';
 import renderText from '../helpers/renderText';
+import { renderTextWithEntities } from '../helpers/renderTextWithEntities';
 
+import { useViewTransition } from '../../../hooks/animations/useViewTransition';
+import { useVtn } from '../../../hooks/animations/useVtn';
+import useCollapsibleLines from '../../../hooks/element/useCollapsibleLines';
 import useEffectWithPrevDeps from '../../../hooks/useEffectWithPrevDeps';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
-import useDevicePixelRatio from '../../../hooks/window/useDevicePixelRatio';
 
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Switch from '../../gili/primitives/Switch';
 import Chat from '../../left/main/Chat';
 import Button from '../../ui/Button';
+import Link from '../../ui/Link';
 import ListItem from '../../ui/ListItem';
-import Skeleton from '../../ui/placeholder/Skeleton';
-import Switcher from '../../ui/Switcher';
+import CompactMapPreview from '../CompactMapPreview';
+import CustomEmoji from '../CustomEmoji';
+import Icon from '../icons/Icon';
+import QrIcon from '../icons/QrIcon';
 import SafeLink from '../SafeLink';
 import BusinessHours from './BusinessHours';
 import UserBirthday from './UserBirthday';
@@ -57,8 +80,11 @@ import styles from './ChatExtra.module.scss';
 
 type OwnProps = {
   chatOrUserId: string;
+  isOwnProfile?: boolean;
   isSavedDialog?: boolean;
   isInSettings?: boolean;
+  className?: string;
+  style?: string;
 };
 
 type StateProps = {
@@ -75,6 +101,14 @@ type StateProps = {
   hasSavedMessages?: boolean;
   personalChannel?: ApiChat;
   hasMainMiniApp?: boolean;
+  isBotCanManageEmojiStatus?: boolean;
+  botAppPermissions?: BotAppPermissions;
+  botVerification?: ApiBotVerification;
+  botManager?: ApiUser;
+  botInviter?: ApiUser;
+  botInviteOwner?: ApiUser;
+  canInviteToBot?: boolean;
+  canViewSubscribers?: boolean;
 };
 
 const DEFAULT_MAP_CONFIG = {
@@ -83,14 +117,15 @@ const DEFAULT_MAP_CONFIG = {
   zoom: 15,
 };
 
-const runDebounced = debounce((cb) => cb(), 500, false);
+const BOT_VERIFICATION_ICON_SIZE = 16;
+const NOTE_MAX_LINES = 3;
 
-const ChatExtra: FC<OwnProps & StateProps> = ({
+const ChatExtra = ({
   chatOrUserId,
   user,
   chat,
   userFullInfo,
-  isInSettings,
+  isOwnProfile,
   canInviteUsers,
   isMuted,
   phoneCodeList,
@@ -101,7 +136,18 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
   hasSavedMessages,
   personalChannel,
   hasMainMiniApp,
-}) => {
+  isBotCanManageEmojiStatus,
+  botAppPermissions,
+  botVerification,
+  botManager,
+  botInviter,
+  botInviteOwner,
+  canInviteToBot,
+  className,
+  style,
+  isInSettings,
+  canViewSubscribers,
+}: OwnProps & StateProps) => {
   const {
     showNotification,
     updateChatMutedState,
@@ -111,6 +157,13 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
     openMapModal,
     requestCollectibleInfo,
     requestMainWebView,
+    toggleUserEmojiStatusPermission,
+    toggleUserLocationPermission,
+    toggleUserMediaPermission,
+    requestNextManagementScreen,
+    openQrCodeModal,
+    openChatWithInfo,
+    openBotInviteModal,
   } = getActions();
 
   const {
@@ -126,15 +179,27 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
     businessWorkHours,
     personalChannelMessageId,
     birthday,
+    note,
   } = userFullInfo || {};
-  const oldLang = useOldLang();
+
   const lang = useLang();
 
-  const [areNotificationsEnabled, setAreNotificationsEnabled] = useState(!isMuted);
+  const { startViewTransition } = useViewTransition();
+  const { createVtnStyle } = useVtn();
 
-  useEffect(() => {
-    setAreNotificationsEnabled(!isMuted);
-  }, [isMuted]);
+  const noteTextRef = useRef<HTMLDivElement>();
+
+  const shouldRenderNote = Boolean(note);
+
+  const {
+    isCollapsed: isNoteCollapsed,
+    isCollapsible: isNoteCollapsible,
+    setIsCollapsed: setIsNoteCollapsed,
+  } = useCollapsibleLines(
+    noteTextRef,
+    NOTE_MAX_LINES,
+    { isDisabled: !shouldRenderNote },
+  );
 
   useEffectWithPrevDeps(([prevPeerId]) => {
     if (!peerId || prevPeerId === peerId) return;
@@ -144,19 +209,19 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
   }, [peerId, chat, user]);
 
   const { width, height, zoom } = DEFAULT_MAP_CONFIG;
-  const dpr = useDevicePixelRatio();
-  const locationMediaHash = businessLocation?.geo
-    && buildStaticMapHash(businessLocation.geo, width, height, zoom, dpr);
-  const locationBlobUrl = useMedia(locationMediaHash);
-
   const locationRightComponent = useMemo(() => {
     if (!businessLocation?.geo) return undefined;
-    if (locationBlobUrl) {
-      return <img src={locationBlobUrl} alt="" className={styles.businessLocation} />;
-    }
-
-    return <Skeleton className={styles.businessLocation} />;
-  }, [businessLocation, locationBlobUrl]);
+    return (
+      <CompactMapPreview
+        className={styles.businessLocation}
+        geo={businessLocation.geo}
+        width={width}
+        height={height}
+        zoom={zoom}
+        shouldShowPin
+      />
+    );
+  }, [businessLocation, width, height, zoom]);
 
   const isTopicInfo = Boolean(topicId && topicId !== MAIN_THREAD_ID);
   const shouldRenderAllLinks = (chat && isChatChannel(chat)) || user?.isPremium;
@@ -185,40 +250,68 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
     const { address, geo } = businessLocation!;
     if (!geo) {
       copyTextToClipboard(address);
-      showNotification({ message: oldLang('BusinessLocationCopied') });
+      showNotification({ message: lang('BusinessLocationCopied') });
       return;
     }
 
     openMapModal({ geoPoint: geo, zoom });
   });
 
-  const handleNotificationChange = useLastCallback(() => {
-    setAreNotificationsEnabled((current) => {
-      const newAreNotificationsEnabled = !current;
-
-      runDebounced(() => {
-        if (isTopicInfo) {
-          updateTopicMutedState({
-            chatId: chatId!,
-            topicId: topicId!,
-            isMuted: !newAreNotificationsEnabled,
-          });
-        } else {
-          updateChatMutedState({ chatId: chatId!, isMuted: !newAreNotificationsEnabled });
-        }
+  const handleToggleNotifications = useLastCallback(() => {
+    const mutedUntil = isMuted ? UNMUTE_TIMESTAMP : MUTE_INDEFINITE_TIMESTAMP;
+    if (isTopicInfo) {
+      updateTopicMutedState({
+        chatId: chatId!,
+        topicId: topicId!,
+        mutedUntil,
       });
+    } else {
+      updateChatMutedState({ chatId: chatId!, mutedUntil });
+    }
+  });
 
-      return newAreNotificationsEnabled;
-    });
+  const manageEmojiStatusChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserEmojiStatusPermission({ botId: user.id, isEnabled: !isBotCanManageEmojiStatus });
+  });
+
+  const handleLocationPermissionChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserLocationPermission({ botId: user.id, isAccessGranted: !botAppPermissions?.geolocation });
+  });
+
+  const handleCameraPermissionChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserMediaPermission({ botId: user.id, kind: 'camera', isAccessGranted: !botAppPermissions?.camera });
+  });
+
+  const handleMicrophonePermissionChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserMediaPermission({ botId: user.id, kind: 'microphone', isAccessGranted: !botAppPermissions?.microphone });
   });
 
   const handleOpenSavedDialog = useLastCallback(() => {
     openSavedDialog({ chatId: chatOrUserId });
   });
 
-  function copy(text: string, entity: string) {
+  const canExpandNote = isNoteCollapsible && isNoteCollapsed;
+
+  const handleExpandNote = useLastCallback(() => {
+    startViewTransition(VTT_PROFILE_NOTE_EXPAND, () => {
+      setIsNoteCollapsed(false);
+    });
+  });
+
+  const handleToggleNote = useLastCallback(() => {
+    const isCollapsed = isNoteCollapsed;
+    startViewTransition(isCollapsed ? VTT_PROFILE_NOTE_EXPAND : VTT_PROFILE_NOTE_COLLAPSE, () => {
+      setIsNoteCollapsed(() => !isCollapsed);
+    });
+  });
+
+  function copy(text: string, key: RegularLangKey) {
     copyTextToClipboard(text);
-    showNotification({ message: `${entity} was copied` });
+    showNotification({ message: { key } });
   }
 
   const formattedNumber = phoneNumber && formatPhoneNumberWithCode(phoneCodeList, phoneNumber);
@@ -228,7 +321,7 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
       requestCollectibleInfo({ collectible: phoneNumber, peerId: peerId!, type: 'phone' });
       return;
     }
-    copy(formattedNumber!, oldLang('Phone'));
+    copy(formattedNumber!, 'PhoneCopied');
   });
 
   const handleUsernameClick = useLastCallback((username: ApiUsername, isChat?: boolean) => {
@@ -236,13 +329,36 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
       requestCollectibleInfo({ collectible: username.username, peerId: peerId!, type: 'username' });
       return;
     }
-    copy(formatUsername(username.username, isChat), oldLang(isChat ? 'Link' : 'Username'));
+    copy(formatUsername(username.username, isChat), isChat ? 'LinkCopied' : 'UsernameCopied');
+  });
+
+  const handleOpenSubscribers = useLastCallback(() => {
+    requestNextManagementScreen({ screen: ManagementScreens.ChannelSubscribers });
+  });
+
+  const handleOpenQrCode = useLastCallback((e: React.MouseEvent) => {
+    stopEvent(e);
+    if (!peerId) return;
+    openQrCodeModal({ peerId });
+  });
+
+  const handleBotManagerClick = useLastCallback(() => {
+    openChatWithInfo({ id: botManager!.id });
+  });
+
+  const handleBotInviterClick = useLastCallback(() => {
+    openChatWithInfo({ id: botInviter!.id });
+  });
+
+  const handleBotInviteOwnerClick = useLastCallback(() => {
+    openChatWithInfo({ id: botInviteOwner!.id });
+  });
+
+  const handleInviteToBot = useLastCallback(() => {
+    openBotInviteModal({ botId: user!.id });
   });
 
   const handleOpenApp = useLastCallback(() => {
-    if (!chat) {
-      return;
-    }
     const botId = user?.id;
     if (!botId) {
       return;
@@ -265,50 +381,52 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
     ),
   }, { withNodes: true });
 
-  if (!chat || chat.isRestricted || (isSelf && !isInSettings)) {
+  const isRestricted = chatId ? selectIsChatRestricted(getGlobal(), chatId) : false;
+  if (isRestricted || (isSelf && !isOwnProfile && !isInSettings)) {
     return undefined;
   }
 
   function renderUsernames(usernameList: ApiUsername[], isChat?: boolean) {
     const [mainUsername, ...otherUsernames] = usernameList;
 
-    const usernameLinks = otherUsernames.length
-      ? (oldLang('UsernameAlso', '%USERNAMES%') as string)
-        .split('%')
-        .map((s) => {
-          return (s === 'USERNAMES' ? (
-            <>
-              {otherUsernames.map((username, idx) => {
-                return (
-                  <>
-                    {idx > 0 ? ', ' : ''}
-                    <a
-                      key={username.username}
-                      href={formatUsername(username.username, true)}
-                      onMouseDown={stopEvent}
-                      onClick={(e) => {
-                        stopEvent(e);
-                        handleUsernameClick(username, isChat);
-                      }}
-                      className="text-entity-link username-link"
-                    >
-                      {formatUsername(username.username)}
-                    </a>
-                  </>
-                );
-              })}
-            </>
-          ) : s);
-        })
-      : undefined;
+    const usernameLinks = otherUsernames.length ? lang('UsernameAlso', {
+      usernames: otherUsernames.map((username, index) => (
+        <>
+          {index > 0 ? ', ' : ''}
+          <a
+            key={username.username}
+            href={formatUsername(username.username, true)}
+            onMouseDown={stopEvent}
+            onClick={(e) => {
+              stopEvent(e);
+              handleUsernameClick(username, isChat);
+            }}
+            className="text-entity-link username-link"
+          >
+            {formatUsername(username.username)}
+          </a>
+        </>
+      )),
+    }, { withNodes: true }) : undefined;
 
     return (
       <ListItem
-        icon={isChat ? 'link' : 'mention'}
+        icon={isChat ? 'link' : 'mention-filled'}
+        iconBg={isChat ? 'orange' : 'blue'}
         multiline
         narrow
         ripple
-        // eslint-disable-next-line react/jsx-no-bind
+        rightElement={(
+          <Button
+            round
+            size="smaller"
+            color="translucent"
+            ariaLabel={lang('QrCodeTitle')}
+            onClick={handleOpenQrCode}
+          >
+            <QrIcon />
+          </Button>
+        )}
         onClick={() => {
           handleUsernameClick(mainUsername, isChat);
         }}
@@ -317,148 +435,406 @@ const ChatExtra: FC<OwnProps & StateProps> = ({
           {formatUsername(mainUsername.username, isChat)}
         </span>
         <span className="subtitle">
-          {usernameLinks && <span className="other-usernames">{usernameLinks}</span>}
-          {oldLang(isChat ? 'Link' : 'Username')}
+          {Boolean(otherUsernames.length) && <span className="other-usernames">{usernameLinks}</span>}
+          {lang(isChat ? 'SetUrlPlaceholder' : 'Username')}
         </span>
       </ListItem>
     );
   }
 
   return (
-    <div className="ChatExtra">
+    <div className={buildClassName('ChatExtra', className)} style={style || createVtnStyle('chatExtra')}>
+      {user && userFullInfo?.isUnofficialSecurityRisk && (
+        <Island className={styles.securityRiskIsland}>
+          <div className={styles.unofficialSecurityRisk}>
+            <Icon className={buildClassName(styles.riskIcon, 'in-text-icon')} name="info-filled" />
+            {lang('UnofficialSecurityRisk', { peer: getPeerTitle(lang, user) })}
+          </div>
+        </Island>
+      )}
       {personalChannel && (
-        <div className={styles.personalChannel}>
-          <h3 className={styles.personalChannelTitle}>{oldLang('ProfileChannel')}</h3>
+        <div className={styles.personalChannel} style={createVtnStyle('personalChannel')}>
+          <h3 className={styles.personalChannelTitle}>{lang('ProfileChannel')}</h3>
           <span className={styles.personalChannelSubscribers}>
-            {oldLang('Subscribers', personalChannel.membersCount, 'i')}
+            {personalChannel.membersCount !== undefined && lang('Subscribers', {
+              count: lang.number(personalChannel.membersCount),
+            }, { pluralValue: personalChannel.membersCount })}
           </span>
-          <Chat
-            chatId={personalChannel.id}
-            orderDiff={0}
-            animationType={ChatAnimationTypes.None}
-            isPreview
-            previewMessageId={personalChannelMessageId}
-            className={styles.personalChannelItem}
-          />
+          <Island className={styles.personalChannelItem}>
+            <Chat
+              chatId={personalChannel.id}
+              orderDiff={0}
+              shiftDiff={0}
+              animationType={ChatAnimationTypes.None}
+              isPreview
+              previewMessageId={personalChannelMessageId}
+            />
+          </Island>
         </div>
       )}
-      {Boolean(formattedNumber?.length) && (
-        // eslint-disable-next-line react/jsx-no-bind
-        <ListItem icon="phone" multiline narrow ripple onClick={handlePhoneClick}>
-          <span className="title" dir={lang.isRtl ? 'rtl' : undefined}>{formattedNumber}</span>
-          <span className="subtitle">{oldLang('Phone')}</span>
-        </ListItem>
-      )}
-      {activeUsernames && renderUsernames(activeUsernames)}
-      {description && Boolean(description.length) && (
-        <ListItem
-          icon="info"
-          multiline
-          narrow
-          isStatic
-          allowSelection
-        >
-          <span className="title word-break allow-selection" dir={lang.isRtl ? 'rtl' : undefined}>
-            {
-              renderText(description, [
-                'br',
-                shouldRenderAllLinks ? 'links' : 'tg_links',
-                'emoji',
-              ])
-            }
-          </span>
-          <span className="subtitle">{oldLang(userId ? 'UserBio' : 'Info')}</span>
-        </ListItem>
-      )}
-      {activeChatUsernames && !isTopicInfo && renderUsernames(activeChatUsernames, true)}
-      {((!activeChatUsernames && canInviteUsers) || isTopicInfo) && link && (
-        <ListItem
-          icon="link"
-          multiline
-          narrow
-          ripple
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => copy(link, oldLang('SetUrlPlaceholder'))}
-        >
-          <div className="title">{link}</div>
-          <span className="subtitle">{oldLang('SetUrlPlaceholder')}</span>
-        </ListItem>
-      )}
-      {birthday && (
-        <UserBirthday key={peerId} birthday={birthday} user={user!} isInSettings={isInSettings} />
-      )}
-      { hasMainMiniApp && (
-        <ListItem
-          multiline
-          isStatic
-          narrow
-        >
-          <Button
-            className={styles.openAppButton}
-            size="smaller"
-            onClick={handleOpenApp}
+      <Island>
+        {Boolean(formattedNumber?.length) && (
+          <ListItem
+            icon="phone-filled"
+            iconBg="green"
+            className={styles.phone}
+            multiline
+            narrow
+            ripple
+            onClick={handlePhoneClick}
+            style={createVtnStyle('phone')}
           >
-            {oldLang('ProfileBotOpenApp')}
-          </Button>
-          <div className={styles.sectionInfo}>
-            {appTermsInfo}
+            <span className="title" dir={lang.isRtl ? 'rtl' : undefined}>{formattedNumber}</span>
+            <span className="subtitle">{lang('Phone')}</span>
+          </ListItem>
+        )}
+        {activeUsernames && renderUsernames(activeUsernames)}
+        {description && Boolean(description.length) && (
+          <ListItem
+            icon="info-filled"
+            iconBg="gray"
+            className={styles.description}
+            multiline
+            narrow
+            isStatic
+            allowSelection
+            style={createVtnStyle('description')}
+          >
+            <span className="title word-break allow-selection" dir={lang.isRtl ? 'rtl' : undefined}>
+              {
+                renderText(description, [
+                  'br',
+                  shouldRenderAllLinks ? 'links' : 'tg_links',
+                  'emoji',
+                ])
+              }
+            </span>
+            <span className="subtitle">{lang(userId ? 'UserBio' : 'Info')}</span>
+          </ListItem>
+        )}
+        {activeChatUsernames && !isTopicInfo && renderUsernames(activeChatUsernames, true)}
+        {((!activeChatUsernames && canInviteUsers) || isTopicInfo) && link && (
+          <ListItem
+            icon="link"
+            iconBg="orange"
+            multiline
+            className={styles.link}
+            narrow
+            ripple
+            onClick={() => copy(link, 'LinkCopied')}
+            style={createVtnStyle('link')}
+          >
+            <div className="title">{link}</div>
+            <span className="subtitle">{lang('SetUrlPlaceholder')}</span>
+          </ListItem>
+        )}
+        {birthday && (
+          <UserBirthday key={peerId} birthday={birthday} user={user!} isInSettings={isInSettings} />
+        )}
+        {hasMainMiniApp && (
+          <ListItem
+            multiline
+            className={styles.miniapp}
+            isStatic
+            narrow
+            style={createVtnStyle('miniapp')}
+          >
+            <Button
+              className={styles.openAppButton}
+              onClick={handleOpenApp}
+            >
+              {lang('OpenApp')}
+            </Button>
+            <div className={styles.sectionInfo}>
+              {appTermsInfo}
+            </div>
+          </ListItem>
+        )}
+        {!isOwnProfile && !isInSettings && (
+          <ListItem
+            icon="notifications-filled"
+            iconBg="red"
+            className={styles.notifications}
+            narrow
+            ripple
+            onClick={handleToggleNotifications}
+            style={createVtnStyle('notifications')}
+          >
+            <span>{lang('Notifications')}</span>
+            <Switch
+              id="group-notifications"
+              checked={!isMuted}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {businessWorkHours && (
+          <BusinessHours businessHours={businessWorkHours} />
+        )}
+        {businessLocation && (
+          <ListItem
+            icon="location-filled"
+            iconBg="green"
+            ripple
+            multiline
+            narrow
+            className={styles.location}
+            style={createVtnStyle('location')}
+            rightElement={locationRightComponent}
+            onClick={handleClickLocation}
+          >
+            <div className="title">{businessLocation.address}</div>
+            <span className="subtitle">{lang('BusinessProfileLocation')}</span>
+          </ListItem>
+        )}
+        {shouldRenderNote && (
+          <ListItem
+            icon="note-filled"
+            iconBg="green"
+            multiline
+            narrow
+            isStatic
+            allowSelection
+            className={styles.note}
+            style={createVtnStyle('note')}
+          >
+            <div
+              ref={noteTextRef}
+              className={buildClassName(
+                'title',
+                'word-break',
+                'allow-selection',
+                styles.noteText,
+                isNoteCollapsed && styles.noteTextCollapsed,
+              )}
+              style={createVtnStyle('noteText', true)}
+              dir={lang.isRtl ? 'rtl' : undefined}
+              onClick={canExpandNote ? handleExpandNote : undefined}
+            >
+              {renderTextWithEntities({
+                text: note.text,
+                entities: note.entities,
+              })}
+            </div>
+            <div className={buildClassName('subtitle', styles.noteSubtitle)} style={createVtnStyle('noteSubtitle')}>
+              <span>{lang('UserNoteTitle')}</span>
+
+              <span className={styles.noteHint}>{lang('UserNoteHint')}</span>
+              {isNoteCollapsible && (
+                <Icon
+                  className={buildClassName(
+                    styles.noteExpandIcon,
+                    styles.clickable,
+                  )}
+                  style={createVtnStyle('noteExpandIcon', true)}
+                  onClick={handleToggleNote}
+                  name={isNoteCollapsed ? 'down' : 'up'}
+                />
+              )}
+            </div>
+          </ListItem>
+        )}
+        {hasSavedMessages && !isOwnProfile && !isInSettings && (
+          <ListItem
+            icon="saved-messages-filled"
+            iconBg="blue"
+            className={styles.savedMessages}
+            narrow
+            ripple
+            onClick={handleOpenSavedDialog}
+            style={createVtnStyle('savedMessages')}
+          >
+            <span>{lang('MenuSavedMessages')}</span>
+          </ListItem>
+        )}
+        {userFullInfo && 'isBotAccessEmojiGranted' in userFullInfo && (
+          <ListItem
+            icon="user-filled"
+            iconBg="blue"
+            className={styles.botEmojiStatus}
+            narrow
+            ripple
+            onClick={manageEmojiStatusChange}
+            style={createVtnStyle('botEmojiStatus')}
+          >
+            <span>{lang('BotProfilePermissionEmojiStatus')}</span>
+            <Switch
+              checked={Boolean(isBotCanManageEmojiStatus)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {botAppPermissions?.geolocation !== undefined && (
+          <ListItem
+            icon="location-filled"
+            iconBg="green"
+            className={styles.botLocation}
+            narrow
+            ripple
+            onClick={handleLocationPermissionChange}
+            style={createVtnStyle('botLocation')}
+          >
+            <span>{lang('BotProfilePermissionLocation')}</span>
+            <Switch
+              checked={Boolean(botAppPermissions?.geolocation)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {botAppPermissions?.camera !== undefined && (
+          <ListItem
+            icon="camera"
+            iconBg="blue"
+            className={styles.botCamera}
+            narrow
+            ripple
+            onClick={handleCameraPermissionChange}
+            style={createVtnStyle('botCamera')}
+          >
+            <span>{lang('BotProfilePermissionCamera')}</span>
+            <Switch
+              checked={Boolean(botAppPermissions?.camera)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {botAppPermissions?.microphone !== undefined && (
+          <ListItem
+            icon="microphone"
+            iconBg="red"
+            className={styles.botMicrophone}
+            narrow
+            ripple
+            onClick={handleMicrophonePermissionChange}
+            style={createVtnStyle('botMicrophone')}
+          >
+            <span>{lang('BotProfilePermissionMicrophone')}</span>
+            <Switch
+              checked={Boolean(botAppPermissions?.microphone)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {canViewSubscribers && (
+          <ListItem
+            icon="group-filled"
+            iconBg="green"
+            narrow
+            multiline
+            ripple
+            className={styles.subscribers}
+            onClick={handleOpenSubscribers}
+            style={createVtnStyle('subscribers')}
+          >
+            <div className="title">{lang('ProfileItemSubscribers')}</div>
+            <span className="subtitle">{lang.number(chat?.membersCount || 0)}</span>
+          </ListItem>
+        )}
+        {canInviteToBot && !isTopicInfo && (
+          <ListItem
+            icon="add-user-filled"
+            iconBg="orange"
+            className={styles.botInvite}
+            narrow
+            ripple
+            onClick={handleInviteToBot}
+            style={createVtnStyle('botInvite')}
+          >
+            <span>{lang('BotInviteToBot')}</span>
+          </ListItem>
+        )}
+        {botVerification && (
+          <div className={styles.botVerificationSection} style={createVtnStyle('botVerification')}>
+            <CustomEmoji
+              className={styles.botVerificationIcon}
+              documentId={botVerification.iconId}
+              size={BOT_VERIFICATION_ICON_SIZE}
+            />
+            {renderText(botVerification.description, ['links', 'emoji'])}
           </div>
-        </ListItem>
-      )}
-      {!isInSettings && (
-        <ListItem icon="unmute" narrow ripple onClick={handleNotificationChange}>
-          <span>{oldLang('Notifications')}</span>
-          <Switcher
-            id="group-notifications"
-            label={userId ? 'Toggle User Notifications' : 'Toggle Chat Notifications'}
-            checked={areNotificationsEnabled}
-            inactive
-          />
-        </ListItem>
-      )}
-      {businessWorkHours && (
-        <BusinessHours businessHours={businessWorkHours} />
-      )}
-      {businessLocation && (
-        <ListItem
-          icon="location"
-          ripple
-          multiline
-          narrow
-          rightElement={locationRightComponent}
-          onClick={handleClickLocation}
+        )}
+      </Island>
+      {botManager && renderBotManager(botManager)}
+      {(botInviter || botInviteOwner) && !isTopicInfo && (
+        <IslandDescription
+          className={styles.botInviteInfo}
+          style={createVtnStyle('botInviteInfo')}
+          dir={lang.isRtl ? 'rtl' : undefined}
         >
-          <div className="title">{businessLocation.address}</div>
-          <span className="subtitle">{oldLang('BusinessProfileLocation')}</span>
-        </ListItem>
-      )}
-      {hasSavedMessages && !isInSettings && (
-        <ListItem icon="saved-messages" narrow ripple onClick={handleOpenSavedDialog}>
-          <span>{oldLang('SavedMessagesTab')}</span>
-        </ListItem>
+          {botInviter && (
+            <div>
+              {lang('ProfileBotInvitedBy', {
+                user: (
+                  <Link isPrimary onClick={handleBotInviterClick}>
+                    {getUserFullName(lang, botInviter)}
+                  </Link>
+                ),
+              }, { withNodes: true })}
+            </div>
+          )}
+          {botInviteOwner && (
+            <div>
+              {lang('ProfileBotCurrentOwner', {
+                owner: (
+                  <Link isPrimary onClick={handleBotInviteOwnerClick}>
+                    {getUserFullName(lang, botInviteOwner)}
+                  </Link>
+                ),
+              }, { withNodes: true })}
+            </div>
+          )}
+        </IslandDescription>
       )}
     </div>
   );
+
+  function renderBotManager(manager: ApiUser) {
+    const username = getMainUsername(manager);
+
+    return (
+      <IslandDescription
+        className={styles.botManager}
+        style={createVtnStyle('botManager')}
+        dir={lang.isRtl ? 'rtl' : undefined}
+      >
+        <Icon name="code" className={styles.botManagerIcon} />
+        {lang('ProfileBotManagedBy', {
+          bot: (
+            <Link isPrimary onClick={handleBotManagerClick}>
+              {username ? formatUsername(username) : getPeerTitle(lang, manager)}
+            </Link>
+          ),
+        }, { withNodes: true })}
+      </IslandDescription>
+    );
+  }
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatOrUserId, isSavedDialog }): StateProps => {
+  (global, { chatOrUserId, isSavedDialog }): Complete<StateProps> => {
     const { countryList: { phoneCodes: phoneCodeList } } = global;
 
     const chat = chatOrUserId ? selectChat(global, chatOrUserId) : undefined;
     const user = chatOrUserId ? selectUser(global, chatOrUserId) : undefined;
+    const botAppPermissions = chatOrUserId ? selectBotAppPermissions(global, chatOrUserId) : undefined;
     const isForum = chat?.isForum;
-    const isMuted = chat && selectIsChatMuted(chat, selectNotifySettings(global), selectNotifyExceptions(global));
+    const isMuted = chat && getIsChatMuted(chat, selectNotifyDefaults(global), selectNotifyException(global, chat.id));
     const { threadId } = selectCurrentMessageList(global) || {};
     const topicId = isForum && threadId ? Number(threadId) : undefined;
 
     const chatFullInfo = chat && selectChatFullInfo(global, chat.id);
     const userFullInfo = user && selectUserFullInfo(global, user.id);
 
-    const chatInviteLink = chatFullInfo?.inviteLink;
+    const botVerification = userFullInfo?.botVerification || chatFullInfo?.botVerification;
+    const botManager = userFullInfo?.botManagerId ? selectUser(global, userFullInfo.botManagerId) : undefined;
+    const botInviter = user && !isSavedDialog ? selectBotInviter(global, user.id) : undefined;
+    const botInviteOwner = user && !isSavedDialog ? selectBotInviteOwner(global, user.id) : undefined;
+    const canInviteToBot = Boolean(user && isUserBot(user) && user.canEditBot && !isSavedDialog);
 
+    const chatInviteLink = chatFullInfo?.inviteLink;
     const description = userFullInfo?.bio || chatFullInfo?.about;
 
+    const canViewSubscribers = chat && isChatChannel(chat) && isChatAdmin(chat);
     const canInviteUsers = chat && !user && (
       (!isChatChannel(chat) && !isUserRightBanned(chat, 'inviteUsers'))
       || getHasAdminRight(chat, 'inviteUsers')
@@ -480,6 +856,7 @@ export default memo(withGlobal<OwnProps>(
       user,
       userFullInfo,
       canInviteUsers,
+      botAppPermissions,
       isMuted,
       topicId,
       chatInviteLink,
@@ -488,6 +865,13 @@ export default memo(withGlobal<OwnProps>(
       hasSavedMessages,
       personalChannel,
       hasMainMiniApp,
+      isBotCanManageEmojiStatus: userFullInfo?.isBotCanManageEmojiStatus,
+      botVerification,
+      botManager,
+      botInviter,
+      botInviteOwner,
+      canInviteToBot,
+      canViewSubscribers,
     };
   },
 )(ChatExtra));

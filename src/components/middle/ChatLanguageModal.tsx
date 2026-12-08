@@ -1,21 +1,24 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useState,
+import {
+  memo, useEffect, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
+
+import type { TranslationTone } from '../../types';
 
 import { SUPPORTED_TRANSLATION_LANGUAGES } from '../../config';
 import {
   selectLanguageCode,
   selectRequestedChatTranslationLanguage,
   selectRequestedMessageTranslationLanguage,
+  selectRequestedMessageTranslationTone,
   selectTabState,
 } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
-import renderText from '../common/helpers/renderText';
+import memoized from '../../util/memoized';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
+import useTextHighlight from '../../hooks/useTextHighlight';
 
 import InputText from '../ui/InputText';
 import ListItem from '../ui/ListItem';
@@ -38,15 +41,32 @@ type StateProps = {
   messageId?: number;
   activeTranslationLanguage?: string;
   currentLanguageCode: string;
+  currentTone?: TranslationTone;
 };
 
-const ChatLanguageModal: FC<OwnProps & StateProps> = ({
+// The modal mounts with every chat, so later mounts reuse the names built for the current UI language
+const buildTranslateLanguages = memoized((currentLanguageCode: string) => {
+  const translatedNames = new Intl.DisplayNames([currentLanguageCode], { type: 'language' });
+
+  return SUPPORTED_TRANSLATION_LANGUAGES.map((langCode: string) => {
+    const originalNames = new Intl.DisplayNames([langCode], { type: 'language' });
+
+    return {
+      langCode,
+      translatedName: translatedNames.of(langCode)!,
+      originalName: originalNames.of(langCode)!,
+    } satisfies LanguageItem;
+  });
+});
+
+const ChatLanguageModal = ({
   isOpen,
   chatId,
   messageId,
   activeTranslationLanguage,
   currentLanguageCode,
-}) => {
+  currentTone,
+}: OwnProps & StateProps) => {
   const {
     requestMessageTranslation,
     closeChatLanguageModal,
@@ -55,13 +75,15 @@ const ChatLanguageModal: FC<OwnProps & StateProps> = ({
   } = getActions();
 
   const [search, setSearch] = useState('');
-  const lang = useOldLang();
+  const lang = useLang();
+  const languagesRef = useRef<HTMLDivElement>();
+  useTextHighlight(languagesRef, { search });
 
   const handleSelect = useLastCallback((langCode: string) => {
     if (!chatId) return;
 
     if (messageId) {
-      requestMessageTranslation({ chatId, id: messageId, toLanguageCode: langCode });
+      requestMessageTranslation({ chatId, id: messageId, toLanguageCode: langCode, tone: currentTone });
     } else {
       setSettingOption({ translationLanguage: langCode });
       requestChatTranslation({ chatId, toLanguageCode: langCode });
@@ -74,19 +96,7 @@ const ChatLanguageModal: FC<OwnProps & StateProps> = ({
     setSearch(e.target.value);
   });
 
-  const translateLanguages = useMemo(() => SUPPORTED_TRANSLATION_LANGUAGES.map((langCode: string) => {
-    const translatedNames = new Intl.DisplayNames([currentLanguageCode], { type: 'language' });
-    const translatedName = translatedNames.of(langCode)!;
-
-    const originalNames = new Intl.DisplayNames([langCode], { type: 'language' });
-    const originalName = originalNames.of(langCode)!;
-
-    return {
-      langCode,
-      translatedName,
-      originalName,
-    } satisfies LanguageItem;
-  }), [currentLanguageCode]);
+  const translateLanguages = buildTranslateLanguages(currentLanguageCode);
 
   useEffect(() => {
     if (!isOpen) setSearch('');
@@ -120,7 +130,7 @@ const ChatLanguageModal: FC<OwnProps & StateProps> = ({
         placeholder={lang('Search')}
         teactExperimentControlled
       />
-      <div className={buildClassName(styles.languages, 'custom-scroll')}>
+      <div className={buildClassName(styles.languages, 'custom-scroll')} ref={languagesRef}>
         {filteredDisplayedLanguages.map(({ langCode, originalName, translatedName }) => (
           <ListItem
             key={langCode}
@@ -129,14 +139,14 @@ const ChatLanguageModal: FC<OwnProps & StateProps> = ({
             disabled={activeTranslationLanguage === langCode}
             multiline
             narrow
-            // eslint-disable-next-line react/jsx-no-bind
+
             onClick={() => handleSelect(langCode)}
           >
             <span className={buildClassName('title', styles.title)}>
-              {renderText(originalName, ['highlight'], { highlight: search })}
+              {originalName}
             </span>
             <span className={buildClassName('subtitle', styles.subtitle)}>
-              {renderText(translatedName, ['highlight'], { highlight: search })}
+              {translatedName}
             </span>
           </ListItem>
         ))}
@@ -146,7 +156,7 @@ const ChatLanguageModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { chatId, messageId } = selectTabState(global).chatLanguageModal || {};
 
     const currentLanguageCode = selectLanguageCode(global);
@@ -156,11 +166,16 @@ export default memo(withGlobal<OwnProps>(
         : selectRequestedChatTranslationLanguage(global, chatId)
       : undefined;
 
+    const currentTone = chatId && messageId
+      ? selectRequestedMessageTranslationTone(global, chatId, messageId)
+      : undefined;
+
     return {
       chatId,
       messageId,
       activeTranslationLanguage,
       currentLanguageCode,
+      currentTone,
     };
   },
 )(ChatLanguageModal));

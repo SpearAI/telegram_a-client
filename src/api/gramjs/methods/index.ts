@@ -1,10 +1,13 @@
 export {
-  destroy, disconnect, downloadMedia, fetchCurrentUser, repairFileReference, abortChatRequests, abortRequestGroup,
+  cancelWebTokenAuthorization, destroy, disconnect, downloadMedia, fetchCurrentUser, repairFileReference,
+  abortChatRequests, abortRequestGroup,
   setForceHttpTransport, setShouldDebugExportedSenders, setAllowHttpTransport, requestChannelDifference,
+  setOpenedChannelIds, setLanguageCode,
 } from './client';
 
 export {
   provideAuthPhoneNumber, provideAuthCode, provideAuthPassword, provideAuthRegistration, restartAuth, restartAuthWithQr,
+  restartAuthWithPasskey,
 } from './auth';
 
 export {
@@ -19,11 +22,14 @@ export * from './messages';
 
 export * from './users';
 
+export * from './topPeers';
+
 export * from './symbols';
 
 export * from './management';
 
 export * from './settings';
+export * from './push';
 
 export * from './twoFaSettings';
 
@@ -42,3 +48,14 @@ export * from './stories';
 export * from './payments';
 
 export * from './fragment';
+
+export * from './stars';
+
+export * from './forum';
+
+export * from './communities';
+
+export * from './misc';
+
+export * from './wallet';
+export * from './tonConnect';

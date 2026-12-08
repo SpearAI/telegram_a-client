@@ -1,13 +1,14 @@
-import type { ApiDraft, TabState } from '../../global/types';
+import type { TabState } from '../../global/types';
 import type {
   GroupCallConnectionData,
   GroupCallConnectionState,
   GroupCallParticipant,
   VideoRotation,
   VideoState,
-} from '../../lib/secret-sauce';
-import type { ApiPrivacyKey, PrivacyVisibility, ThreadId } from '../../types';
-import type { ApiBotMenuButton } from './bots';
+} from '../../lib/vibecalls';
+import type { ThreadId, ThreadReadState, TranslationTone } from '../../types';
+import type { RegularLangFnParameters } from '../../util/localization';
+import type { ApiBotCommand, ApiBotMenuButton } from './bots';
 import type {
   ApiGroupCall, ApiPhoneCall,
 } from './calls';
@@ -16,29 +17,46 @@ import type {
   ApiChatFolder,
   ApiChatFullInfo,
   ApiChatMember,
+  ApiDraft,
   ApiTypingStatus,
 } from './chats';
 import type {
+  ApiAiComposeStyle,
+  ApiChatTopicsState,
   ApiFormattedText,
   ApiMediaExtendedPreview,
   ApiMessage,
+  ApiMessagePoll,
+  ApiPaidReactionPrivacyType,
   ApiPhoto,
-  ApiPoll,
   ApiQuickReply,
   ApiReaction,
   ApiReactions,
   ApiStickerSet,
   ApiThreadInfo,
+  ApiTopic,
+  ApiWebPage,
   BoughtPaidMedia,
 } from './messages';
 import type {
-  ApiEmojiInteraction, ApiError, ApiNotifyException, ApiSessionData,
+  ApiEmojiInteraction,
+  ApiError,
+  ApiNotifyPeerType,
+  ApiPasskeyOption,
+  ApiPeerNotifySettings,
+  ApiPeerTheme,
+  ApiSessionData,
+  ApiWallpaper,
 } from './misc';
-import type { LangPackStringValue } from './settings';
+import type { ApiEmojiStatusType, ApiPeerSettings } from './peers';
+import type { ApiRichMessage } from './richMessage';
+import type { ApiPrivacyKey, LangPackStringValue, PrivacyVisibility } from './settings';
+import type { ApiStarGiftAuctionUserState, ApiTypeCurrencyAmount, ApiTypeStarGiftAuctionState } from './stars';
 import type { ApiStealthMode, ApiStory, ApiStorySkipped } from './stories';
 import type {
-  ApiEmojiStatus, ApiUser, ApiUserFullInfo, ApiUserStatus,
+  ApiUser, ApiUserFullInfo, ApiUserStatus,
 } from './users';
+import type { ApiTonConnectSession, ApiWalletGaslessInfo, ApiWalletStateResult, ApiWalletTransaction } from './wallet';
 
 export type ApiUpdateReady = {
   '@type': 'updateApiReady';
@@ -75,6 +93,11 @@ export type ApiUpdateWebAuthTokenFailed = {
   '@type': 'updateWebAuthTokenFailed';
 };
 
+export type ApiUpdatePasskeyOption = {
+  '@type': 'updatePasskeyOption';
+  option: ApiPasskeyOption;
+};
+
 export type ApiUpdateSession = {
   '@type': 'updateSession';
   sessionData?: ApiSessionData;
@@ -82,7 +105,13 @@ export type ApiUpdateSession = {
 
 export type ApiUpdateAuthorizationError = {
   '@type': 'updateAuthorizationError';
-  message: string;
+  errorKey: RegularLangFnParameters;
+  errorCode?: string;
+};
+
+export type ApiUpdateUserAlreadyAuthorized = {
+  '@type': 'updateUserAlreadyAuthorized';
+  userId: string;
 };
 
 export type ApiUpdateConnectionState = {
@@ -100,6 +129,7 @@ export type ApiUpdateChat = {
   '@type': 'updateChat';
   id: string;
   chat: Partial<ApiChat>;
+  readState?: Partial<ThreadReadState>;
   noTopChatsRequest?: boolean;
 };
 
@@ -119,17 +149,34 @@ export type ApiUpdateChatLeave = {
   id: string;
 };
 
-export type ApiUpdateChatInbox = {
-  '@type': 'updateChatInbox';
-  id: string;
-  chat: Partial<ApiChat>;
-};
-
 export type ApiUpdateChatTypingStatus = {
   '@type': 'updateChatTypingStatus';
   id: string;
+  peerId: string;
   threadId?: ThreadId;
   typingStatus: ApiTypingStatus | undefined;
+};
+
+export type ApiUpdateChatTypingDraft = {
+  '@type': 'updateChatTypingDraft';
+  chatId: string;
+  id: string;
+  threadId?: ThreadId;
+  canStop?: true;
+  shouldKeepOnStop?: true;
+} & ({
+  text: ApiFormattedText;
+  richMessage?: undefined;
+} | {
+  richMessage: ApiRichMessage;
+  text?: undefined;
+});
+
+export type ApiUpdateChatTypingDraftStopped = {
+  '@type': 'updateChatTypingDraftStopped';
+  chatId: string;
+  id: string;
+  threadId?: ThreadId;
 };
 
 export type ApiUpdateStartEmojiInteraction = {
@@ -154,9 +201,16 @@ export type ApiUpdateChatMembers = {
   deletedMemberId?: string;
 };
 
+export type ApiUpdateChatParticipantRank = {
+  '@type': 'updateChatParticipantRank';
+  id: string;
+  userId: string;
+  rank: string;
+};
+
 export type ApiUpdatePinnedChatIds = {
   '@type': 'updatePinnedChatIds';
-  ids: string[];
+  ids?: string[];
   folderId?: number;
 };
 
@@ -205,40 +259,81 @@ export type ApiUpdateNewScheduledMessage = {
   id: number;
   message: ApiMessage;
   wasDrafted?: boolean;
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
 };
 
 export type ApiUpdateNewMessage = {
   '@type': 'newMessage';
   chatId: string;
   id: number;
-  message: Partial<ApiMessage>;
+  message: ApiMessage;
   shouldForceReply?: boolean;
   wasDrafted?: boolean;
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
+};
+
+export type ApiUpdateNewEphemeralMessage = {
+  '@type': 'newEphemeralMessage';
+  message: ApiMessage;
+  shouldForceReply?: boolean;
+  webPages?: ApiWebPage[];
+};
+
+export type ApiUpdateEphemeralMessage = {
+  '@type': 'updateEphemeralMessage';
+  message: ApiMessage;
+  webPages?: ApiWebPage[];
+};
+
+export type ApiUpdateDeleteEphemeralMessages = {
+  '@type': 'deleteEphemeralMessages';
+  chatId: string;
+  messageIds: number[];
 };
 
 export type ApiUpdateMessage = {
   '@type': 'updateMessage';
   chatId: string;
   id: number;
-  message: Partial<ApiMessage>;
-  poll?: ApiPoll;
-};
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
+  shouldForceReply?: boolean;
+  isFromNew?: true;
+} & (
+  {
+    isFull: true;
+    message: ApiMessage;
+  } | {
+    isFull?: false;
+    message: Partial<ApiMessage>;
+  }
+);
 
 export type ApiUpdateScheduledMessage = {
   '@type': 'updateScheduledMessage';
   chatId: string;
   id: number;
-  message: Partial<ApiMessage>;
-  poll?: ApiPoll;
-};
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
+  isFromNew?: true;
+} & (
+  {
+    isFull: true;
+    message: ApiMessage;
+  } | {
+    isFull?: false;
+    message: Partial<ApiMessage>;
+  }
+);
 
 export type ApiUpdateQuickReplyMessage = {
   '@type': 'updateQuickReplyMessage';
   id: number;
   message: Partial<ApiMessage>;
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
 };
 
 export type ApiUpdateDeleteQuickReplyMessages = {
@@ -266,7 +361,14 @@ export type ApiUpdatePinnedMessageIds = {
 
 export type ApiUpdateThreadInfo = {
   '@type': 'updateThreadInfo';
-  threadInfo: Partial<ApiThreadInfo>;
+  threadInfo: ApiThreadInfo;
+};
+
+export type ApiUpdateThreadReadState = {
+  '@type': 'updateThreadReadState';
+  chatId: string;
+  threadId: ThreadId;
+  readState: Partial<ThreadReadState>;
 };
 
 export type ApiUpdateScheduledMessageSendSucceeded = {
@@ -274,7 +376,8 @@ export type ApiUpdateScheduledMessageSendSucceeded = {
   chatId: string;
   localId: number;
   message: ApiMessage;
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
 };
 
 export type ApiUpdateMessageSendSucceeded = {
@@ -282,11 +385,26 @@ export type ApiUpdateMessageSendSucceeded = {
   chatId: string;
   localId: number;
   message: ApiMessage;
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
+  webPages?: ApiWebPage[];
+};
+
+export type ApiUpdateVideoProcessingPending = {
+  '@type': 'updateVideoProcessingPending';
+  chatId: string;
+  localId: number;
+  newScheduledMessageId: number;
 };
 
 export type ApiUpdateMessageSendFailed = {
   '@type': 'updateMessageSendFailed';
+  chatId: string;
+  localId: number;
+  error: string;
+};
+
+export type ApiUpdateScheduledMessageSendFailed = {
+  '@type': 'updateScheduledMessageSendFailed';
   chatId: string;
   localId: number;
   error: string;
@@ -308,7 +426,25 @@ export type ApiUpdateChannelMessages = {
 export type ApiUpdateMessagePoll = {
   '@type': 'updateMessagePoll';
   pollId: string;
-  pollUpdate: Partial<ApiPoll>;
+  pollUpdate: Partial<ApiMessagePoll>;
+  webPages?: ApiWebPage[];
+};
+
+export type ApiUpdateMessageWidgetData = {
+  '@type': 'updateMessageWidgetData';
+  chatId: string;
+  messageId: number;
+  chatData?: string;
+  publicData?: string;
+  publicDataHash?: string;
+};
+
+export type ApiUpdateMessagePollUnread = {
+  '@type': 'updateMessagePollUnread';
+  chatId: string;
+  messageId: number;
+  threadId: ThreadId;
+  pollId: string;
 };
 
 export type ApiUpdateMessagePollVote = {
@@ -332,12 +468,19 @@ export type ApiUpdateDeleteMessages = {
 export type ApiUpdateDeleteScheduledMessages = {
   '@type': 'deleteScheduledMessages';
   ids: number[];
-  chatId?: string;
+  newIds?: number[];
+  chatId: string;
 };
 
 export type ApiUpdateDeleteHistory = {
   '@type': 'deleteHistory';
   chatId: string;
+};
+
+export type ApiDeleteParticipantHistory = {
+  '@type': 'deleteParticipantHistory';
+  chatId: string;
+  peerId: string;
 };
 
 export type ApiUpdateDeleteSavedHistory = {
@@ -357,10 +500,17 @@ export type ApiUpdateDraftMessage = {
   draft?: ApiDraft;
 };
 
+export type ApiUpdateAiChatStyle = {
+  '@type': 'updateAiChatStyle';
+  chatId: string;
+  style?: ApiAiComposeStyle;
+};
+
 export type ApiUpdateMessageReactions = {
   '@type': 'updateMessageReactions';
   id: number;
   chatId: string;
+  threadId?: ThreadId;
   reactions: ApiReactions;
 };
 
@@ -379,6 +529,31 @@ export type ApiUpdateMessageExtendedMedia = {
 export type ApiDeleteContact = {
   '@type': 'deleteContact';
   id: string;
+};
+
+export type ApiUpdatePeerSettings = {
+  '@type': 'updatePeerSettings';
+  id: string;
+  settings: ApiPeerSettings;
+};
+
+export type ApiUpdatePeerHistoryTtl = {
+  '@type': 'updatePeerHistoryTtl';
+  id: string;
+  ttlPeriod?: number;
+};
+
+export type ApiUpdatePeerTheme = {
+  '@type': 'updatePeerTheme';
+  id: string;
+  peerTheme?: ApiPeerTheme;
+  shouldReload?: boolean;
+};
+
+export type ApiUpdatePeerWallpaper = {
+  '@type': 'updatePeerWallpaper';
+  id: string;
+  wallpaper?: ApiWallpaper;
 };
 
 export type ApiUpdateUser = {
@@ -402,7 +577,7 @@ export type ApiUpdateUserStatus = {
 export type ApiUpdateUserEmojiStatus = {
   '@type': 'updateUserEmojiStatus';
   userId: string;
-  emojiStatus?: ApiEmojiStatus;
+  emojiStatus?: ApiEmojiStatusType;
 };
 
 export type ApiUpdateRecentEmojiStatuses = {
@@ -432,8 +607,17 @@ export type ApiUpdateError = {
   error: ApiError;
 };
 
+export type ApiUpdateNotSupportedInFrozenAccountError = {
+  '@type': 'notSupportedInFrozenAccount';
+  error: ApiError;
+};
+
 export type ApiUpdateConfig = {
   '@type': 'updateConfig';
+};
+
+export type ApiUpdateAiComposeTones = {
+  '@type': 'updateAiComposeTones';
 };
 
 export type ApiUpdateResetContacts = {
@@ -480,29 +664,27 @@ export type ApiUpdateSavedGifs = {
 
 export type ApiUpdateTwoFaError = {
   '@type': 'updateTwoFaError';
-  message: string;
+  messageKey: RegularLangFnParameters;
 };
 
-export type ApiUpdatePasswordError = {
-  '@type': 'updatePasswordError';
-  error: string;
+export type ApiUpdateDefaultNotifySettings = {
+  '@type': 'updateDefaultNotifySettings';
+  peerType: ApiNotifyPeerType;
+  settings: Partial<ApiPeerNotifySettings>;
 };
 
-export type ApiUpdateNotifySettings = {
-  '@type': 'updateNotifySettings';
-  peerType: 'contact' | 'group' | 'broadcast';
-  isSilent: boolean;
-  shouldShowPreviews: boolean;
+export type ApiUpdatePeerNotifySettings = {
+  '@type': 'updateChatNotifySettings';
+  chatId: string;
+  settings: Partial<ApiPeerNotifySettings>;
 };
 
-export type ApiUpdateNotifyExceptions = {
-  '@type': 'updateNotifyExceptions';
-} & ApiNotifyException;
-
-export type ApiUpdateTopicNotifyExceptions = {
-  '@type': 'updateTopicNotifyExceptions';
+export type ApiUpdateTopicNotifySettings = {
+  '@type': 'updateTopicNotifySettings';
+  chatId: string;
   topicId: number;
-} & ApiNotifyException;
+  settings: Partial<ApiPeerNotifySettings>;
+};
 
 export type ApiUpdateTwoFaStateWaitCode = {
   '@type': 'updateTwoFaStateWaitCode';
@@ -514,11 +696,6 @@ export type ApiUpdatePeerBlocked = {
   id: string;
   isBlocked?: boolean;
   isBlockedFromStories?: boolean;
-};
-
-export type ApiUpdatePaymentVerificationNeeded = {
-  '@type': 'updatePaymentVerificationNeeded';
-  url: string;
 };
 
 export type ApiUpdatePaymentStateCompleted = {
@@ -629,6 +806,19 @@ export type ApiUpdateWebViewResultSent = {
   queryId: string;
 };
 
+export type ApiJoinChatBotResult =
+  | { type: 'approved' }
+  | { type: 'declined' }
+  | { type: 'queued' }
+  | { type: 'webView'; url: string };
+
+export type ApiUpdateJoinChatWebViewDecision = {
+  '@type': 'updateJoinChatWebViewDecision';
+  peerId: string;
+  queryId: string;
+  result: ApiJoinChatBotResult;
+};
+
 export type ApiUpdateBotMenuButton = {
   '@type': 'updateBotMenuButton';
   botId: string;
@@ -661,9 +851,22 @@ export type ApiUpdateTopic = {
   topicId: number;
 };
 
+export type ApiUpdateTopicEdit = {
+  '@type': 'updateTopicEdit';
+  chatId: string;
+  topicId: number;
+  topicEdit: Partial<ApiTopic>;
+};
+
 export type ApiUpdateTopics = {
   '@type': 'updateTopics';
   chatId: string;
+};
+
+export type ApiUpdateDiscussion = {
+  '@type': 'updateDiscussion';
+  chatId: string;
+  threadId: number;
 };
 
 export type ApiUpdateViewForumAsMessages = {
@@ -674,10 +877,24 @@ export type ApiUpdateViewForumAsMessages = {
 
 export type ApiUpdateMessageTranslations = {
   '@type': 'updateMessageTranslations';
+  requestId: string;
   chatId: string;
   messageIds: number[];
-  translations: ApiFormattedText[];
+  translations: {
+    text?: ApiFormattedText;
+    richMessage?: ApiRichMessage;
+  }[];
   toLanguageCode: string;
+  tone?: TranslationTone;
+};
+
+export type ApiUpdateFailedMessageTranslations = {
+  '@type': 'failedMessageTranslations';
+  requestId: string;
+  chatId: string;
+  messageIds: number[];
+  toLanguageCode: string;
+  tone?: TranslationTone;
 };
 
 export type ApiUpdateFetchingDifference = {
@@ -723,6 +940,11 @@ export type ApiRequestSync = {
   '@type': 'requestSync';
 };
 
+export type ApiRequestChatSync = {
+  '@type': 'requestChatSync';
+  chatId: string;
+};
+
 export type ApiUpdateAttachMenuBots = {
   '@type': 'updateAttachMenuBots';
 };
@@ -752,7 +974,56 @@ export type ApiUpdatePremiumFloodWait = {
 
 export type ApiUpdateStarsBalance = {
   '@type': 'updateStarsBalance';
-  balance: number;
+  balance: ApiTypeCurrencyAmount;
+};
+
+export type ApiUpdateWalletState = {
+  '@type': 'updateWalletState';
+  wallet: ApiWalletStateResult;
+};
+
+export type ApiUpdateWalletTonConnectSession = {
+  '@type': 'updateWalletTonConnectSession';
+  session: ApiTonConnectSession;
+};
+
+export type ApiUpdateWalletTonConnectPendingDisconnect = {
+  '@type': 'updateWalletTonConnectPendingDisconnect';
+  sessionIds: string[];
+};
+
+// Reported by the chain activity stream
+export type ApiUpdateWalletActivity = {
+  '@type': 'updateWalletActivity';
+};
+
+// `transaction` is present once the transfer is on the chain
+export type ApiUpdateWalletSentTransaction = {
+  '@type': 'updateWalletSentTransaction';
+  msgHash: string;
+  isGasless?: boolean;
+  transaction?: ApiWalletTransaction;
+};
+
+export type ApiUpdateWalletGaslessInfo = {
+  '@type': 'updateWalletGaslessInfo';
+  gaslessInfo: ApiWalletGaslessInfo;
+};
+
+export type ApiUpdateStarGiftAuctionState = {
+  '@type': 'updateStarGiftAuctionState';
+  giftId: string;
+  state: ApiTypeStarGiftAuctionState;
+};
+
+export type ApiUpdateStarGiftAuctionUserState = {
+  '@type': 'updateStarGiftAuctionUserState';
+  giftId: string;
+  userState: ApiStarGiftAuctionUserState;
+};
+
+export type ApiUpdateStarGiftCraftFail = {
+  '@type': 'updateStarGiftCraftFail';
 };
 
 export type ApiUpdateDeleteProfilePhoto = {
@@ -772,12 +1043,14 @@ export type ApiUpdateEntities = {
   users?: Record<string, ApiUser>;
   chats?: Record<string, ApiChat>;
   threadInfos?: ApiThreadInfo[];
-  polls?: ApiPoll[];
+  polls?: ApiMessagePoll[];
+  webPages?: ApiWebPage[];
+  topics?: ApiChatTopicsState[];
 };
 
 export type ApiUpdatePaidReactionPrivacy = {
   '@type': 'updatePaidReactionPrivacy';
-  isPrivate: boolean;
+  private: ApiPaidReactionPrivacyType;
 };
 
 export type ApiUpdateLangPackTooLong = {
@@ -787,45 +1060,76 @@ export type ApiUpdateLangPackTooLong = {
 
 export type ApiUpdateLangPack = {
   '@type': 'updateLangPack';
+  langCode: string;
+  fromVersion: number;
   version: number;
   strings: Record<string, LangPackStringValue>;
   keysToRemove: string[];
 };
 
+export type ApiUpdateBotCommands = {
+  '@type': 'updateBotCommands';
+  peerId: string;
+  botId: string;
+  commands?: ApiBotCommand[];
+};
+
+export type ApiUpdateWebPage = {
+  '@type': 'updateWebPage';
+  webPage: ApiWebPage;
+};
+
 export type ApiUpdate = (
   ApiUpdateReady | ApiUpdateSession | ApiUpdateWebAuthTokenFailed | ApiUpdateRequestUserUpdate |
   ApiUpdateAuthorizationState | ApiUpdateAuthorizationError | ApiUpdateConnectionState | ApiUpdateCurrentUser |
-  ApiUpdateChat | ApiUpdateChatInbox | ApiUpdateChatTypingStatus | ApiUpdateChatFullInfo | ApiUpdatePinnedChatIds |
-  ApiUpdateChatMembers | ApiUpdateChatJoin | ApiUpdateChatLeave | ApiUpdateChatPinned | ApiUpdatePinnedMessageIds |
+  ApiUpdateChat | ApiUpdateChatTypingStatus | ApiUpdateChatFullInfo | ApiUpdatePinnedChatIds |
+  ApiUpdateChatMembers | ApiUpdateChatParticipantRank | ApiUpdateChatJoin | ApiUpdateChatLeave
+  | ApiUpdateChatPinned | ApiUpdatePinnedMessageIds |
   ApiUpdateChatListType | ApiUpdateChatFolder | ApiUpdateChatFoldersOrder | ApiUpdateRecommendedChatFolders |
-  ApiUpdateNewMessage | ApiUpdateMessage | ApiUpdateThreadInfo | ApiUpdateCommonBoxMessages |
-  ApiUpdateDeleteMessages | ApiUpdateMessagePoll | ApiUpdateMessagePollVote | ApiUpdateDeleteHistory |
-  ApiUpdateMessageSendSucceeded | ApiUpdateMessageSendFailed | ApiUpdateServiceNotification |
-  ApiDeleteContact | ApiUpdateUser | ApiUpdateUserStatus | ApiUpdateUserFullInfo |
-  ApiUpdateAvatar | ApiUpdateMessageImage | ApiUpdateDraftMessage |
-  ApiUpdateError | ApiUpdateResetContacts | ApiUpdateStartEmojiInteraction |
+  ApiUpdateNewMessage | ApiUpdateMessage | ApiUpdateNewEphemeralMessage | ApiUpdateEphemeralMessage
+  | ApiUpdateDeleteEphemeralMessages | ApiUpdateThreadInfo | ApiUpdateCommonBoxMessages | ApiUpdatePasskeyOption |
+  ApiUpdateDeleteMessages | ApiUpdateMessageWidgetData |
+  ApiUpdateMessagePoll | ApiUpdateMessagePollUnread | ApiUpdateMessagePollVote |
+  ApiUpdateDeleteHistory |
+  ApiDeleteParticipantHistory | ApiUpdateMessageSendSucceeded | ApiUpdateMessageSendFailed |
+  ApiUpdateServiceNotification | ApiDeleteContact | ApiUpdateUser | ApiUpdateUserStatus |
+  ApiUpdateUserFullInfo | ApiUpdateVideoProcessingPending | ApiUpdatePeerSettings | ApiUpdatePeerHistoryTtl
+  | ApiUpdatePeerTheme | ApiUpdatePeerWallpaper
+  | ApiUpdateUserAlreadyAuthorized |
+  ApiUpdateAvatar | ApiUpdateMessageImage | ApiUpdateDraftMessage | ApiUpdateAiChatStyle |
+  ApiUpdateScheduledMessageSendFailed |
+  ApiUpdateError | ApiUpdateResetContacts | ApiUpdateStartEmojiInteraction | ApiUpdateThreadReadState |
   ApiUpdateFavoriteStickers | ApiUpdateStickerSet | ApiUpdateStickerSets | ApiUpdateStickerSetsOrder |
   ApiUpdateRecentStickers | ApiUpdateSavedGifs | ApiUpdateNewScheduledMessage | ApiUpdateMoveStickerSetToTop |
   ApiUpdateScheduledMessageSendSucceeded | ApiUpdateScheduledMessage | ApiUpdateStarPaymentStateCompleted |
   ApiUpdateDeleteScheduledMessages | ApiUpdateResetMessages | ApiUpdateMessageTranslations |
-  ApiUpdateTwoFaError | ApiUpdatePasswordError | ApiUpdateTwoFaStateWaitCode | ApiUpdateWebViewResultSent |
-  ApiUpdateNotifySettings | ApiUpdateNotifyExceptions | ApiUpdatePeerBlocked | ApiUpdatePrivacy |
+  ApiUpdateFailedMessageTranslations | ApiUpdateWebPage | ApiUpdateChatTypingDraft | ApiUpdateChatTypingDraftStopped
+  | ApiUpdateDiscussion |
+  ApiUpdateTwoFaError | ApiUpdateTwoFaStateWaitCode | ApiUpdateWebViewResultSent |
+  ApiUpdateJoinChatWebViewDecision |
+  ApiUpdateDefaultNotifySettings | ApiUpdatePeerNotifySettings | ApiUpdatePeerBlocked | ApiUpdatePrivacy |
   ApiUpdateServerTimeOffset | ApiUpdateMessageReactions | ApiUpdateSavedReactionTags |
   ApiUpdateGroupCallParticipants | ApiUpdateGroupCallConnection | ApiUpdateGroupCall | ApiUpdateGroupCallStreams |
   ApiUpdateGroupCallConnectionState | ApiUpdateGroupCallLeavePresentation | ApiUpdateGroupCallChatId |
-  ApiUpdatePendingJoinRequests | ApiUpdatePaymentVerificationNeeded | ApiUpdatePaymentStateCompleted |
+  ApiUpdatePendingJoinRequests | ApiUpdatePaymentStateCompleted |
   ApiUpdatePhoneCall | ApiUpdatePhoneCallSignalingData | ApiUpdatePhoneCallMediaState |
   ApiUpdatePhoneCallConnectionState | ApiUpdateBotMenuButton | ApiUpdateTranscribedAudio | ApiUpdateUserEmojiStatus |
-  ApiUpdateMessageExtendedMedia | ApiUpdateConfig | ApiUpdateTopicNotifyExceptions | ApiUpdatePinnedTopic |
-  ApiUpdatePinnedTopicsOrder | ApiUpdateTopic | ApiUpdateTopics | ApiUpdateRecentEmojiStatuses |
+  ApiUpdateMessageExtendedMedia | ApiUpdateConfig | ApiUpdateTopicNotifySettings | ApiUpdatePinnedTopic |
+  ApiUpdatePinnedTopicsOrder | ApiUpdateTopic | ApiUpdateTopicEdit | ApiUpdateTopics | ApiUpdateRecentEmojiStatuses |
   ApiUpdateRecentReactions | ApiUpdateStory | ApiUpdateReadStories | ApiUpdateDeleteStory | ApiUpdateSentStoryReaction |
-  ApiRequestReconnectApi | ApiRequestSync | ApiUpdateFetchingDifference | ApiUpdateChannelMessages |
+  ApiRequestReconnectApi | ApiRequestSync | ApiRequestChatSync |
+  ApiUpdateFetchingDifference | ApiUpdateChannelMessages |
   ApiUpdateStealthMode | ApiUpdateAttachMenuBots | ApiUpdateNewAuthorization | ApiUpdateGroupInvitePrivacyForbidden |
   ApiUpdateViewForumAsMessages | ApiUpdateSavedDialogPinned | ApiUpdatePinnedSavedDialogIds | ApiUpdateChatLastMessage |
-  ApiUpdateDeleteSavedHistory | ApiUpdatePremiumFloodWait | ApiUpdateStarsBalance |
-  ApiUpdateQuickReplyMessage | ApiUpdateQuickReplies | ApiDeleteQuickReply | ApiUpdateDeleteQuickReplyMessages |
-  ApiUpdateDeleteProfilePhoto | ApiUpdateNewProfilePhoto | ApiUpdateEntities | ApiUpdatePaidReactionPrivacy |
-  ApiUpdateLangPackTooLong | ApiUpdateLangPack
+  ApiUpdateDeleteSavedHistory | ApiUpdatePremiumFloodWait | ApiUpdateStarsBalance | ApiUpdateStarGiftAuctionState
+  | ApiUpdateStarGiftAuctionUserState | ApiUpdateStarGiftCraftFail | ApiUpdateBotCommands
+  | ApiUpdateQuickReplyMessage | ApiUpdateQuickReplies
+  | ApiDeleteQuickReply | ApiUpdateDeleteQuickReplyMessages | ApiUpdateDeleteProfilePhoto | ApiUpdateNewProfilePhoto
+  | ApiUpdateEntities | ApiUpdatePaidReactionPrivacy | ApiUpdateLangPackTooLong | ApiUpdateLangPack
+  | ApiUpdateNotSupportedInFrozenAccountError
+  | ApiUpdateAiComposeTones | ApiUpdateWalletState | ApiUpdateWalletActivity
+  | ApiUpdateWalletSentTransaction | ApiUpdateWalletGaslessInfo
+  | ApiUpdateWalletTonConnectSession | ApiUpdateWalletTonConnectPendingDisconnect
 );
 
 export type OnApiUpdate = (update: ApiUpdate) => void;

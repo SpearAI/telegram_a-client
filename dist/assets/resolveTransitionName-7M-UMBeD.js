@@ -1,0 +1,2 @@
+import{RE as e,kE as t}from"./index-Ka9szka-.js";function n(n,r,i=!1,a=!1){return i||r===0?`none`:r===1?`slideFade`:n===`slideOptimized`?a?`slideOptimizedRtl`:`slideOptimized`:n===`slide`?a?`slideRtl`:`slide`:t?`slideFade`:e?`slideLayers`:`pushSlide`}export{n as t};
+//# sourceMappingURL=resolveTransitionName-7M-UMBeD.js.map

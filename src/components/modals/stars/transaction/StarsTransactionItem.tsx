@@ -1,4 +1,4 @@
-import React, { memo, useMemo } from '../../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../../lib/teact/teact';
 import { getActions } from '../../../../global';
 
 import type {
@@ -8,21 +8,31 @@ import type {
 import type { GlobalState } from '../../../../global/types';
 import type { CustomPeer } from '../../../../types';
 
-import { getSenderTitle } from '../../../../global/helpers';
-import { buildStarsTransactionCustomPeer, formatStarsTransactionAmount } from '../../../../global/helpers/payments';
+import { NNBSP, STARS_CURRENCY_CODE, TON_CURRENCY_CODE } from '../../../../config';
+import { buildStarsTransactionCustomPeer,
+  formatStarsTransactionAmount,
+  getIsTonWithdrawal,
+  shouldUseCustomPeer } from '../../../../global/helpers/payments';
+import { getPeerTitle } from '../../../../global/helpers/peers';
 import { selectPeer } from '../../../../global/selectors';
 import buildClassName from '../../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../../util/dates/dateFormat';
+import { formatDateTime, secondsToDate } from '../../../../util/localization/dateFormat';
 import { CUSTOM_PEER_PREMIUM } from '../../../../util/objects/customPeer';
-import { getTransactionTitle } from '../helpers/transaction';
+import { getGiftAttributes, getStickerFromGift } from '../../../common/helpers/gifts';
+import renderText from '../../../common/helpers/renderText';
+import { getTransactionTitle, isNegativeAmount } from '../helpers/transaction';
 
 import useSelector from '../../../../hooks/data/useSelector';
+import useLang from '../../../../hooks/useLang';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
 
+import AnimatedIconFromSticker from '../../../common/AnimatedIconFromSticker';
 import Avatar from '../../../common/Avatar';
+import GramIcon from '../../../common/icons/GramIcon';
 import StarIcon from '../../../common/icons/StarIcon';
+import RadialPatternBackground from '../../../common/profile/RadialPatternBackground';
 import PaidMediaThumb from './PaidMediaThumb';
+import TonWithdrawalIcon from './TonWithdrawalIcon';
 
 import styles from './StarsTransactionItem.module.scss';
 
@@ -31,26 +41,31 @@ type OwnProps = {
   className?: string;
 };
 
-function selectOptionalPeer(peerId?: string) {
-  return (global: GlobalState) => (
-    peerId ? selectPeer(global, peerId) : undefined
-  );
-}
+const GIFT_STICKER_SIZE = 36;
+const AVATAR_SIZE = 42;
 
 const StarsTransactionItem = ({ transaction, className }: OwnProps) => {
   const { openStarsTransactionModal } = getActions();
   const {
     date,
-    stars,
+    amount,
     photo,
     peer: transactionPeer,
     extendedMedia,
     subscriptionPeriod,
   } = transaction;
-  const lang = useOldLang();
+  const lang = useLang();
 
   const peerId = transactionPeer.type === 'peer' ? transactionPeer.id : undefined;
-  const peer = useSelector(selectOptionalPeer(peerId));
+
+  const peerSelector = useCallback((global: GlobalState) => {
+    return peerId ? selectPeer(global, peerId) : undefined;
+  }, [peerId]);
+  const peer = useSelector(peerSelector);
+  const starGift = transaction.starGift;
+  const isWithdrawal = getIsTonWithdrawal(transaction);
+  const isUniqueGift = starGift?.type === 'starGiftUnique';
+  const giftSticker = starGift && getStickerFromGift(starGift);
 
   const data = useMemo(() => {
     let title = getTransactionTitle(lang, transaction);
@@ -58,14 +73,28 @@ const StarsTransactionItem = ({ transaction, className }: OwnProps) => {
     let status: string | undefined;
     let avatarPeer: ApiPeer | CustomPeer | undefined;
 
-    if (transaction.peer.type === 'peer') {
-      description = peer && getSenderTitle(lang, peer);
+    if (!shouldUseCustomPeer(transaction)) {
+      description = peer && getPeerTitle(lang, peer);
       avatarPeer = peer || CUSTOM_PEER_PREMIUM;
-    } else {
-      const customPeer = buildStarsTransactionCustomPeer(transaction.peer);
+    } else if (!isWithdrawal) {
+      const customPeer = buildStarsTransactionCustomPeer(transaction);
       title = customPeer.title || lang(customPeer.titleKey!);
       description = lang(customPeer.subtitleKey!);
       avatarPeer = customPeer;
+    }
+
+    if ((transaction.isGiftUpgrade || transaction.isDropOriginalDetails)
+      && transaction.starGift?.type === 'starGiftUnique') {
+      description = lang('GiftUnique', { title: transaction.starGift.title, number: transaction.starGift.number });
+    }
+
+    if (transaction.isGiftResale && transaction.starGift?.type === 'starGiftUnique') {
+      description = lang('GiftUnique', { title: transaction.starGift.title, number: transaction.starGift.number });
+    }
+
+    if (transaction.isPostsSearch) {
+      title = getTransactionTitle(lang, transaction);
+      description = undefined;
     }
 
     if (transaction.photo) {
@@ -73,7 +102,7 @@ const StarsTransactionItem = ({ transaction, className }: OwnProps) => {
     }
 
     if (transaction.isRefund) {
-      status = lang('StarsRefunded');
+      status = lang('Refunded');
     }
 
     if (transaction.hasFailed) {
@@ -90,35 +119,99 @@ const StarsTransactionItem = ({ transaction, className }: OwnProps) => {
       avatarPeer,
       status,
     };
-  }, [lang, peer, transaction]);
+  }, [lang, peer, transaction, isWithdrawal]);
+
+  const previewContent = useMemo(() => {
+    if (isWithdrawal) {
+      return (
+        <TonWithdrawalIcon className={styles.withdrawalIcon} />
+      );
+    }
+
+    if (isUniqueGift) {
+      const { backdrop } = getGiftAttributes(starGift)!;
+      const backgroundColors = [backdrop!.centerColor, backdrop!.edgeColor];
+
+      return (
+        <>
+          <RadialPatternBackground
+            className={styles.uniqueGiftBackground}
+            backgroundColors={backgroundColors}
+          />
+          <AnimatedIconFromSticker
+            className={styles.giftSticker}
+            sticker={giftSticker}
+            size={GIFT_STICKER_SIZE}
+            play={false}
+          />
+        </>
+      );
+    }
+
+    if (giftSticker) {
+      return (
+        <AnimatedIconFromSticker
+          className={styles.giftSticker}
+          sticker={giftSticker}
+          size={GIFT_STICKER_SIZE}
+          play={false}
+        />
+      );
+    }
+
+    if (extendedMedia) {
+      return <PaidMediaThumb media={extendedMedia} isTransactionPreview />;
+    }
+
+    return (
+      <>
+        <Avatar size={AVATAR_SIZE} webPhoto={photo} peer={data.avatarPeer} />
+        {Boolean(subscriptionPeriod) && (
+          <StarIcon className={styles.subscriptionStar} type="gold" size="small" />
+        )}
+      </>
+    );
+  }, [
+    isWithdrawal, isUniqueGift, extendedMedia, photo, data.avatarPeer, subscriptionPeriod, starGift, giftSticker,
+  ]);
 
   const handleClick = useLastCallback(() => {
     openStarsTransactionModal({ transaction });
   });
 
+  const amountColorClass = isNegativeAmount(amount) ? styles.negative : styles.positive;
+
   return (
     <div className={buildClassName(styles.root, className)} onClick={handleClick}>
       <div className={styles.preview}>
-        {extendedMedia ? <PaidMediaThumb media={extendedMedia} isTransactionPreview />
-          : <Avatar size="medium" webPhoto={photo} peer={data.avatarPeer} />}
-        {Boolean(subscriptionPeriod) && (
-          <StarIcon className={styles.subscriptionStar} type="gold" size="small" />
-        )}
+        {previewContent}
       </div>
       <div className={styles.info}>
         <h3 className={styles.title}>{data.title}</h3>
-        <p className={styles.description}>{data.description}</p>
+        {data.description && (
+          <p className={styles.description}>{renderText(data.description)}</p>
+        )}
         <p className={styles.date}>
-          {formatDateTimeToString(date * 1000, lang.code, true)}
-          {data.status && ` — (${data.status})`}
+          {isWithdrawal && transaction.isPending ? lang('WalletTransactionSending') : (
+            <>
+              {formatDateTime(lang, secondsToDate(date), { date: 'short', time: 'short' })}
+              {data.status && ` — (${data.status})`}
+            </>
+          )}
         </p>
       </div>
-      <div className={styles.stars}>
-        <span className={buildClassName(styles.amount, stars < 0 ? styles.negative : styles.positive)}>
-          {formatStarsTransactionAmount(stars)}
+      <span className={styles.stars}>
+        <span
+          className={buildClassName(styles.amount, amountColorClass)}
+        >
+          {formatStarsTransactionAmount(lang, amount)}
         </span>
-        <StarIcon className={styles.star} type="gold" size="adaptive" />
-      </div>
+        {NNBSP}
+        {amount.currency === STARS_CURRENCY_CODE && <StarIcon type="gold" size="adaptive" />}
+        {amount.currency === TON_CURRENCY_CODE && (
+          <GramIcon isMono className={buildClassName('in-text-icon', amountColorClass)} />
+        )}
+      </span>
     </div>
   );
 };

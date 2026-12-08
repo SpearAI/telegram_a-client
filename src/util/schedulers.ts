@@ -16,7 +16,6 @@ export function debounce<F extends AnyToVoidFunction>(
       fn(...args);
     }
 
-    // eslint-disable-next-line no-restricted-globals
     waitingTimeout = self.setTimeout(() => {
       if (shouldRunLast) {
         fn(...args);
@@ -46,11 +45,9 @@ export function throttle<F extends AnyToVoidFunction>(
         fn(...args);
       }
 
-      // eslint-disable-next-line no-restricted-globals
       interval = self.setInterval(() => {
         if (!isPending) {
-          // eslint-disable-next-line no-restricted-globals
-          self.clearInterval(interval!);
+          self.clearInterval(interval);
           interval = undefined;
           return;
         }
@@ -104,10 +101,17 @@ let fastRafFallbackTimeout: number | undefined;
 // (and therefore is executed) earlier than RAF callback scheduled by `fastRaf`
 export function fastRaf(callback: NoneToVoidFunction, withTimeoutFallback = false) {
   if (!fastRafCallbacks) {
-    fastRafCallbacks = new Set([callback]);
+    const callbacks = new Set([callback]);
+    fastRafCallbacks = callbacks;
 
-    requestAnimationFrame(() => {
-      const currentCallbacks = fastRafCallbacks!;
+    const pictureInPictureWindow = window.documentPictureInPicture?.window;
+
+    const runCallbacks = () => {
+      if (fastRafCallbacks !== callbacks) return;
+
+      // A hidden opener keeps its frame queued, so the losing frame must not retain the callbacks
+      cancelAnimationFrame(mainFrameId);
+      if (pictureInPictureFrameId !== undefined) pictureInPictureWindow!.cancelAnimationFrame(pictureInPictureFrameId);
 
       fastRafCallbacks = undefined;
       fastRafFallbackCallbacks = undefined;
@@ -117,8 +121,12 @@ export function fastRaf(callback: NoneToVoidFunction, withTimeoutFallback = fals
         fastRafFallbackTimeout = undefined;
       }
 
-      currentCallbacks.forEach((cb) => cb());
-    });
+      callbacks.forEach((cb) => cb());
+    };
+
+    const mainFrameId = requestAnimationFrame(runCallbacks);
+    // The visible PiP window keeps rendering when the opener's animation frames are suspended
+    const pictureInPictureFrameId = pictureInPictureWindow?.requestAnimationFrame(runCallbacks);
   } else {
     fastRafCallbacks.add(callback);
   }
@@ -135,7 +143,8 @@ export function fastRaf(callback: NoneToVoidFunction, withTimeoutFallback = fals
         const currentTimeoutCallbacks = fastRafFallbackCallbacks!;
 
         if (fastRafCallbacks) {
-          currentTimeoutCallbacks.forEach(fastRafCallbacks.delete, fastRafCallbacks);
+          const currentCallbacks = fastRafCallbacks;
+          currentTimeoutCallbacks.forEach((c) => currentCallbacks.delete(c));
         }
         fastRafFallbackCallbacks = undefined;
 
@@ -171,7 +180,6 @@ const IDLE_TIMEOUT = 500;
 let onIdleCallbacks: NoneToVoidFunction[] | undefined;
 
 export function onIdle(callback: NoneToVoidFunction) {
-  // eslint-disable-next-line no-restricted-globals
   if (!self.requestIdleCallback) {
     onTickEnd(callback);
     return;
@@ -210,7 +218,7 @@ let beforeUnloadCallbacks: NoneToVoidFunction[] | undefined;
 export function onBeforeUnload(callback: NoneToVoidFunction, isLast = false) {
   if (!beforeUnloadCallbacks) {
     beforeUnloadCallbacks = [];
-    // eslint-disable-next-line no-restricted-globals
+
     self.addEventListener('beforeunload', () => {
       beforeUnloadCallbacks!.forEach((cb) => cb());
     });

@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useRef, useState } from '../../../lib/teact/teact';
+import { memo, useEffect, useRef, useState } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiSticker, ApiVideo } from '../../../api/types';
@@ -9,8 +8,11 @@ import { EDITABLE_INPUT_CSS_SELECTOR, EDITABLE_INPUT_MODAL_CSS_SELECTOR } from '
 import buildClassName from '../../../util/buildClassName';
 
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
+import useMouseInside from '../../../hooks/useMouseInside';
 
+import Icon from '../../common/icons/Icon';
 import Button from '../../ui/Button';
 import ResponsiveHoverButton from '../../ui/ResponsiveHoverButton';
 import Spinner from '../../ui/Spinner';
@@ -40,18 +42,21 @@ type OwnProps = {
     canUpdateStickerSetsOrder?: boolean,
   ) => void;
   onGifSelect?: (gif: ApiVideo, isSilent?: boolean, shouldSchedule?: boolean) => void;
+  onGifAddCaption?: (gif: ApiVideo) => void;
   onRemoveSymbol: VoidFunction;
   onEmojiSelect: (emoji: string) => void;
   closeBotCommandMenu?: VoidFunction;
   closeSendAsMenu?: VoidFunction;
+  onLoad?: NoneToVoidFunction;
   isSymbolMenuForced?: boolean;
+  keyboardSlotElement?: HTMLElement;
   isAttachmentModal?: boolean;
   canSendPlainText?: boolean;
   className?: string;
   inputCssSelector?: string;
 };
 
-const SymbolMenuButton: FC<OwnProps> = ({
+const SymbolMenuButton = ({
   chatId,
   threadId,
   isMobile,
@@ -64,6 +69,7 @@ const SymbolMenuButton: FC<OwnProps> = ({
   isAttachmentModal,
   canSendPlainText,
   isSymbolMenuForced,
+  keyboardSlotElement,
   className,
   forceDarkTheme,
   inputCssSelector = EDITABLE_INPUT_CSS_SELECTOR,
@@ -72,26 +78,43 @@ const SymbolMenuButton: FC<OwnProps> = ({
   onCustomEmojiSelect,
   onStickerSelect,
   onGifSelect,
+  onGifAddCaption,
   onRemoveSymbol,
   onEmojiSelect,
   closeBotCommandMenu,
   closeSendAsMenu,
-}) => {
+  onLoad,
+}: OwnProps) => {
   const {
-    setStickerSearchQuery,
-    setGifSearchQuery,
     addRecentEmoji,
     addRecentCustomEmoji,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const triggerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>();
 
   const [isSymbolMenuLoaded, onSymbolMenuLoadingComplete] = useFlag();
   const [contextMenuAnchor, setContextMenuAnchor] = useState<IAnchorPosition | undefined>(undefined);
 
+  const lang = useLang();
+
+  const handleSymbolMenuLoad = useLastCallback(() => {
+    onSymbolMenuLoadingComplete();
+    onLoad?.();
+  });
+
+  const isMenuOpen = isSymbolMenuOpen || Boolean(isSymbolMenuForced);
+  const [handleMouseEnter, handleMouseLeave, markMouseInside] = useMouseInside(
+    isMenuOpen, closeSymbolMenu, undefined, isMobile,
+  );
+
+  useEffect(() => {
+    if (isMenuOpen) {
+      markMouseInside();
+    }
+  }, [isMenuOpen, markMouseInside]);
+
   const symbolMenuButtonClassName = buildClassName(
-    'mobile-symbol-menu-button',
+    'composer-action-button mobile-symbol-menu-button',
     !isReady && 'not-ready',
     isSymbolMenuLoaded
       ? (isSymbolMenuOpen && 'menu-opened')
@@ -106,16 +129,6 @@ const SymbolMenuButton: FC<OwnProps> = ({
     if (!triggerEl) return;
     const { x, y } = triggerEl.getBoundingClientRect();
     setContextMenuAnchor({ x, y });
-  });
-
-  const handleSearchOpen = useLastCallback((type: 'stickers' | 'gifs') => {
-    if (type === 'stickers') {
-      setStickerSearchQuery({ query: '' });
-      setGifSearchQuery({ query: undefined });
-    } else {
-      setGifSearchQuery({ query: '' });
-      setStickerSearchQuery({ query: undefined });
-    }
   });
 
   const handleSymbolMenuOpen = useLastCallback(() => {
@@ -142,31 +155,6 @@ const SymbolMenuButton: FC<OwnProps> = ({
 
   return (
     <>
-      {isMobile ? (
-        <Button
-          className={symbolMenuButtonClassName}
-          round
-          color="translucent"
-          onClick={isSymbolMenuOpen ? closeSymbolMenu : handleSymbolMenuOpen}
-          ariaLabel="Choose emoji, sticker or GIF"
-        >
-          <i className="icon icon-smile" />
-          <i className="icon icon-keyboard" />
-          {isSymbolMenuOpen && !isSymbolMenuLoaded && <Spinner color="gray" />}
-        </Button>
-      ) : (
-        <ResponsiveHoverButton
-          className={buildClassName('symbol-menu-button', isSymbolMenuOpen && 'activated')}
-          round
-          color="translucent"
-          onActivate={handleActivateSymbolMenu}
-          ariaLabel="Choose emoji, sticker or GIF"
-        >
-          <div ref={triggerRef} className="symbol-menu-trigger" />
-          <i className="icon icon-smile" />
-        </ResponsiveHoverButton>
-      )}
-
       <SymbolMenu
         chatId={chatId}
         threadId={threadId}
@@ -175,17 +163,18 @@ const SymbolMenuButton: FC<OwnProps> = ({
         canSendStickers={canSendStickers}
         isMessageComposer={isMessageComposer}
         idPrefix={idPrefix}
-        onLoad={onSymbolMenuLoadingComplete}
+        onLoad={handleSymbolMenuLoad}
         onClose={closeSymbolMenu}
         onEmojiSelect={onEmojiSelect}
         onStickerSelect={onStickerSelect}
         onCustomEmojiSelect={onCustomEmojiSelect}
         onGifSelect={onGifSelect}
+        onGifAddCaption={onGifAddCaption}
         onRemoveSymbol={onRemoveSymbol}
-        onSearchOpen={handleSearchOpen}
         addRecentEmoji={addRecentEmoji}
         addRecentCustomEmoji={addRecentCustomEmoji}
         isAttachmentModal={isAttachmentModal}
+        keyboardSlotElement={keyboardSlotElement}
         canSendPlainText={canSendPlainText}
         className={buildClassName(className, forceDarkTheme && 'component-theme-dark')}
         anchor={isAttachmentModal ? contextMenuAnchor : undefined}
@@ -193,7 +182,37 @@ const SymbolMenuButton: FC<OwnProps> = ({
         getRootElement={isAttachmentModal ? getRootElement : undefined}
         getMenuElement={isAttachmentModal ? getMenuElement : undefined}
         getLayout={isAttachmentModal ? getLayout : undefined}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
       />
+
+      {isMobile ? (
+        <Button
+          className={symbolMenuButtonClassName}
+          round
+          color="translucent"
+          onClick={isSymbolMenuOpen ? closeSymbolMenu : handleSymbolMenuOpen}
+          ariaLabel={lang('AriaOpenSymbolMenu')}
+        >
+          <Icon name="smile" />
+          <Icon name="keyboard" />
+          {isSymbolMenuOpen && !isSymbolMenuLoaded && <Spinner color="gray" />}
+        </Button>
+      ) : (
+        <ResponsiveHoverButton
+          testId="symbol-menu-button"
+          className={buildClassName('composer-action-button symbol-menu-button', isSymbolMenuOpen && 'activated')}
+          round
+          color="translucent"
+          onActivate={handleActivateSymbolMenu}
+          ariaLabel={lang('AriaOpenSymbolMenu')}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={isMenuOpen ? handleMouseLeave : undefined}
+        >
+          <div ref={triggerRef} className="symbol-menu-trigger" />
+          <Icon name="smile" />
+        </ResponsiveHoverButton>
+      )}
     </>
   );
 };

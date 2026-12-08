@@ -1,4 +1,4 @@
-import React, { memo } from '../../lib/teact/teact';
+import { memo } from '../../lib/teact/teact';
 
 import type { ApiSticker } from '../../api/types';
 import type { OwnProps as AnimatedIconProps } from './AnimatedIcon';
@@ -16,14 +16,14 @@ type OwnProps =
 
 function AnimatedIconFromSticker(props: OwnProps) {
   const {
-    sticker, noLoad, forcePreview, ...otherProps
+    sticker, noLoad, forcePreview, fitzModifier, ...otherProps
   } = props;
 
   const thumbDataUri = sticker?.thumbnail?.dataUri;
-  const localMediaHash = sticker && `sticker${sticker.id}`;
+  const localMediaHash = sticker && getStickerMediaHash(sticker, 'full');
   const previewBlobUrl = useMedia(
     sticker ? getStickerMediaHash(sticker, 'preview') : undefined,
-    noLoad && !forcePreview,
+    Boolean(fitzModifier || (noLoad && !forcePreview)),
     ApiMediaFormat.BlobUrl,
   );
   const tgsUrl = useMedia(localMediaHash, noLoad);
@@ -31,9 +31,10 @@ function AnimatedIconFromSticker(props: OwnProps) {
   return (
     <AnimatedIconWithPreview
       tgsUrl={tgsUrl}
-      previewUrl={previewBlobUrl}
+      previewUrl={fitzModifier ? undefined : previewBlobUrl}
       thumbDataUri={thumbDataUri}
-      // eslint-disable-next-line react/jsx-props-no-spreading
+      fitzModifier={fitzModifier}
+
       {...otherProps}
     />
   );

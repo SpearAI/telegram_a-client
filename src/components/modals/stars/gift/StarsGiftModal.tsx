@@ -1,16 +1,15 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef,
   useState,
 } from '../../../../lib/teact/teact';
-import { getActions, getGlobal, withGlobal } from '../../../../global';
+import { getActions, withGlobal } from '../../../../global';
 
 import type {
   ApiStarTopupOption, ApiUser,
 } from '../../../../api/types';
 import type { TabState } from '../../../../global/types';
 
-import { getSenderTitle } from '../../../../global/helpers';
+import { getPeerTitle } from '../../../../global/helpers/peers';
 import {
   selectUser,
 } from '../../../../global/selectors';
@@ -19,19 +18,18 @@ import { formatCurrencyAsString } from '../../../../util/formatCurrency';
 import renderText from '../../../common/helpers/renderText';
 
 import useCurrentOrPrev from '../../../../hooks/useCurrentOrPrev';
+import useLang from '../../../../hooks/useLang';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
 
 import Avatar from '../../../common/Avatar';
 import SafeLink from '../../../common/SafeLink';
-import Button from '../../../ui/Button';
 import Modal from '../../../ui/Modal';
 import StarTopupOptionList from '../StarTopupOptionList';
 
 import styles from './StarsGiftModal.module.scss';
 
-import StarLogo from '../../../../assets/icons/StarLogo.svg';
-import StarsBackground from '../../../../assets/stars-bg.png';
+import StarLogo from '../../../../assets/icons/star/GoldStar.svg';
+import StarsBackground from '../../../../assets/stars-bg.svg';
 
 export type OwnProps = {
   modal: TabState['starsGiftModal'];
@@ -41,28 +39,29 @@ type StateProps = {
   user?: ApiUser;
 };
 
-const StarsGiftModal: FC<OwnProps & StateProps> = ({
+const AVATAR_SIZE = 100;
+
+const StarsGiftModal = ({
   modal,
   user,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     closeStarsGiftModal, openInvoice, requestConfetti,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>();
 
   const isOpen = Boolean(modal?.isOpen);
 
   const renderingModal = useCurrentOrPrev(modal);
 
-  const oldLang = useOldLang();
+  const lang = useLang();
 
   const [selectedOption, setSelectedOption] = useState<ApiStarTopupOption | undefined>();
-  const [isHeaderHidden, setHeaderHidden] = useState(true);
+  const [isHeaderHidden, setIsHeaderHidden] = useState(true);
 
   useEffect(() => {
     if (!isOpen) {
-      setHeaderHidden(true);
+      setIsHeaderHidden(true);
     }
   }, [isOpen]);
 
@@ -114,7 +113,7 @@ const StarsGiftModal: FC<OwnProps & StateProps> = ({
   function handleScroll(e: React.UIEvent<HTMLDivElement>) {
     const { scrollTop } = e.currentTarget;
 
-    setHeaderHidden(scrollTop <= 150);
+    setIsHeaderHidden(scrollTop <= 150);
   }
 
   const handleClose = useLastCallback(() => {
@@ -123,54 +122,47 @@ const StarsGiftModal: FC<OwnProps & StateProps> = ({
 
   function renderGiftTitle() {
     if (renderingModal?.isCompleted) {
-      return user ? renderText(oldLang('Notification.StarsGift.SentYou',
-        formatCurrencyAsString(selectedOption!.amount, selectedOption!.currency, oldLang.code)), ['simple_markdown'])
-        : renderText(oldLang('StarsAcquiredInfo', selectedOption?.stars), ['simple_markdown']);
+      return user ? renderText(
+        lang(
+          'NotificationStarsGiftSentYou',
+          { amount: formatCurrencyAsString(selectedOption!.amount, selectedOption!.currency, lang.code) },
+        ),
+        ['simple_markdown'],
+      )
+        : renderText(
+          lang('StarsAcquiredInfo', { count: selectedOption!.stars }, { pluralValue: selectedOption!.stars }),
+          ['simple_markdown'],
+        );
     }
 
-    return user ? oldLang('GiftStarsTitle') : oldLang('Star.List.GetStars');
+    return user ? lang('GiftStarsTitle') : lang('StarListGetStars');
   }
 
   const bottomText = useMemo(() => {
-    const text = oldLang('lng_credits_summary_options_about');
-    const parts = text.split('{link}');
-    return [
-      parts[0],
-      <SafeLink url={oldLang('StarsTOSLink')} text={oldLang('lng_credits_summary_options_about_link')} />,
-      parts[1],
-    ];
-  }, [oldLang]);
+    return lang('CreditsSummaryOptionsAbout', {
+      link: <SafeLink url={lang('StarsTOSLink')} text={lang('CreditsSummaryOptionsAboutLink')} />,
+    }, { withNodes: true });
+  }, [lang]);
 
   return (
     <Modal
-      className={buildClassName(styles.modalDialog, styles.root)}
+      className={buildClassName(styles.modalDialog)}
+      contentClassName={styles.content}
       dialogRef={dialogRef}
       isSlim
       onClose={handleClose}
       isOpen={isOpen}
+      hasAbsoluteCloseButton
     >
-      <div className={styles.main} onScroll={handleScroll}>
-        <Button
-          round
-          size="smaller"
-          className={styles.closeButton}
-          color="translucent"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => closeStarsGiftModal()}
-          ariaLabel={oldLang('Close')}
-        >
-          <i className="icon icon-close" />
-        </Button>
-        <div className={buildClassName(styles.header, isHeaderHidden && styles.hiddenHeader)}>
-          <h2 className={styles.starHeaderText}>
-            {user ? oldLang('GiftStarsTitle') : oldLang('Star.List.GetStars')}
-          </h2>
-        </div>
+      <div
+        className={buildClassName(styles.main, !isHeaderHidden && styles.withHeader, 'custom-scroll')}
+        onScroll={handleScroll}
+      >
         <div className={styles.headerInfo}>
           {user ? (
             <>
               <Avatar
-                size="huge"
+                size={AVATAR_SIZE}
                 peer={user}
                 className={styles.avatar}
               />
@@ -188,8 +180,8 @@ const StarsGiftModal: FC<OwnProps & StateProps> = ({
         </h2>
         <p className={styles.description}>
           {user ? renderText(
-            oldLang('ActionGiftStarsSubtitle', getSenderTitle(oldLang, user)), ['simple_markdown'],
-          ) : oldLang('Stars.Purchase.GetStarsInfo')}
+            lang('ActionGiftStarsSubtitle', { peer: getPeerTitle(lang, user) }), ['simple_markdown'],
+          ) : lang('StarsPurchaseGetStarsInfo')}
         </p>
         <div className={styles.section}>
           <StarTopupOptionList
@@ -201,12 +193,17 @@ const StarsGiftModal: FC<OwnProps & StateProps> = ({
           </div>
         </div>
       </div>
+      <div className={buildClassName(styles.header, isHeaderHidden && styles.hiddenHeader)}>
+        <h2 className={styles.starHeaderText}>
+          {user ? lang('GiftStarsTitle') : lang('StarListGetStars')}
+        </h2>
+      </div>
     </Modal>
   );
 };
 
-export default memo(withGlobal<OwnProps>((global, { modal }): StateProps => {
-  const user = modal?.forUserId ? selectUser(getGlobal(), modal.forUserId) : undefined;
+export default memo(withGlobal<OwnProps>((global, { modal }): Complete<StateProps> => {
+  const user = modal?.forUserId ? selectUser(global, modal.forUserId) : undefined;
 
   return {
     user,

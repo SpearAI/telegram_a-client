@@ -13,7 +13,7 @@ const RIBBON_Z_INDEX = 11;
 const STROKE_OFFSET = 0.1875 * REM;
 const CANVAS_OFFSET = 0.125 * REM;
 
-const callbacks: Set<NoneToVoidFunction> = new Set();
+const callbacks = new Set<NoneToVoidFunction>();
 
 export function animateOpening(isArchived?: boolean) {
   cancelDelayedCallbacks();
@@ -26,18 +26,17 @@ export function animateOpening(isArchived?: boolean) {
     return;
   }
 
+  const containerRect = container.getBoundingClientRect();
   const { bottom: headerBottom, right: headerRight } = leftMainHeader.getBoundingClientRect();
-  const toTop = headerBottom + RIBBON_OFFSET;
+  const toTop = headerBottom + RIBBON_OFFSET - containerRect.top;
 
   // Toggle avatars are in the reverse order
   const lastToggleAvatar = toggleAvatars[0];
   const firstToggleAvatar = toggleAvatars[toggleAvatars.length - 1];
-  const lastId = getPeerId(lastToggleAvatar);
 
   Array.from(ribbonPeers).reverse().forEach((peer, index, { length }) => {
     const id = getPeerId(peer);
     if (!id) return;
-    const isLast = id === lastId;
     let toggleAvatar = selectByPeerId(toggler, id);
     let zIndex = RIBBON_Z_INDEX + index + 1;
     if (!toggleAvatar) {
@@ -51,16 +50,17 @@ export function animateOpening(isArchived?: boolean) {
     if (!toggleAvatar) return;
 
     let {
-      // eslint-disable-next-line prefer-const
       top: fromTop,
       left: fromLeft,
       width: fromWidth,
     } = toggleAvatar.getBoundingClientRect();
 
-    const {
-      left: toLeft,
-      width: toWidth,
-    } = peer.getBoundingClientRect();
+    fromTop -= containerRect.top;
+    fromLeft -= containerRect.left;
+
+    const peerBounds = peer.getBoundingClientRect();
+    const toLeft = peerBounds.left - containerRect.left;
+    const toWidth = peerBounds.width;
 
     if (toLeft > headerRight) {
       return;
@@ -87,19 +87,16 @@ export function animateOpening(isArchived?: boolean) {
 
       // If this is a toogle avatar we create a second ghost and do crossfade animation
       if (zIndex > RIBBON_Z_INDEX) {
-        ghost2 = createGhost(toggleAvatar!);
-        if (isLast) {
-          ghost2.classList.add(togglerStyles.ghostLast);
-        }
+        ghost2 = createGhost(toggleAvatar);
       } else {
         // Else we animate only name
-        ghost.classList.add(togglerStyles.ghostAnimateName);
+        ghost.classList.add(ribbonStyles.ghostAnimateName);
       }
 
       applyStyles(ghost, {
         top: `${toTop}px`,
         left: `${toLeft}px`,
-        zIndex: `${zIndex}`,
+        zIndex: String(zIndex),
         opacity: ghost2 ? '0' : '',
         transform: `translate3d(${fromTranslateX}px, ${fromTranslateY}px, 0) scale(${fromScale})`,
       });
@@ -108,7 +105,7 @@ export function animateOpening(isArchived?: boolean) {
         applyStyles(ghost2, {
           top: `${fromTop}px`,
           left: `${fromLeft}px`,
-          zIndex: `${zIndex}`,
+          zIndex: String(zIndex),
         });
       }
 
@@ -131,7 +128,7 @@ export function animateOpening(isArchived?: boolean) {
             transform: `translate3d(${toTranslateX}px, ${toTranslateY}px, 0) scale(${toScale})`,
           });
         } else {
-          ghost.classList.add(togglerStyles.ghostRevealName);
+          ghost.classList.add(ribbonStyles.ghostRevealName);
         }
 
         const cb = createDelayedCallback(() => {
@@ -144,6 +141,8 @@ export function animateOpening(isArchived?: boolean) {
             }
             toggleAvatar?.classList.remove('animating');
             peer.classList.remove('animating');
+
+            callbacks.delete(cb);
           });
         }, ANIMATION_DURATION + ANIMATION_END_DELAY);
 
@@ -167,17 +166,15 @@ export function animateClosing(isArchived?: boolean) {
   if (!toggler || !toggleAvatars || !ribbonPeers || !container || !leftMainHeader) {
     return;
   }
+  const containerRect = container.getBoundingClientRect();
   const { right: headerRight } = leftMainHeader.getBoundingClientRect();
-
   // Toggle avatars are in the reverse order
   const lastToggleAvatar = toggleAvatars[0];
   const firstToggleAvatar = toggleAvatars[toggleAvatars.length - 1];
-  const lastId = getPeerId(lastToggleAvatar);
 
   Array.from(ribbonPeers).reverse().forEach((peer, index, { length }) => {
     const id = getPeerId(peer);
     if (!id) return;
-    const isLast = id === lastId;
     let toggleAvatar = selectByPeerId(toggler, id);
     let zIndex = RIBBON_Z_INDEX + index + 1;
     if (!toggleAvatar) {
@@ -190,17 +187,20 @@ export function animateClosing(isArchived?: boolean) {
 
     if (!toggleAvatar) return;
 
-    const {
-      top: fromTop,
-      left: fromLeft,
-      width: fromWidth,
-    } = peer.getBoundingClientRect();
+    const peerBounds = peer.getBoundingClientRect();
+
+    const fromTop = peerBounds.top - containerRect.top;
+    const fromLeft = peerBounds.left - containerRect.left;
+    const fromWidth = peerBounds.width;
 
     let {
       left: toLeft,
       width: toWidth,
       top: toTop,
     } = toggleAvatar.getBoundingClientRect();
+
+    toTop -= containerRect.top;
+    toLeft -= containerRect.left;
 
     if (fromLeft > headerRight) {
       return;
@@ -224,33 +224,30 @@ export function animateClosing(isArchived?: boolean) {
       let ghost2: HTMLElement | undefined;
 
       if (zIndex > RIBBON_Z_INDEX) {
-        ghost2 = createGhost(toggleAvatar!);
-        if (isLast) {
-          ghost2.classList.add(togglerStyles.ghostLast);
-        }
+        ghost2 = createGhost(toggleAvatar);
       } else {
-        ghost.classList.add(togglerStyles.ghostAnimateName, togglerStyles.ghostRevealName);
+        ghost.classList.add(ribbonStyles.ghostAnimateName, ribbonStyles.ghostRevealName);
       }
 
       applyStyles(ghost, {
         top: `${fromTop}px`,
         left: `${fromLeft}px`,
         width: `${fromWidth}px`,
-        zIndex: `${zIndex}`,
+        zIndex: String(zIndex),
       });
 
       if (ghost2) {
         applyStyles(ghost2, {
           top: `${toTop}px`,
           left: `${toLeft}px`,
-          zIndex: `${zIndex}`,
+          zIndex: String(zIndex),
           opacity: '0',
           transform: `translate3d(${fromTranslateX}px, ${fromTranslateY}px, 0) scale(${fromScale})`,
         });
       }
 
       peer.classList.add('animating');
-      toggleAvatar!.classList.add('animating');
+      toggleAvatar.classList.add('animating');
 
       container.appendChild(ghost);
       if (ghost2) {
@@ -264,12 +261,12 @@ export function animateClosing(isArchived?: boolean) {
         });
 
         if (ghost2) {
-          applyStyles(ghost2!, {
+          applyStyles(ghost2, {
             opacity: '',
             transform: '',
           });
         } else {
-          ghost.classList.remove(togglerStyles.ghostRevealName);
+          ghost.classList.remove(ribbonStyles.ghostRevealName);
         }
 
         const cb = createDelayedCallback(() => {
@@ -281,8 +278,10 @@ export function animateClosing(isArchived?: boolean) {
               container.removeChild(ghost2);
             }
             peer.classList.remove('animating');
-            toggleAvatar!.classList.remove('animating');
+            toggleAvatar.classList.remove('animating');
           });
+
+          callbacks.delete(cb);
         }, ANIMATION_DURATION + ANIMATION_END_DELAY);
 
         callbacks.add(cb);
@@ -301,8 +300,7 @@ function getHTMLElements(isArchived?: boolean) {
   const ribbon = container.querySelector<HTMLElement>('#StoryRibbon');
   const leftMainHeader = container.querySelector<HTMLElement>('.left-header');
   const ribbonPeers = ribbon?.querySelectorAll<HTMLElement>(`.${ribbonStyles.peer}`);
-  const toggleAvatars = toggler?.querySelectorAll<HTMLElement>('.Avatar');
-
+  const toggleAvatars = toggler && getShownToggleAvatars(toggler);
   return {
     container,
     toggler,
@@ -310,6 +308,16 @@ function getHTMLElements(isArchived?: boolean) {
     ribbonPeers,
     toggleAvatars,
   };
+}
+
+function getShownToggleAvatars(toggler: HTMLElement) {
+  return Array.from(toggler.querySelectorAll<HTMLElement>(`.${togglerStyles.item}:not(.closing)`))
+    .sort((a, b) => getSlot(a) - getSlot(b))
+    .map((item) => item.querySelector<HTMLElement>('.Avatar')!);
+}
+
+function getSlot(item: HTMLElement) {
+  return Number(item.style.getPropertyValue('--_slot'));
 }
 
 function createGhost(sourceEl: HTMLElement) {

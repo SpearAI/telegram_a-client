@@ -1,33 +1,59 @@
 import { Api as GramJs } from '../../../lib/gramjs';
 
-import type { ApiPrivacyKey } from '../../../types';
 import type {
+  ApiBaseTheme,
   ApiChatLink,
-  ApiCollectionInfo,
-  ApiConfig, ApiCountry, ApiLanguage, ApiOldLangString,
-  ApiPeerColors,
-  ApiSession, ApiTimezone, ApiUrlAuthResult, ApiWallpaper, ApiWebSession,
+  ApiChatTheme,
+  ApiCollectibleInfo,
+  ApiConfig,
+  ApiCountry,
+  ApiLanguage,
+  ApiPasskey,
+  ApiPeerTheme,
+  ApiPendingSuggestion,
+  ApiPrivacyKey,
+  ApiPromoData,
+  ApiRestrictionReason,
+  ApiSession,
+  ApiThemeSettings,
+  ApiTimezone,
+  ApiUrlAuthResult,
+  ApiWallpaper,
+  ApiWallpaperSettings,
+  ApiWebSession,
   LangPackStringValue,
 } from '../../types';
 
-import {
-  buildCollectionByCallback, omit, omitUndefined, pick,
-} from '../../../util/iteratees';
-import { getServerTime } from '../../../util/serverTime';
-import { addUserToLocalDb } from '../helpers';
-import { omitVirtualClassFields } from './helpers';
+import int2hex from '../../../util/int2hex';
+import { omitUndefined, pick } from '../../../util/iteratees';
+import { toJSNumber } from '../../../util/numbers';
+import { addDocumentToLocalDb, addUserToLocalDb } from '../helpers/localDb';
+import { buildApiFormattedText } from './common';
 import { buildApiDocument, buildMessageTextContent } from './messageContent';
 import { buildApiPeerId, getApiChatIdFromMtpPeer } from './peers';
 import { buildApiReaction } from './reactions';
 import { buildApiUser } from './users';
 
+const PATTERN_MIME_TYPE = 'application/x-tgwallpattern';
+
 export function buildApiWallpaper(wallpaper: GramJs.TypeWallPaper): ApiWallpaper | undefined {
   if (wallpaper instanceof GramJs.WallPaperNoFile) {
-    // TODO: Plain color wallpapers
-    return undefined;
+    const settings = wallpaper.settings && buildApiWallpaperSettings(wallpaper.settings);
+    if (!settings) {
+      return undefined;
+    }
+
+    return {
+      slug: String(wallpaper.id),
+      isDark: wallpaper.dark,
+      isDefault: wallpaper.default,
+      settings,
+    };
   }
 
   const { slug } = wallpaper;
+
+  addDocumentToLocalDb(wallpaper.document);
 
   const document = buildApiDocument(wallpaper.document);
 
@@ -38,6 +64,88 @@ export function buildApiWallpaper(wallpaper: GramJs.TypeWallPaper): ApiWallpaper
   return {
     slug,
     document,
+    // The server can omit the `pattern` flag while retaining the pattern MIME type
+    isPattern: wallpaper.pattern || document.mimeType === PATTERN_MIME_TYPE || undefined,
+    isDark: wallpaper.dark,
+    isCreator: wallpaper.creator,
+    isDefault: wallpaper.default,
+    settings: wallpaper.settings && buildApiWallpaperSettings(wallpaper.settings),
+  };
+}
+
+function buildApiWallpaperSettings(settings: GramJs.TypeWallPaperSettings): ApiWallpaperSettings {
+  const {
+    backgroundColor, secondBackgroundColor, thirdBackgroundColor, fourthBackgroundColor,
+    intensity, rotation, blur, motion, emoticon,
+  } = settings;
+
+  return {
+    backgroundColor,
+    secondBackgroundColor,
+    thirdBackgroundColor,
+    fourthBackgroundColor,
+    intensity,
+    rotation,
+    emoticon,
+    isBlurred: blur,
+    isMoving: motion,
+  };
+}
+
+const BASE_THEME_BY_CLASS_NAME: Record<string, ApiBaseTheme> = {
+  BaseThemeClassic: 'classic',
+  BaseThemeDay: 'day',
+  BaseThemeNight: 'night',
+  BaseThemeTinted: 'tinted',
+  BaseThemeArctic: 'day',
+};
+
+export function buildApiChatTheme(theme: GramJs.Theme): ApiChatTheme | undefined {
+  if (!theme.emoticon || !theme.settings?.length) {
+    return undefined;
+  }
+
+  const settings = theme.settings
+    .map(buildApiThemeSettings)
+    .filter(Boolean);
+
+  if (!settings.length) {
+    return undefined;
+  }
+
+  return {
+    emoticon: theme.emoticon,
+    isDefault: theme.default,
+    settings,
+  };
+}
+
+export function buildApiPeerTheme(theme: GramJs.TypeChatTheme): ApiPeerTheme | undefined {
+  if (theme instanceof GramJs.ChatTheme) {
+    return theme.emoticon ? { type: 'emoticon', emoticon: theme.emoticon } : undefined;
+  }
+
+  const settings = theme.themeSettings.map(buildApiThemeSettings).filter(Boolean);
+  return settings.length ? { type: 'gift', settings } : undefined;
+}
+
+function buildApiThemeSettings(settings: GramJs.TypeThemeSettings): ApiThemeSettings | undefined {
+  if (!(settings instanceof GramJs.ThemeSettings)) {
+    return undefined;
+  }
+
+  const baseTheme = BASE_THEME_BY_CLASS_NAME[settings.baseTheme.className];
+  if (!baseTheme) {
+    return undefined;
+  }
+
+  return {
+    baseTheme,
+    accentColor: int2hex(settings.accentColor),
+    outgoingColors: settings.messageColors?.map(int2hex),
+    areOutgoingColorsAnimated: settings.messageColorsAnimated,
+    outboxAccentColor: settings.outboxAccentColor !== undefined ? int2hex(settings.outboxAccentColor) : undefined,
+    wallpaper: settings.wallpaper && buildApiWallpaper(settings.wallpaper),
   };
 }
 
@@ -91,46 +199,15 @@ export function buildPrivacyKey(key: GramJs.TypePrivacyKey): ApiPrivacyKey | und
       return 'bio';
     case 'PrivacyKeyBirthday':
       return 'birthday';
+    case 'PrivacyKeyStarGiftsAutoSave':
+      return 'gifts';
+    case 'PrivacyKeyNoPaidMessages':
+      return 'noPaidMessages';
+    case 'PrivacyKeySavedMusic':
+      return 'savedMusic';
   }
 
   return undefined;
-}
-
-export function buildApiNotifyException(
-  notifySettings: GramJs.TypePeerNotifySettings, peer: GramJs.TypePeer,
-) {
-  const {
-    silent, muteUntil, showPreviews, otherSound,
-  } = notifySettings;
-
-  const hasSound = Boolean(otherSound && !(otherSound instanceof GramJs.NotificationSoundNone));
-
-  return {
-    chatId: getApiChatIdFromMtpPeer(peer),
-    isMuted: silent || (typeof muteUntil === 'number' && getServerTime() < muteUntil),
-    ...(!hasSound && { isSilent: true }),
-    ...(showPreviews !== undefined && { shouldShowPreviews: Boolean(showPreviews) }),
-    muteUntil,
-  };
-}
-
-export function buildApiNotifyExceptionTopic(
-  notifySettings: GramJs.TypePeerNotifySettings, peer: GramJs.TypePeer, topicId: number,
-) {
-  const {
-    silent, muteUntil, showPreviews, otherSound,
-  } = notifySettings;
-
-  const hasSound = Boolean(otherSound && !(otherSound instanceof GramJs.NotificationSoundNone));
-
-  return {
-    chatId: getApiChatIdFromMtpPeer(peer),
-    topicId,
-    isMuted: silent || (typeof muteUntil === 'number' && getServerTime() < muteUntil),
-    ...(!hasSound && { isSilent: true }),
-    ...(showPreviews !== undefined && { shouldShowPreviews: Boolean(showPreviews) }),
-    muteUntil,
-  };
 }
 
 function buildApiCountry(country: GramJs.help.Country, code: GramJs.help.CountryCode) {
@@ -188,7 +265,10 @@ export function buildJson(json: GramJs.TypeJSONValue): any {
 
 export function buildApiUrlAuthResult(result: GramJs.TypeUrlAuthResult): ApiUrlAuthResult | undefined {
   if (result instanceof GramJs.UrlAuthResultRequest) {
-    const { bot, domain, requestWriteAccess } = result;
+    const {
+      bot, domain, requestWriteAccess, requestPhoneNumber, browser, platform, ip, region, matchCodes,
+      matchCodesFirst, userIdHint, isApp, verifiedAppName, requestWallet, tcSessionId, tcClientId,
+    } = result;
     const user = buildApiUser(bot);
     if (!user) return undefined;
 
@@ -197,8 +277,22 @@ export function buildApiUrlAuthResult(result: GramJs.TypeUrlAuthResult): ApiUrlA
     return {
       type: 'request',
       domain,
+      isApp,
       shouldRequestWriteAccess: requestWriteAccess,
       bot: user,
+      shouldRequestPhoneNumber: requestPhoneNumber,
+      browser,
+      platform,
+      ip,
+      region,
+      matchCodes,
+      matchCodesFirst,
+      userIdHint: userIdHint?.toString(),
+      verifiedAppName,
+      // Without the session and the key the login goes on as a plain one
+      walletRequest: requestWallet && tcSessionId !== undefined && tcClientId
+        ? { sessionId: tcSessionId.toString(), clientId: tcClientId }
+        : undefined,
     };
   }
 
@@ -218,30 +312,47 @@ export function buildApiUrlAuthResult(result: GramJs.TypeUrlAuthResult): ApiUrlA
 }
 
 export function buildApiConfig(config: GramJs.Config): ApiConfig {
-  const defaultReaction = config.reactionsDefault && buildApiReaction(config.reactionsDefault);
+  const {
+    testMode, expires, gifSearchUsername, chatSizeMax, autologinToken, reactionsDefault,
+    messageLengthMax, editTimeLimit, forwardedCountMax, ratingEDecay,
+  } = config;
+  const defaultReaction = reactionsDefault && buildApiReaction(reactionsDefault);
   return {
-    isTestServer: config.testMode,
-    expiresAt: config.expires,
-    gifSearchUsername: config.gifSearchUsername,
+    isTestServer: testMode,
+    expiresAt: expires,
+    gifSearchUsername,
     defaultReaction,
-    maxGroupSize: config.chatSizeMax,
-    autologinToken: config.autologinToken,
+    maxGroupSize: chatSizeMax,
+    autologinToken,
+    maxMessageLength: messageLengthMax,
+    editTimeLimit,
+    maxForwardedCount: forwardedCountMax,
+    ratingEDecay,
   };
 }
 
-export function oldBuildLangPack(mtpLangPack: GramJs.LangPackDifference) {
-  return mtpLangPack.strings.reduce<Record<string, ApiOldLangString | undefined>>((acc, mtpString) => {
-    acc[mtpString.key] = oldBuildLangPackString(mtpString);
-    return acc;
-  }, {});
+export function buildApiPromoData(promoData: GramJs.help.PromoData): ApiPromoData {
+  const {
+    expires, pendingSuggestions, dismissedSuggestions, customPendingSuggestion,
+  } = promoData;
+  return {
+    expires,
+    pendingSuggestions,
+    dismissedSuggestions,
+    customPendingSuggestion: customPendingSuggestion ? buildApiPendingSuggestion(customPendingSuggestion) : undefined,
+  };
 }
 
-export function oldBuildLangPackString(mtpString: GramJs.TypeLangPackString) {
-  return mtpString instanceof GramJs.LangPackString
-    ? mtpString.value
-    : mtpString instanceof GramJs.LangPackStringPluralized
-      ? omit(omitVirtualClassFields(mtpString), ['key'])
-      : undefined;
+function buildApiPendingSuggestion(pendingSuggestion: GramJs.TypePendingSuggestion): ApiPendingSuggestion {
+  const {
+    suggestion, title, description, url,
+  } = pendingSuggestion;
+  return {
+    suggestion,
+    title: buildApiFormattedText(title),
+    description: buildApiFormattedText(description),
+    url,
+  };
 }
 
 export function buildLangStrings(strings: GramJs.TypeLangPackString[]) {
@@ -277,12 +388,14 @@ export function buildLangStrings(strings: GramJs.TypeLangPackString[]) {
 
 export function buildApiLanguage(lang: GramJs.TypeLangPackLanguage): ApiLanguage {
   const {
-    name, nativeName, langCode, pluralCode, rtl, stringsCount, translatedCount, translationsUrl, beta, official,
+    name, nativeName, langCode, baseLangCode, pluralCode, rtl, stringsCount, translatedCount,
+    translationsUrl, beta, official,
   } = lang;
   return {
     name,
     nativeName,
     langCode,
+    baseLangCode,
     pluralCode,
     isRtl: rtl,
     isBeta: beta,
@@ -291,25 +404,6 @@ export function buildApiLanguage(lang: GramJs.TypeLangPackLanguage): ApiLanguage
     translatedCount,
     translationsUrl,
   };
-}
-
-function buildApiPeerColorSet(colorSet: GramJs.help.TypePeerColorSet) {
-  if (colorSet instanceof GramJs.help.PeerColorSet) {
-    return colorSet.colors.map((color) => `#${color.toString(16).padStart(6, '0')}`);
-  }
-  return undefined;
-}
-
-export function buildApiPeerColors(wrapper: GramJs.help.TypePeerColors): ApiPeerColors['general'] | undefined {
-  if (!(wrapper instanceof GramJs.help.PeerColors)) return undefined;
-
-  return buildCollectionByCallback(wrapper.colors, (color) => {
-    return [color.colorId, {
-      isHidden: color.hidden,
-      colors: color.colors && buildApiPeerColorSet(color.colors),
-      darkColors: color.darkColors && buildApiPeerColorSet(color.darkColors),
-    }];
-  });
 }
 
 export function buildApiTimezone(timezone: GramJs.TypeTimezone): ApiTimezone {
@@ -329,7 +423,7 @@ export function buildApiChatLink(data: GramJs.account.ResolvedBusinessChatLinks)
   };
 }
 
-export function buildApiCollectibleInfo(info: GramJs.fragment.TypeCollectibleInfo): ApiCollectionInfo {
+export function buildApiCollectibleInfo(info: GramJs.fragment.TypeCollectibleInfo): ApiCollectibleInfo {
   const {
     amount,
     currency,
@@ -340,11 +434,34 @@ export function buildApiCollectibleInfo(info: GramJs.fragment.TypeCollectibleInf
   } = info;
 
   return {
-    amount: amount.toJSNumber(),
+    amount: toJSNumber(amount),
     currency,
-    cryptoAmount: cryptoAmount.toJSNumber(),
+    cryptoAmount,
     cryptoCurrency,
     purchaseDate,
     url,
+  };
+}
+
+export function buildApiRestrictionReasons(
+  restrictionReasons?: GramJs.RestrictionReason[],
+): ApiRestrictionReason[] | undefined {
+  if (!restrictionReasons) {
+    return undefined;
+  }
+
+  return restrictionReasons.map((
+    { reason, text, platform }) =>
+    ({ reason, text, platform }));
+}
+
+export function buildApiPasskey(passkey: GramJs.TypePasskey): ApiPasskey {
+  const { id, name, date, softwareEmojiId, lastUsageDate } = passkey;
+  return {
+    id,
+    name,
+    date,
+    softwareEmojiId: softwareEmojiId?.toString(),
+    lastUsageDate,
   };
 }

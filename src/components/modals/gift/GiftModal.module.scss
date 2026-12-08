@@ -4,16 +4,35 @@
   z-index: calc(var(--z-modal-low-priority) + 1);
 }
 
+// The glass and the bars on it take the darker surface of the gift picker
+.root :global(.modal-dialog) {
+  :global(html.theme-dark) & {
+    --color-background: #181818;
+  }
+}
+
 .root :global(.modal-content) {
   padding: 0;
-  background-color: var(--color-background);
+}
+
+// Screens slide clear over the glass, as on the columns, and cover each other with the dialog color once the glass
+// turns opaque
+.root .transition {
+  --slide-background-color: #{mixins.opaque-fill(var(--color-background), var(--modal-glass-tint))};
 }
 
 .root :global(.modal-dialog),
 .transition,
 .content {
-  height: min(92vh, 45rem);
+  height: min(98vh, 49rem);
   max-height: none !important;
+}
+
+@media (max-width: 600px) {
+  .transition,
+  .content {
+    height: 100%;
+  }
 }
 
 .root :global(.modal-dialog),
@@ -27,13 +46,23 @@
   flex-direction: column;
 }
 
+.resaleScreenRoot,
 .main {
   overflow-y: scroll;
-  height: 100%;
-  padding-bottom: 1rem;
-  padding-inline: 1rem;
+  padding-bottom: 0.5rem;
+  padding-inline: 0.5rem;
 
-  @include mixins.adapt-padding-to-scrollbar(1rem);
+  @include mixins.adapt-padding-to-scrollbar(0.5rem);
+}
+
+.resaleScreenRoot {
+  overflow-x: hidden;
+  height: calc(100% - 6.25rem);
+  margin-top: 6.25rem;
+}
+
+.main {
+  height: 100%;
 }
 
 .giftSection {
@@ -44,37 +73,67 @@
   padding: 0.5rem;
 }
 
+.resaleStarGiftsContainer,
 .starGiftsContainer,
 .premiumGiftsGallery {
   display: flex;
-  justify-content: center;
+  gap: 0.5rem;
   align-items: center;
-  gap: 0.625rem;
+  justify-content: center;
+
   margin-bottom: 0.75rem;
 }
 
+.resaleStarGiftsContainer,
 .starGiftsContainer {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+
   margin: 0rem;
   padding: 0.125rem;
   padding-top: 0.75rem;
 }
 
+.resaleStarGiftsContainer {
+  padding-bottom: 0.625rem;
+
+  > :global(.starGiftItem):first-child {
+    grid-column-start: var(--_resale-start-column, 1);
+  }
+}
+
 .header {
+  position: absolute;
   z-index: 2;
+  top: 0;
+  left: 0;
+
+  overflow: hidden;
   display: flex;
   align-items: center;
-  border-bottom: 0.0625rem solid var(--color-borders);
-  position: absolute;
+
   width: 100%;
-  left: 0;
-  top: 0;
   height: 3.5rem;
   padding: 0.5rem;
+  border-bottom: 0.0625rem solid var(--color-borders);
+
   background: var(--color-background);
-  transition: 0.25s ease-out transform;
-  overflow: hidden;
+  /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
+  transition: height 0.25s ease-out, transform 0.25s ease-out, border-color 0.2s ease;
+
+  &.noBorder {
+    border-bottom-color: transparent;
+  }
+}
+
+.resaleHeader {
+  overflow: visible;
+  height: 6.25rem;
+}
+
+.resaleHeaderContentContainer {
+  align-items: center;
+  width: 100%;
 }
 
 .headerSlide {
@@ -83,52 +142,88 @@
 }
 
 .headerText {
-  font-size: 1.5rem;
-  font-weight: 500;
   margin-bottom: 0;
+  font-size: 1.5rem;
+  font-weight: var(--font-weight-medium);
 }
 
 .hiddenHeader {
   transform: translateY(-100%);
 }
 
+.resaleHeaderText,
 .commonHeaderText {
-  font-size: 1.25rem;
-  font-weight: 500;
-  margin: 0 0 0 3rem;
   unicode-bidi: plaintext;
+
+  margin: 0 0 0 4.5rem;
+
+  font-size: 1.25rem;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.25rem;
+}
+
+.resaleHeaderText {
+  margin: 0;
+  margin-bottom: 0.0625rem !important;
+  font-size: 1rem;
+  line-height: 1.3125rem;
+}
+
+.resaleHeaderTextBlock {
+  margin-left: 4.5rem;
+}
+
+.resaleHeaderDescription {
+  unicode-bidi: plaintext;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--color-text-secondary);
 }
 
 .closeButton {
   position: absolute;
-  top: 0.375rem;
-  left: 0.375rem;
   z-index: 3;
+  top: 0.875rem;
+  left: 0.875rem;
 }
 
 .balance {
   position: absolute;
+  z-index: 3;
   top: 0.75rem;
   right: 1.25rem;
-  z-index: 3;
 }
 
 .avatars {
-  display: flex;
   position: relative;
-  flex-direction: row;
-  justify-content: center;
-  align-items: center;
-  gap: 1rem;
-  padding: 1rem;
-  margin-top: 1rem;
   z-index: 1;
+
+  display: flex;
+  flex-direction: row;
+  gap: 1rem;
+  align-items: center;
+  justify-content: center;
+
+  margin-top: 1rem;
+  padding: 1rem;
+}
+
+.avatar {
+  z-index: 2;
+  transition: transform 0.25s ease-out;
+
+  &:hover {
+    transform: scale(1.1);
+  }
 }
 
 .logoBackground {
+  pointer-events: none;
+
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
+
   height: 7rem;
 }
 
@@ -137,10 +232,10 @@
 }
 
 .description {
-  text-align: center;
-  line-height: 1.375;
-  margin: 0.25rem 1rem 1rem;
   max-width: 25rem;
+  margin: 0.25rem 1rem 1rem;
+  line-height: 1.375;
+  text-align: center;
 }
 
 .starGiftsDescription {
@@ -148,9 +243,9 @@
 }
 
 .boostIcon {
+  line-height: 1.5;
   color: var(--color-primary);
   vertical-align: middle;
-  line-height: 1.5;
 }
 
 .optionBottom {
@@ -159,10 +254,10 @@
 }
 
 .secondaryInfo {
-  text-align: center;
+  padding: 0.5rem 1rem;
   font-size: 0.875rem;
   color: var(--color-text-secondary);
-  padding: 0.5rem 1rem;
+  text-align: center;
 }
 
 .footer {
@@ -171,6 +266,39 @@
 
 .starGiftsTransition {
   overflow: hidden;
-  min-height: calc(100% - 3.5rem);
   height: auto;
+  min-height: calc(100% - 3.5rem);
+}
+
+.notFoundGiftsRoot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  padding-top: 5rem;
+}
+
+.notFoundGiftsDescription {
+  unicode-bidi: plaintext;
+
+  margin-block: 1rem;
+
+  font-size: 1rem;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.notFoundGiftsLink {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-links);
+  transition: opacity 0.15s ease-in;
+
+  &:active,
+  &:hover {
+    color: var(--color-links);
+    text-decoration: none;
+    opacity: 0.85;
+  }
 }

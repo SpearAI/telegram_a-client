@@ -1,7 +1,7 @@
+import { IS_IOS, IS_WINDOWS } from './browser/windowEnvironment';
 import { Lethargy } from './lethargy';
 import { clamp, round } from './math';
 import { debounce } from './schedulers';
-import { IS_IOS, IS_WINDOWS } from './windowEnvironment';
 import windowSize from './windowSize';
 
 export enum SwipeDirection {
@@ -103,6 +103,7 @@ const lethargy = new Lethargy({
 
 export function captureEvents(element: HTMLElement, options: CaptureOptions) {
   let captureEvent: MouseEvent | RealTouchEvent | WheelEvent | undefined;
+  let captureDocument: Document | undefined;
   let hasMoved = false;
   let hasSwiped = false;
   let isZooming = false;
@@ -116,7 +117,7 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
     x: false,
     y: false,
   };
-  const currentWindowSize = windowSize.get();
+  const currentWindowSize = windowSize.get(element.ownerDocument.defaultView!);
   let initialTouchCenter = {
     x: currentWindowSize.width / 2,
     y: currentWindowSize.height / 2,
@@ -124,6 +125,8 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
   let initialSwipeAxis: TSwipeAxis | undefined;
   const minZoom = options.minZoom ?? 1;
   const maxZoom = options.maxZoom ?? 4;
+
+  let isNearEdge = false;
 
   function onCapture(e: MouseEvent | RealTouchEvent) {
     const target = e.target as HTMLElement;
@@ -153,15 +156,22 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
     }
 
     captureEvent = e;
+    captureDocument = element.ownerDocument;
 
     if (e.type === 'mousedown') {
       if (!withNativeDrag && onDrag) {
         e.preventDefault();
       }
 
-      document.addEventListener('mousemove', onMove);
-      document.addEventListener('mouseup', onRelease);
+      captureDocument.addEventListener('mousemove', onMove);
+      captureDocument.addEventListener('mouseup', onRelease);
     } else if (e.type === 'touchstart') {
+      if (IS_IOS) {
+        const x = (e as RealTouchEvent).touches[0].pageX;
+        isNearEdge = x <= IOS_SCREEN_EDGE_THRESHOLD
+          || x >= windowSize.get(captureDocument.defaultView!).width - IOS_SCREEN_EDGE_THRESHOLD;
+      }
+
       // We need to always listen on `touchstart` target:
       // https://stackoverflow.com/questions/33298828/touch-move-event-dont-fire-after-touch-start-target-is-removed
       target.addEventListener('touchmove', onMove, { passive: true });
@@ -185,7 +195,7 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
     }
 
     if (withCursor) {
-      document.body.classList.add('cursor-grabbing');
+      captureDocument.body.classList.add('cursor-grabbing');
     }
 
     options.onCapture?.(e);
@@ -194,17 +204,17 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
   function onRelease(e?: MouseEvent | TouchEvent) {
     if (captureEvent) {
       if (options.withCursor) {
-        document.body.classList.remove('cursor-grabbing');
+        captureDocument!.body.classList.remove('cursor-grabbing');
       }
 
-      document.removeEventListener('mouseup', onRelease);
-      document.removeEventListener('mousemove', onMove);
+      captureDocument!.removeEventListener('mouseup', onRelease);
+      captureDocument!.removeEventListener('mousemove', onMove);
       (captureEvent.target as HTMLElement).removeEventListener('touchcancel', onRelease);
       (captureEvent.target as HTMLElement).removeEventListener('touchend', onRelease);
       (captureEvent.target as HTMLElement).removeEventListener('touchmove', onMove);
 
       if (IS_IOS && options.selectorToPreventScroll) {
-        Array.from(document.querySelectorAll<HTMLElement>(options.selectorToPreventScroll))
+        Array.from(captureDocument!.querySelectorAll<HTMLElement>(options.selectorToPreventScroll))
           .forEach((scrollable) => {
             scrollable.style.overflow = '';
           });
@@ -218,8 +228,8 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
         } else if (e.type === 'mouseup') {
           if (options.onDoubleClick && Date.now() - lastClickTime < 300) {
             options.onDoubleClick(e, {
-              centerX: captureEvent!.pageX!,
-              centerY: captureEvent!.pageY!,
+              centerX: captureEvent.pageX!,
+              centerY: captureEvent.pageY!,
             });
           } else if (options.onClick && (!('button' in e) || e.button === 0)) {
             options.onClick(e);
@@ -243,12 +253,14 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
       x: false,
       y: false,
     };
-    const newWindowSize = windowSize.get();
+    const newWindowSize = windowSize.get(element.ownerDocument.defaultView!);
     initialTouchCenter = {
       x: newWindowSize.width / 2,
       y: newWindowSize.height / 2,
     };
     captureEvent = undefined;
+    captureDocument = undefined;
+    isNearEdge = false;
   }
 
   function onMove(e: MouseEvent | RealTouchEvent) {
@@ -304,7 +316,7 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
       }
 
       if (IS_IOS && shouldPreventScroll && options.selectorToPreventScroll) {
-        Array.from(document.querySelectorAll<HTMLElement>(options.selectorToPreventScroll))
+        Array.from(captureDocument!.querySelectorAll<HTMLElement>(options.selectorToPreventScroll))
           .forEach((scrollable) => {
             scrollable.style.overflow = 'hidden';
           });
@@ -313,12 +325,8 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
   }
 
   function onSwipe(e: MouseEvent | RealTouchEvent, dragOffsetX: number, dragOffsetY: number) {
-    // Avoid conflicts with swipe-to-back gestures
-    if (IS_IOS) {
-      const x = (e as RealTouchEvent).touches[0].pageX;
-      if (x <= IOS_SCREEN_EDGE_THRESHOLD || x >= windowSize.get().width - IOS_SCREEN_EDGE_THRESHOLD) {
-        return false;
-      }
+    if (IS_IOS && isNearEdge) {
+      return false;
     }
 
     const xAbs = Math.abs(dragOffsetX);
@@ -433,11 +441,11 @@ export function captureEvents(element: HTMLElement, options: CaptureOptions) {
   }
 
   element.addEventListener('mousedown', onCapture);
-  document.body.addEventListener('touchstart', onCapture, { passive: !options.isNotPassive });
+  element.addEventListener('touchstart', onCapture, { passive: !options.isNotPassive });
 
   return () => {
     onRelease();
-    document.body.removeEventListener('touchstart', onCapture);
+    element.removeEventListener('touchstart', onCapture);
     element.removeEventListener('mousedown', onCapture);
     element.removeEventListener('wheel', onWheel);
   };

@@ -1,5 +1,4 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../../lib/teact/teact';
+import { memo, useMemo, useRef } from '../../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../../global';
 
 import type {
@@ -8,26 +7,25 @@ import type {
 import type { TabState } from '../../../../global/types';
 
 import { STARS_ICON_PLACEHOLDER } from '../../../../config';
+import { isApiPeerUser } from '../../../../global/helpers/peers';
 import {
   selectPeer,
 } from '../../../../global/selectors';
 import buildClassName from '../../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../../util/dates/dateFormat';
+import { formatDateTime, secondsToDate } from '../../../../util/localization/dateFormat';
 
 import useLang from '../../../../hooks/useLang';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
 import usePrevious from '../../../../hooks/usePrevious';
 
 import Avatar from '../../../common/Avatar';
 import StarIcon from '../../../common/icons/StarIcon';
+import InteractiveSparkles from '../../../common/InteractiveSparkles';
 import SafeLink from '../../../common/SafeLink';
 import Button from '../../../ui/Button';
 import TableInfoModal, { type TableData } from '../../common/TableInfoModal';
 
 import styles from './StarsSubscriptionModal.module.scss';
-
-import StarsBackground from '../../../../assets/stars-bg.png';
 
 export type OwnProps = {
   modal: TabState['starsSubscriptionModal'];
@@ -37,19 +35,31 @@ type StateProps = {
   peer?: ApiPeer;
 };
 
-const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
+const AVATAR_SPARKLES_CENTER_SHIFT = [0, -50] as const;
+
+const StarsSubscriptionModal = ({
   modal, peer,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     closeStarsSubscriptionModal,
     fulfillStarsSubscription,
     changeStarsSubscription,
     checkChatInvite,
     loadStarStatus,
+    openInvoice,
   } = getActions();
-  const oldLang = useOldLang();
+
   const lang = useLang();
   const { subscription } = modal || {};
+  const triggerSparklesRef = useRef<(() => void) | undefined>();
+
+  const handleAvatarMouseMove = useLastCallback(() => {
+    triggerSparklesRef.current?.();
+  });
+
+  const handleRequestAnimation = useLastCallback((animate: NoneToVoidFunction) => {
+    triggerSparklesRef.current = animate;
+  });
 
   const buttonState = useMemo(() => {
     if (!subscription) {
@@ -69,7 +79,8 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
       return 'renew';
     }
 
-    if (!isActive) {
+    const canRestart = subscription.chatInviteHash || subscription.invoiceSlug;
+    if (!isActive && canRestart) {
       return 'restart';
     }
 
@@ -87,7 +98,14 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
         break;
       }
       case 'restart': {
-        checkChatInvite({ hash: subscription.chatInviteHash! });
+        if (subscription.chatInviteHash) {
+          checkChatInvite({ hash: subscription.chatInviteHash });
+        } else if (subscription.invoiceSlug) {
+          openInvoice({
+            type: 'slug',
+            slug: subscription.invoiceSlug,
+          });
+        }
         loadStarStatus();
         break;
       }
@@ -109,47 +127,62 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
     }
 
     const {
-      pricing, until, isCancelled, canRefulfill,
+      pricing, until, isCancelled, canRefulfill, photo, title, hasBotCancelled,
     } = subscription;
 
+    const isBotSubscription = isApiPeerUser(peer);
+
     const header = (
-      <div className={buildClassName(styles.header, styles.starsHeader)}>
+      <div className={styles.header}>
         <div className={styles.avatarWrapper}>
-          <Avatar peer={peer} size="jumbo" />
+          <Avatar
+            peer={!photo ? peer : undefined}
+            webPhoto={photo}
+            size="giant"
+            onMouseMove={handleAvatarMouseMove}
+          />
           <StarIcon className={styles.subscriptionStar} type="gold" size="adaptive" />
         </div>
-        <img
+        <InteractiveSparkles
           className={buildClassName(styles.starsBackground)}
-          src={StarsBackground}
-          alt=""
-          draggable={false}
+          color="gold"
+          onRequestAnimation={handleRequestAnimation}
+          centerShift={AVATAR_SPARKLES_CENTER_SHIFT}
         />
-        <h1 className={styles.title}>{oldLang('StarsSubscriptionTitle')}</h1>
-        <p className={styles.amount}>
+        <h1 className={styles.title}>{title || lang('StarsSubscriptionTitle')}</h1>
+        <span className={styles.amount}>
           {lang('StarsPerMonth', {
             amount: pricing.amount,
           }, {
             withNodes: true,
             specialReplacement: {
-              [STARS_ICON_PLACEHOLDER]: <StarIcon className={styles.amountStar} size="adaptive" type="gold" />,
+              [STARS_ICON_PLACEHOLDER]: <StarIcon size="adaptive" type="gold" />,
             },
           })}
-        </p>
+        </span>
       </div>
     );
 
     const tableData: TableData = [];
 
     tableData.push([
-      oldLang('StarsSubscriptionChannel'),
+      lang(isBotSubscription ? 'Bot' : 'StarsSubscriptionChannel'),
       { chatId: peer.id },
     ]);
 
+    if (title) {
+      tableData.push([
+        lang('StarsSubscriptionBotProduct'),
+        title,
+      ]);
+    }
+
     const hasExpired = until < Date.now() / 1000;
     tableData.push([
-      oldLang(hasExpired ? 'StarsSubscriptionUntilExpired'
+      lang(hasExpired
+        ? 'InviteLinkExpired'
         : isCancelled ? 'StarsSubscriptionUntilExpires' : 'StarsSubscriptionUntilRenews'),
-      formatDateTimeToString(until * 1000, oldLang.code, true),
+      formatDateTime(lang, secondsToDate(until), { date: 'short', time: 'short' }),
     ]);
 
     const footerTos = lang('StarsTransactionTOS', {
@@ -162,36 +195,47 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
       <span className={styles.footer}>
         <p className={styles.secondary}>{footerTos}</p>
         {isCancelled && (
-          <p className={styles.danger}>{oldLang('StarsSubscriptionCancelledText')}</p>
+          <p className={styles.danger}>
+            {lang(hasBotCancelled ? 'StarsSubscriptionBotCancelledText' : 'StarsSubscriptionCancelledText')}
+          </p>
         )}
         {canRefulfill && (
           <p className={styles.secondary}>
-            {oldLang('StarsSubscriptionRefulfillInfo', formatDateTimeToString(until * 1000, oldLang.code, true))}
+            {lang(
+              'StarsSubscriptionRefulfillInfo',
+              { date: formatDateTime(lang, secondsToDate(until), { date: 'short', time: 'short' }) },
+            )}
           </p>
         )}
         {!isCancelled && !canRefulfill && hasExpired && (
           <p className={styles.secondary}>
-            {oldLang('StarsSubscriptionExpiredInfo', formatDateTimeToString(until * 1000, oldLang.code, true))}
+            {lang(
+              'StarsSubscriptionExpiredInfo',
+              { date: formatDateTime(lang, secondsToDate(until), { date: 'short', time: 'short' }) },
+            )}
           </p>
         )}
         {!isCancelled && !canRefulfill && !hasExpired && (
           <p className={styles.secondary}>
-            {oldLang('StarsSubscriptionCancelInfo', formatDateTimeToString(until * 1000, oldLang.code, true))}
+            {lang(
+              'StarsSubscriptionCancelInfo',
+              { date: formatDateTime(lang, secondsToDate(until), { date: 'short', time: 'short' }) },
+            )}
           </p>
         )}
         {buttonState !== 'hidden' && (
           <Button
-            size="smaller"
             color={buttonState === 'cancel' ? 'danger' : 'primary'}
             isText={buttonState === 'cancel'}
             onClick={handleButtonClick}
           >
-            {oldLang(
-              buttonState === 'cancel' ? 'StarsSubscriptionCancel'
-                : buttonState === 'refulfill' ? 'StarsSubscriptionRefulfill'
-                  : buttonState === 'restart' ? 'StarsSubscriptionAgain'
-                    : buttonState === 'renew' ? 'StarsSubscriptionRenew' : 'OK',
-            )}
+            {lang(buttonState === 'cancel'
+              ? 'StarsSubscriptionCancel'
+              : buttonState === 'refulfill'
+                ? 'ProfileJoinChannel'
+                : buttonState === 'restart'
+                  ? 'StarsSubscriptionAgain'
+                  : buttonState === 'renew' ? 'StarsSubscriptionRenew' : 'OK')}
           </Button>
         )}
       </span>
@@ -202,7 +246,7 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
       tableData,
       footer,
     };
-  }, [buttonState, lang, oldLang, peer, subscription]);
+  }, [buttonState, lang, peer, subscription]);
 
   const prevModalData = usePrevious(starModalData);
   const renderingModalData = prevModalData || starModalData;
@@ -211,6 +255,7 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
     <TableInfoModal
       isOpen={Boolean(subscription)}
       className={styles.modal}
+      isNativeDialog
       header={renderingModalData?.header}
       tableData={renderingModalData?.tableData}
       footer={renderingModalData?.footer}
@@ -220,7 +265,7 @@ const StarsSubscriptionModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { modal }): StateProps => {
+  (global, { modal }): Complete<StateProps> => {
     const peerId = modal?.subscription.peerId;
     const peer = peerId ? selectPeer(global, peerId) : undefined;
 

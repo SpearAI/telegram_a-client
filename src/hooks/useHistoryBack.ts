@@ -1,9 +1,8 @@
 import { useCallback, useRef } from '../lib/teact/teact';
-import { getActions } from '../lib/teact/teactn';
+import { getActions } from '../global';
 
-import { IS_TEST } from '../config';
 import { requestMeasure } from '../lib/fasterdom/fasterdom';
-import { IS_IOS } from '../util/windowEnvironment';
+import { IS_IOS } from '../util/browser/windowEnvironment';
 import useEffectOnce from './useEffectOnce';
 import useLastCallback from './useLastCallback';
 import useSyncEffect from './useSyncEffect';
@@ -52,12 +51,7 @@ let isAlteringHistory = false;
 let deferredHistoryOperations: HistoryOperation[] = [];
 let deferredPopstateOperations: HistoryOperationState[] = [];
 let isSafariGestureAnimation = false;
-
-// Do not remove: used for history unit tests
-if (IS_TEST) {
-  (window as any).TEST_getHistoryState = () => historyState;
-  (window as any).TEST_getHistoryCursor = () => historyCursor;
-}
+let isHistoryInitialized = false;
 
 function handleTouchStart(event: TouchEvent) {
   const x = event.touches[0].pageX;
@@ -84,8 +78,8 @@ if (IS_IOS) {
 }
 
 function applyDeferredHistoryOperations() {
-  const goOperations = deferredHistoryOperations.filter((op) => op.type === 'go') as HistoryOperationGo[];
-  const stateOperations = deferredHistoryOperations.filter((op) => op.type !== 'go') as HistoryOperationState[];
+  const goOperations = deferredHistoryOperations.filter((op) => op.type === 'go');
+  const stateOperations = deferredHistoryOperations.filter((op) => op.type !== 'go');
   const goCount = goOperations.reduce((acc, op) => acc + op.delta, 0);
 
   deferredHistoryOperations = [];
@@ -127,7 +121,14 @@ function resetHistory() {
   window.history.replaceState({ index: 0, historyUniqueSessionId }, '', PATH_BASE);
 }
 
-resetHistory();
+function ensureHistoryInitialized() {
+  if (isHistoryInitialized) {
+    return;
+  }
+
+  isHistoryInitialized = true;
+  resetHistory();
+}
 
 function cleanupClosed(alreadyClosedCount = 1) {
   let countClosed = alreadyClosedCount;
@@ -164,6 +165,10 @@ function cleanupTrashedState() {
 }
 
 window.addEventListener('popstate', ({ state }: PopStateEvent) => {
+  if (!isHistoryInitialized) {
+    return;
+  }
+
   if (isAlteringHistory) {
     isAlteringHistory = false;
     if (deferredPopstateOperations.length) {
@@ -241,13 +246,15 @@ export default function useHistoryBack({
   shouldResetUrlHash?: boolean;
   onBack: VoidFunction;
 }) {
+  ensureHistoryInitialized();
+
   const lastOnBack = useLastCallback(onBack);
 
   // Active index of the record
   const indexRef = useRef<number>();
-  const wasReplaced = useRef(false);
+  const wasReplacedRef = useRef(false);
 
-  const isFirstRender = useRef(true);
+  const isFirstRenderRef = useRef(true);
 
   const pushState = useCallback((forceReplace = false) => {
     // Check if the old state should be replaced
@@ -262,12 +269,13 @@ export default function useHistoryBack({
       previousRecord.markReplaced?.();
     }
 
+    wasReplacedRef.current = false;
     historyState[indexRef.current] = {
       index: indexRef.current,
       onBack: lastOnBack,
       shouldBeReplaced,
       markReplaced: () => {
-        wasReplaced.current = true;
+        wasReplacedRef.current = true;
       },
     };
 
@@ -284,9 +292,9 @@ export default function useHistoryBack({
 
   const processBack = useCallback(() => {
     // Only process back on open records
-    if (indexRef.current && historyState[indexRef.current] && !wasReplaced.current) {
+    if (indexRef.current && historyState[indexRef.current] && !wasReplacedRef.current) {
       historyState[indexRef.current].isClosed = true;
-      wasReplaced.current = true;
+      wasReplacedRef.current = true;
       if (indexRef.current === historyCursor && !shouldBeReplaced) {
         historyCursor -= cleanupClosed();
       }
@@ -295,16 +303,16 @@ export default function useHistoryBack({
 
   // Process back navigation when element is unmounted
   useEffectOnce(() => {
-    isFirstRender.current = false;
+    isFirstRenderRef.current = false;
     return () => {
-      if (!isActive || wasReplaced.current) return;
+      if (!isActive || wasReplacedRef.current) return;
       processBack();
     };
   });
 
   useSyncEffect(([prevIsActive]) => {
     if (prevIsActive === isActive) return;
-    if (isFirstRender.current && !isActive) return;
+    if (isFirstRenderRef.current && !isActive) return;
 
     if (isActive) {
       pushState();

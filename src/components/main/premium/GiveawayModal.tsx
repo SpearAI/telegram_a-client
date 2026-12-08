@@ -1,6 +1,4 @@
-import type { ChangeEvent } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
@@ -12,14 +10,16 @@ import type {
   ApiPrepaidStarsGiveaway,
   ApiStarGiveawayOption,
   ApiTypePrepaidGiveaway,
-  ApiUser,
 } from '../../../api/types';
+import type { RegularLangKey } from '../../../types/language';
+import type { IconBackdropColor } from '../../gili/primitives/IconBackdrop';
 
 import {
   GIVEAWAY_BOOST_PER_PREMIUM,
   GIVEAWAY_MAX_ADDITIONAL_CHANNELS,
   GIVEAWAY_MAX_ADDITIONAL_COUNTRIES,
   GIVEAWAY_MAX_ADDITIONAL_USERS,
+  STARS_CURRENCY_CODE,
 } from '../../../config';
 import { getUserFullName, isChatChannel } from '../../../global/helpers';
 import {
@@ -27,16 +27,17 @@ import {
   selectTabState,
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import { formatDateTimeToString } from '../../../util/dates/dateFormat';
 import { unique } from '../../../util/iteratees';
+import { formatDateTime } from '../../../util/localization/dateFormat';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
+import BadgeButton from '../../common/BadgeButton';
 import CalendarModal from '../../common/CalendarModal';
-import CountryPickerModal from '../../common/CountryPickerModal';
+import CountryPickerModal from '../../common/CountryPickerModal.async';
 import GroupChatInfo from '../../common/GroupChatInfo';
 import Icon from '../../common/icons/Icon';
 import StarTopupOptionList from '../../modals/stars/StarTopupOptionList';
@@ -56,11 +57,7 @@ import PremiumSubscriptionOption from './PremiumSubscriptionOption';
 
 import styles from './GiveawayModal.module.scss';
 
-import GiftBlueRound from '../../../assets/premium/GiftBlueRound.svg';
-import GiftGreenRound from '../../../assets/premium/GiftGreenRound.svg';
-import GiftRedRound from '../../../assets/premium/GiftRedRound.svg';
-import GiftStar from '../../../assets/premium/GiftStar.svg';
-import PremiumLogo from '../../../assets/premium/PremiumLogo.svg';
+import PremiumLogo from '../../../assets/premium/PremiumStar.svg';
 
 export type OwnProps = {
   isOpen?: boolean;
@@ -70,8 +67,6 @@ export type OwnProps = {
 type StateProps = {
   chatId?: string;
   gifts?: ApiPremiumGiftCodeOption[];
-  isOpen?: boolean;
-  fromUser?: ApiUser;
   selectedMemberList?: string[] | undefined;
   selectedChannelList?: string[] | undefined;
   giveawayBoostPerPremiumLimit?: number;
@@ -89,10 +84,9 @@ type ApiGiveawayType = 'premium_giveaway' | 'stars_giveaway';
 type SubscribersType = 'all' | 'new';
 
 interface TypeOption {
-  name: string;
-  text: string;
+  name: RegularLangKey;
+  text: RegularLangKey;
   value: ApiGiveawayType;
-  img: string;
   actions?: GiveawayAction;
   isLink: boolean;
   onClickAction?: () => void;
@@ -102,13 +96,13 @@ const DEFAULT_CUSTOM_EXPIRE_DATE = 86400 * 3 * 1000; // 3 days
 const MAX_ADDITIONAL_CHANNELS = 9;
 const DEFAULT_BOOST_COUNT = 5;
 
-const GIVEAWAY_IMG_LIST: { [key: number]: string } = {
-  3: GiftGreenRound,
-  6: GiftBlueRound,
-  12: GiftRedRound,
+const GIVEAWAY_COLOR_BY_MONTH: Partial<Record<number, IconBackdropColor>> = {
+  3: 'green',
+  6: 'blue',
+  12: 'red',
 };
 
-const GiveawayModal: FC<OwnProps & StateProps> = ({
+const GiveawayModal = ({
   chatId,
   gifts,
   isOpen,
@@ -122,15 +116,14 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   userSelectionLimit = GIVEAWAY_MAX_ADDITIONAL_USERS,
   isStarsGiftEnabled,
   starsGiftOptions,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const dialogRef = useRef<HTMLDivElement>(null);
+}: OwnProps & StateProps) => {
   const {
     closeGiveawayModal, openInvoice, openPremiumModal,
-    launchPrepaidGiveaway, launchPrepaidStarsGiveaway,
+    launchPrepaidGiveaway, launchPrepaidStarsGiveaway, showNotification,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const dialogRef = useRef<HTMLDivElement>();
   const [isCalendarOpened, openCalendar, closeCalendar] = useFlag();
   const [isCountryPickerModalOpen, openCountryPickerModal, closeCountryPickerModal] = useFlag();
   const [isConfirmModalOpen, openConfirmModal, closeConfirmModal] = useFlag();
@@ -138,10 +131,9 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   const [isChannelPickerModalOpen, openChannelPickerModal, closeChannelPickerModal] = useFlag();
 
   const TYPE_OPTIONS: TypeOption[] = [{
-    name: 'Premium.Title',
+    name: 'TelegramPremium',
     text: 'BoostingWinnersRandomly',
     value: 'premium_giveaway',
-    img: GiftBlueRound,
     actions: 'createPremiumGiveaway',
     isLink: true,
     onClickAction: () => {
@@ -154,16 +146,15 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
       name: 'TelegramStars',
       text: 'BoostingWinnersRandomly',
       value: 'stars_giveaway',
-      img: GiftStar,
       actions: 'createStarsGiveaway',
       isLink: false,
     });
   }
 
-  const [customExpireDate, setCustomExpireDate] = useState<number>(Date.now() + DEFAULT_CUSTOM_EXPIRE_DATE);
-  const [isHeaderHidden, setHeaderHidden] = useState(true);
+  const [customExpireDate, setCustomExpireDate] = useState<number>(() => Date.now() + DEFAULT_CUSTOM_EXPIRE_DATE);
+  const [isHeaderHidden, setIsHeaderHidden] = useState(true);
   const [selectedRandomUserCount, setSelectedRandomUserCount] = useState<number>(DEFAULT_BOOST_COUNT);
-  const [selectedGiveawayOption, setGiveawayOption] = useState<ApiGiveawayType>(TYPE_OPTIONS[0].value);
+  const [selectedGiveawayOption, setSelectedGiveawayOption] = useState<ApiGiveawayType>(TYPE_OPTIONS[0].value);
   const [selectedStarOption, setSelectedStarOption] = useState<ApiStarGiveawayOption | undefined>();
   const [selectedSubscriberOption, setSelectedSubscriberOption] = useState<SubscribersType>('all');
   const [selectedMonthOption, setSelectedMonthOption] = useState<number | undefined>();
@@ -181,7 +172,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   const isPremiumGiveaway = selectedGiveawayOption === 'premium_giveaway';
   const isStarsGiveaway = selectedGiveawayOption === 'stars_giveaway';
   const selectedUserCount = isPremiumGiveaway
-  && !selectedUserIds.length ? selectedRandomUserCount : selectedUserIds.length;
+    && !selectedUserIds.length ? selectedRandomUserCount : selectedUserIds.length;
   const boostQuantity = selectedUserCount * giveawayBoostPerPremiumLimit;
   const boostStarsQuantity = selectedStarOption?.yearlyBoosts;
 
@@ -190,19 +181,28 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
       value: 'all',
       label: lang(isChannel ? 'BoostingAllSubscribers' : 'BoostingAllMembers'),
       subLabel: selectedCountryIds && selectedCountryIds.length > 0
-        ? lang('Giveaway.ReceiverType.Countries', selectedCountryIds.length)
+        ? lang(
+          'GiveawayReceiverTypeCountries',
+          { count: selectedCountryIds.length },
+          { pluralValue: selectedCountryIds.length },
+        )
         : lang('BoostingFromAllCountries'),
     },
     {
       value: 'new',
       label: lang(isChannel ? 'BoostingNewSubscribers' : 'BoostingNewMembers'),
       subLabel: selectedCountryIds && selectedCountryIds.length > 0
-        ? lang('Giveaway.ReceiverType.Countries', selectedCountryIds.length)
+        ? lang(
+          'GiveawayReceiverTypeCountries',
+          { count: selectedCountryIds.length },
+          { pluralValue: selectedCountryIds.length },
+        )
         : lang('BoostingFromAllCountries'),
     },
   ], [isChannel, lang, selectedCountryIds]);
 
-  const monthQuantity = lang('Months', selectedMonthOption);
+  const monthQuantity = selectedMonthOption === undefined
+    ? '' : lang('Months', { count: selectedMonthOption }, { pluralValue: selectedMonthOption });
   const isStarsPrepaidGiveaway = prepaidGiveaway?.type === 'starsGiveaway';
   const isPremiumPrepaidGiveaway = prepaidGiveaway?.type === 'giveaway';
 
@@ -217,7 +217,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   }, [dataStarsPrepaidGiveaway, starsGiftOptions, isStarsPrepaidGiveaway]);
 
   const filteredGifts = useMemo(() => {
-    return gifts?.filter((gift) => gift.users === selectedUserCount);
+    return gifts?.filter((gift) => gift.users === selectedUserCount && gift.currency !== STARS_CURRENCY_CODE);
   }, [gifts, selectedUserCount]);
 
   const fullMonthlyAmount = useMemo(() => {
@@ -229,12 +229,19 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   }, [filteredGifts]);
 
   const userCountOptions = useMemo(() => {
-    return unique((gifts?.map((winner) => winner.users) || [])).sort((a, b) => a - b);
+    return unique((gifts?.filter((gift) => gift.currency !== STARS_CURRENCY_CODE)
+      ?.map((winner) => winner.users) || [])).sort((a, b) => a - b);
   }, [gifts]);
 
   const winnerCountOptions = useMemo(() => {
     return unique((selectedStarOption?.winners?.map((winner) => winner.users) || [])).sort((a, b) => a - b);
   }, [selectedStarOption]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsHeaderHidden(true);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && gifts?.length && !isStarsPrepaidGiveaway) {
@@ -379,19 +386,19 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
     setSelectedRandomUserCount(newValue);
   });
 
-  const handlePrizeDescriptionChange = useLastCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handlePrizeDescriptionChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setPrizeDescription(e.target.value);
   });
 
   const userNames = useMemo(() => {
     const usersById = getGlobal().users.byId;
-    return selectedUserIds?.map((userId) => getUserFullName(usersById[userId])).join(', ');
-  }, [selectedUserIds]);
+    return selectedUserIds?.map((userId) => getUserFullName(lang, usersById[userId])).join(', ');
+  }, [selectedUserIds, lang]);
 
   function handleScroll(e: React.UIEvent<HTMLDivElement>) {
     const { scrollTop } = e.currentTarget;
 
-    setHeaderHidden(scrollTop <= 150);
+    setIsHeaderHidden(scrollTop <= 150);
   }
 
   const handleChangeSubscriberOption = useLastCallback((value) => {
@@ -399,7 +406,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   });
 
   const handleChangeTypeOption = useLastCallback((value: ApiGiveawayType) => {
-    setGiveawayOption(value);
+    setSelectedGiveawayOption(value);
     setSelectedUserIds([]);
     setSelectedRandomUserCount(DEFAULT_BOOST_COUNT);
   });
@@ -413,23 +420,30 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
     setSelectedCountryIds(value);
   });
 
+  const handleCountrySelectionLimit = useLastCallback((selectionLimit: number) => {
+    showNotification({
+      message: {
+        key: 'GiveawayCountryLimit',
+        variables: { count: selectionLimit },
+        options: {
+          pluralValue: selectionLimit,
+          withNodes: true,
+          withMarkdown: true,
+          renderTextFilters: ['br', 'links'],
+        },
+      },
+    });
+  });
+
   const handleSelectedUserIdsChange = useLastCallback((newSelectedIds: string[]) => {
     setSelectedUserIds(newSelectedIds);
     if (!newSelectedIds.length) {
-      setGiveawayOption('premium_giveaway');
+      setSelectedGiveawayOption('premium_giveaway');
     }
   });
 
   const handleSelectedChannelIdsChange = useLastCallback((newSelectedIds: string[]) => {
     setSelectedChannelIds(newSelectedIds);
-  });
-
-  const handleShouldShowWinnersChange = useLastCallback((e: ChangeEvent<HTMLInputElement>) => {
-    setShouldShowWinners(e.target.checked);
-  });
-
-  const handleShouldShowPrizesChange = useLastCallback((e: ChangeEvent<HTMLInputElement>) => {
-    setShouldShowPrizes(e.target.checked);
   });
 
   const onClickActionHandler = useLastCallback(() => {
@@ -450,7 +464,6 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
               name={option.name}
               text={option.text}
               option={option.value}
-              img={option.img}
               onChange={handleChangeTypeOption}
               checked={selectedGiveawayOption === option.value}
               isLink={option.isLink}
@@ -488,7 +501,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
             isGiveaway
             key={gift.months}
             option={gift}
-            fullMonthlyAmount={fullMonthlyAmount!}
+            fullMonthlyAmount={fullMonthlyAmount}
             checked={gift.months === selectedMonthOption}
             onChange={setSelectedMonthOption}
           />
@@ -498,18 +511,11 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   }
 
   function renderPremiumFeaturesLink() {
-    const info = lang('GiftPremiumListFeaturesAndTerms');
-    const parts = info.match(/([^*]*)\*([^*]+)\*(.*)/);
-
-    if (!parts || parts.length < 4) {
-      return undefined;
-    }
-
     return (
       <p className={styles.premiumFeatures}>
-        {parts[1]}
-        <Link isPrimary onClick={handlePremiumClick}>{parts[2]}</Link>
-        {parts[3]}
+        {lang('GiftPremiumFeaturesTerms', {
+          link: <Link isPrimary onClick={handlePremiumClick}>{lang('GiftPremiumFeaturesTermsLink')}</Link>,
+        }, { withNodes: true })}
       </p>
     );
   }
@@ -545,8 +551,9 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
           >
             <GroupChatInfo
               chatId={chatId!}
-              status={lang(isChannel ? 'BoostingChannelWillReceiveBoost'
-                : 'BoostingGroupWillReceiveBoost', boostQuantity || boostStarsQuantity, 'i')}
+              status={lang(isChannel ? 'BoostingChannelWillReceiveBoost' : 'BoostingGroupWillReceiveBoost', {
+                count: boostQuantity || boostStarsQuantity || 0,
+              }, { pluralValue: boostQuantity || boostStarsQuantity || 0 })}
             />
           </ListItem>
 
@@ -556,7 +563,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
                 ripple
                 key={channelId}
                 className="chat-item-clickable contact-list-item"
-                /* eslint-disable-next-line react/jsx-no-bind */
+
                 onClick={() => deleteParticipantsHandler(channelId)}
                 rightElement={(<Icon name="close" className={styles.removeChannel} />)}
               >
@@ -589,7 +596,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
         </div>
 
         <div className={styles.subscription}>
-          {renderText(lang(isChannel ? 'BoostGift.LimitSubscribersInfo' : 'lng_giveaway_users_about_group'))}
+          {renderText(lang(isChannel ? 'BoostGiftLimitSubscribersInfo' : 'GiveawayUsersAboutGroup'))}
         </div>
 
         <div className={styles.section}>
@@ -601,7 +608,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
             <Switcher
               label={lang('BoostingGiveawayAdditionalPrizes')}
               checked={shouldShowPrizes}
-              onChange={handleShouldShowPrizesChange}
+              onCheck={setShouldShowPrizes}
             />
           </div>
 
@@ -623,17 +630,15 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
         {shouldShowPrizes ? (
           !isStarsGiveaway && !isStarsPrepaidGiveaway ? (
             <div className={styles.subscription}>
-              {prizeDescription?.length ? renderText(lang('BoostingGiveawayAdditionPrizeCountNameHint',
-                dataPrepaidGiveaway
-                  ? [dataPrepaidGiveaway.quantity, prizeDescription, monthQuantity]
-                  : [selectedUserCount, prizeDescription, monthQuantity],
-                undefined,
-                selectedMonthOption), ['simple_markdown']) : renderText(lang('BoostingGiveawayAdditionPrizeCountHint',
-                dataPrepaidGiveaway
-                  ? [dataPrepaidGiveaway.quantity, monthQuantity]
-                  : [selectedUserCount, monthQuantity],
-                undefined,
-                selectedMonthOption), ['simple_markdown'])}
+              {prizeDescription?.length ? lang('BoostingGiveawayAdditionPrizeCountNameHint', {
+                count: dataPrepaidGiveaway?.quantity ?? selectedUserCount,
+                prize: prizeDescription,
+                duration: monthQuantity,
+              }, { pluralValue: selectedMonthOption ?? 0, withNodes: true, withMarkdown: true })
+                : lang('BoostingGiveawayAdditionPrizeCountHint', {
+                  count: dataPrepaidGiveaway?.quantity ?? selectedUserCount,
+                  duration: monthQuantity,
+                }, { pluralValue: selectedMonthOption ?? 0, withNodes: true, withMarkdown: true })}
             </div>
           ) : undefined
         ) : (
@@ -651,7 +656,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
             <Switcher
               label={lang('BoostingGiveawayAdditionalPrizes')}
               checked={shouldShowWinners}
-              onChange={handleShouldShowWinnersChange}
+              onCheck={setShouldShowWinners}
             />
           </div>
         </div>
@@ -668,15 +673,15 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
           </h2>
 
           <Button
-            ariaLabel={lang('BoostGift.DateEnds')}
+            ariaLabel={lang('BoostGiftDateEnds')}
             className={buildClassName(styles.dateButton, 'expire-limit')}
             isText
             onClick={openCalendar}
           >
             <h3 className={styles.title}>
-              {lang('BoostGift.DateEnds')}
+              {lang('BoostGiftDateEnds')}
             </h3>
-            {formatDateTimeToString(customExpireDate, lang.code)}
+            {formatDateTime(lang, new Date(customExpireDate), { date: 'short', time: 'long' })}
           </Button>
         </div>
       </>
@@ -690,18 +695,12 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
       isOpen={isOpen}
       dialogRef={dialogRef}
       onEnter={(dataPrepaidGiveaway || dataStarsPrepaidGiveaway) ? openConfirmModal : handleClick}
+      hasAbsoluteCloseButton
     >
-      <div className={styles.main} onScroll={handleScroll}>
-        <Button
-          round
-          size="smaller"
-          className={styles.closeButton}
-          color="translucent"
-          onClick={handleClose}
-          ariaLabel={lang('Close')}
-        >
-          <Icon name="close" />
-        </Button>
+      <div
+        className={buildClassName(styles.main, !isHeaderHidden && styles.withHeader, 'custom-scroll')}
+        onScroll={handleScroll}
+      >
         <img className={styles.logo} src={PremiumLogo} alt="" draggable={false} />
         <h2 className={styles.headerText}>
           {renderText(lang('BoostingBoostsViaGifts'))}
@@ -709,40 +708,44 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
         <div className={styles.description}>
           {renderText(lang(isChannel ? 'BoostingGetMoreBoost' : 'BoostingGetMoreBoostsGroup'))}
         </div>
-        <div className={buildClassName(styles.header, isHeaderHidden && styles.hiddenHeader)}>
-          <h2 className={styles.premiumHeaderText}>
-            {lang('BoostingBoostsViaGifts')}
-          </h2>
-        </div>
         {(dataPrepaidGiveaway || dataStarsPrepaidGiveaway) ? (
-          <div className={styles.status}>
-            <div>
-              {dataStarsPrepaidGiveaway ? (
-                <img className={styles.prepaidImg} src={GiftStar} alt="" />
-              ) : (
-                <img className={styles.prepaidImg} src={GIVEAWAY_IMG_LIST[dataPrepaidGiveaway!.months]} alt="" />
-              )}
-            </div>
-            <div className={styles.info}>
-              <h3 className={styles.title}>
-                {dataStarsPrepaidGiveaway ? lang('Giveaway.Stars.Prepaid.Title', dataStarsPrepaidGiveaway?.stars)
-                  : lang('BoostingTelegramPremiumCountPlural', dataPrepaidGiveaway!.quantity)}
-              </h3>
-              <p className={styles.month}>
-                {dataStarsPrepaidGiveaway ? lang('Giveaway.Stars.Prepaid.Desc', dataStarsPrepaidGiveaway?.quantity)
-                  : lang('PrepaidGiveawayMonths', dataPrepaidGiveaway?.months)}
-              </p>
-            </div>
-            <div className={styles.quantity}>
-              <div className={buildClassName(styles.floatingBadge, styles.floatingBadgeColor)}>
-                <Icon name="boost" className={styles.floatingBadgeIcon} />
-                <div className={styles.floatingBadgeValue} dir={lang.isRtl ? 'rtl' : undefined}>
-                  {dataStarsPrepaidGiveaway ? dataStarsPrepaidGiveaway?.boosts
-                    : dataPrepaidGiveaway!.quantity * (giveawayBoostPerPremiumLimit ?? GIVEAWAY_BOOST_PER_PREMIUM)}
-                </div>
-              </div>
-            </div>
-          </div>
+          <ListItem
+            className={styles.prepaidGiveaway}
+            icon={dataStarsPrepaidGiveaway ? 'star' : 'gift-filled'}
+            iconClassName={styles.prepaidIcon}
+            iconBg={dataStarsPrepaidGiveaway ? 'orange'
+              : GIVEAWAY_COLOR_BY_MONTH[dataPrepaidGiveaway!.months] || 'green'}
+            multiline
+            isStatic
+            rightElement={(
+              <BadgeButton className={styles.boostBadge}>
+                <Icon name="boost" className="in-text-icon" />
+                {dataStarsPrepaidGiveaway ? dataStarsPrepaidGiveaway.boosts
+                  : dataPrepaidGiveaway!.quantity * giveawayBoostPerPremiumLimit}
+              </BadgeButton>
+            )}
+          >
+            <span className="title list-item-ellipsis">
+              {dataStarsPrepaidGiveaway ? lang('GiveawayStarsPrepaidTitle', { count: dataStarsPrepaidGiveaway.stars })
+                : lang(
+                  'BoostingTelegramPremiumCountPlural',
+                  { count: dataPrepaidGiveaway!.quantity },
+                  { pluralValue: dataPrepaidGiveaway!.quantity },
+                )}
+            </span>
+            <span className="subtitle">
+              {dataStarsPrepaidGiveaway ? lang(
+                'GiveawayStarsPrepaidDesc',
+                { count: dataStarsPrepaidGiveaway.quantity },
+                { pluralValue: dataStarsPrepaidGiveaway.quantity },
+              )
+                : lang(
+                  'PrepaidGiveawayMonths',
+                  { count: dataPrepaidGiveaway!.months },
+                  { pluralValue: dataPrepaidGiveaway!.months },
+                )}
+            </span>
+          </ListItem>
         ) : (
           <div className={buildClassName(styles.section, styles.types)}>
             {renderTypeOptions()}
@@ -804,7 +807,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
                 </div>
 
                 <div className={buildClassName(styles.subscription, styles.starSubscription)}>
-                  {renderText(lang('BoostGift.Stars.Info'))}
+                  {renderText(lang('BoostGiftStarsInfo'))}
                 </div>
 
                 <div className={styles.section}>
@@ -856,6 +859,11 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
           </div>
         )}
       </div>
+      <div className={buildClassName(styles.header, isHeaderHidden && styles.hiddenHeader)}>
+        <h2 className={styles.premiumHeaderText}>
+          {lang('BoostingBoostsViaGifts')}
+        </h2>
+      </div>
       <CalendarModal
         isOpen={isCalendarOpened}
         isFutureMode
@@ -870,7 +878,10 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
         onClose={closeCountryPickerModal}
         countryList={countryList}
         onSubmit={handleSetCountriesListChange}
+        initialSelectedCountryIds={selectedCountryIds}
         selectionLimit={countrySelectionLimit}
+        title={lang('BoostingSelectCountry')}
+        onSelectionLimit={handleCountrySelectionLimit}
       />
       <GiveawayUserPickerModal
         isOpen={isUserPickerModalOpen}
@@ -900,7 +911,7 @@ const GiveawayModal: FC<OwnProps & StateProps> = ({
   );
 };
 
-export default memo(withGlobal<OwnProps>((global): StateProps => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const {
     giveawayModal,
   } = selectTabState(global);
@@ -913,10 +924,10 @@ export default memo(withGlobal<OwnProps>((global): StateProps => {
     gifts: giveawayModal?.gifts,
     selectedMemberList: giveawayModal?.selectedMemberIds,
     selectedChannelList: giveawayModal?.selectedChannelIds,
-    giveawayBoostPerPremiumLimit: global.appConfig?.giveawayBoostsPerPremium,
-    isStarsGiftEnabled: global.appConfig?.isStarsGiftEnabled,
-    userSelectionLimit: global.appConfig?.giveawayAddPeersMax,
-    countrySelectionLimit: global.appConfig?.giveawayCountriesMax,
+    giveawayBoostPerPremiumLimit: global.appConfig.giveawayBoostsPerPremium,
+    isStarsGiftEnabled: global.appConfig.isStarsGiftEnabled,
+    userSelectionLimit: global.appConfig.giveawayAddPeersMax,
+    countrySelectionLimit: global.appConfig.giveawayCountriesMax,
     countryList: global.countryList.general,
     prepaidGiveaway: giveawayModal?.prepaidGiveaway,
     isChannel,

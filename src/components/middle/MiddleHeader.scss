@@ -1,48 +1,82 @@
 @use "../../styles/mixins";
 
-@mixin mobile-header-styles() {
-  .AudioPlayer {
-    @include mixins.header-mobile;
+.MiddleHeader {
+  --header-transform-transition: transform var(--layer-transition);
 
-    flex-direction: row;
-    margin-top: 0;
-    padding: 0.25rem 0.5rem;
+  position: absolute;
+  z-index: var(--z-middle-header);
+  top: 0;
+  right: 0;
+  left: 0;
 
-    &-content {
-      padding: 0 0.5rem;
-      flex-grow: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+
+  width: calc(100% - var(--middle-panel-inline-padding) * 2);
+  max-width: calc(var(--messages-container-width) - var(--middle-panel-inline-padding) * 2);
+  height: var(--middle-header-height);
+  margin: calc(var(--middle-panel-inline-padding) + var(--middle-header-player-height, 0px)) auto 0;
+  padding-top: 0.25rem;
+  padding-right: max(0.25rem, env(safe-area-inset-right));
+  padding-bottom: 0.25rem;
+  padding-left: max(0.25rem, env(safe-area-inset-left));
+  border-radius: 2rem;
+
+  @include mixins.glass-surface;
+
+  /* stylelint-disable plugin/no-low-performance-animation-properties */
+  transition:
+    var(--header-transform-transition),
+    margin-top var(--top-stack-transition),
+    box-shadow 200ms ease-in-out;
+  /* stylelint-enable plugin/no-low-performance-animation-properties */
+
+  // The glass, shadow and content fade out while the middle search capsule covers the header. They fade
+  // separately, as opacity on the header would cut its glass off from the backdrop. Faded content turns hidden
+  // once the fade ends, which takes its controls out of keyboard focus.
+  &::before,
+  > .Transition,
+  > .header-tools {
+    transition: opacity 200ms ease-in-out, visibility 200ms;
+  }
+
+  &.search-active {
+    box-shadow: none;
+
+    &::before,
+    > .Transition,
+    > .header-tools {
+      visibility: hidden;
+      opacity: 0;
     }
 
-    > .Button, > .playback-rate-menu {
-      margin: -0.0625rem 0 0;
+    // An opaque fill stays under the capsule, as two opaque fills fading in opposite directions show the chat
+    // through the pill midway
+    body.no-glass-effect &::before {
+      visibility: visible;
+      opacity: 1;
     }
 
-    > .player-close {
-      margin-left: auto;
+    @supports not (backdrop-filter: blur(0)) {
+      &::before {
+        visibility: visible;
+        opacity: 1;
+      }
     }
   }
-}
 
-.MiddleHeader {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  box-shadow: 0 2px 2px var(--color-light-shadow);
-  background: var(--color-background);
-  position: relative;
-  z-index: var(--z-middle-header);
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
-  padding-left: max(1.4375rem, env(safe-area-inset-left));
-  padding-right: max(0.8125rem, env(safe-area-inset-right));
-  flex-shrink: 0;
-  height: 3.5rem;
+  body.no-page-transitions & {
+    &,
+    &::before,
+    > .Transition,
+    > .header-tools {
+      transition: none !important;
+    }
+  }
 
-  @media (max-width: 600px) {
-    position: relative;
-
-    padding-left: max(0.5rem, env(safe-area-inset-left));
-    padding-right: max(0.5rem, env(safe-area-inset-right));
+  body.no-right-column-animations & {
+    --header-transform-transition: transform 0s;
   }
 
   .Transition {
@@ -59,82 +93,63 @@
   }
 
   .back-button {
-    margin-left: -0.5rem;
-    margin-right: 0.5rem;
     position: relative;
-
-    @media (max-width: 600px) {
-      margin-left: 0;
-    }
+    margin-right: 0.5rem;
 
     .unread-count {
-      min-width: 1.25rem;
-      height: 1.25rem;
-      padding: 0 0.375rem;
-      border-radius: 0.625rem;
-      font-size: 0.75rem;
-      line-height: 1.25rem;
-      font-weight: 500;
-      text-align: center;
+      pointer-events: none;
 
       position: absolute;
-      top: -0.25rem;
+      top: 0;
       right: -0.5rem;
 
-      background: var(--color-gray);
+      min-width: 1.25rem;
+      height: 1rem;
+      padding: 0 0.375rem;
+      border-radius: 0.625rem;
+
+      font-size: 0.75rem;
+      font-weight: var(--font-weight-medium);
+      line-height: 1rem;
       color: white;
-      pointer-events: none;
+      text-align: center;
+
+      background: var(--color-badge-muted);
 
       &.active {
         background: var(--color-primary);
       }
     }
+
+    @media (max-width: 600px) {
+      margin-left: 0;
+    }
   }
 
   .chat-info-wrapper {
     flex-grow: 1;
-    overflow: hidden;
+    min-width: 0;
   }
 
   .header-tools {
+    z-index: 1;
+
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
+
     margin-left: auto;
-    flex-shrink: 0;
+
+    @include mixins.without-glass {
+      border-radius: 2rem;
+      background-color: var(--color-background);
+    }
 
     body.no-page-transitions & {
       &,
-      .AudioPlayer,
       .HeaderActions {
         transition: none !important;
-      }
-    }
-
-    body.no-right-column-animations & {
-      &,
-      .HeaderActions {
-        transition: none !important;
-      }
-    }
-
-    @media (min-width: 1276px) and (max-width: 1439px) {
-      .HeaderActions {
-        transform: translate3d(0, 0, 0);
-        transition: transform var(--layer-transition);
-
-        #Main.right-column-open & {
-          transform: translate3d(calc(var(--right-column-width) * -1), 0, 0);
-        }
-      }
-    }
-
-    @media (min-width: 1440px) {
-      transform: translate3d(0, 0, 0);
-      transition: transform var(--layer-transition);
-
-      #Main.right-column-open & {
-        transform: translate3d(calc(var(--right-column-width) * -1), 0, 0);
       }
     }
 
@@ -144,60 +159,28 @@
     }
   }
 
-  @media (min-width: 1276px) and (max-width: 1439px) {
-    &:not(.tools-stacked) .AudioPlayer {
-      opacity: 1;
-
-      #Main.right-column-open & {
-        opacity: 0;
-      }
-    }
-  }
-
-  &.tools-stacked .AudioPlayer {
-    @include mobile-header-styles();
-
-    @media (min-width: 1150px) {
-      #Main.right-column-open & {
-        padding-right: calc(0.5rem + var(--right-column-width));
-      }
-    }
-  }
-
-  &.tools-stacked.animated .AudioPlayer {
-    animation: fade-in var(--layer-transition) forwards;
-
-    body.no-page-transitions & {
-      animation: none;
-    }
-  }
-
   h3 {
-    font-weight: 500;
-    font-size: 1.125rem;
-    line-height: 1.375rem;
-    white-space: pre;
-    margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     unicode-bidi: plaintext;
+    overflow: hidden;
+
+    margin: 0;
+
+    font-size: 1.125rem;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.5rem;
+    text-overflow: ellipsis;
+    white-space: pre;
 
     body.is-ios &,
     body.is-macos & {
       font-size: 1.0625rem;
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
     }
 
     @media (max-width: 600px) {
-      display: block;
       overflow: hidden;
+      display: block;
       text-overflow: ellipsis;
-    }
-
-    @media (min-width: 1275px) {
-      #Main.right-column-open & {
-        max-width: calc(100% - var(--right-column-width));
-      }
     }
   }
 
@@ -205,19 +188,15 @@
     cursor: var(--custom-cursor, pointer);
     display: flex;
     align-items: center;
-    // Space for unread story circle
-    padding: 0.0625rem 0 0.0625rem 0.0625rem;
-
-    @media (max-width: 600px) {
-      user-select: none;
-    }
+    padding-block: 0.0625rem;
 
     .info {
       display: flex;
       flex-direction: column;
-      justify-content: center;
       flex-grow: 1;
-      overflow: hidden;
+      justify-content: center;
+
+      min-width: 0;
     }
 
     .title {
@@ -232,39 +211,31 @@
       }
     }
 
+    // Cuts a 2px gap around the overlay avatar (2.5rem, 2.125rem to the right) out of the saved messages avatar, so the
+    // glass shows through instead of an opaque ring
     .saved-dialog-avatar {
       position: absolute;
+
+      @include mixins.with-glass {
+        mask-image: radial-gradient(circle at 3.375rem 50%, transparent 1.375rem, #000 calc(1.375rem + 0.5px));
+      }
     }
 
     .overlay-avatar {
       margin-left: 2.125rem;
+
       .inner {
-        outline: 2px solid var(--color-background);
+        @include mixins.without-glass {
+          outline: 2px solid var(--color-background);
+        }
       }
     }
 
     .status,
     .typing-status {
-      display: inline;
+      position: relative;
+      top: -0.0625rem;
       unicode-bidi: plaintext;
-
-      @media (min-width: 1275px) {
-        #Main.right-column-open & {
-          max-width: calc(100% - var(--right-column-width));
-        }
-      }
-    }
-
-    .user-status {
-      unicode-bidi: plaintext;
-      overflow: hidden;
-      text-overflow: ellipsis;
-
-      @media (min-width: 1275px) {
-        #Main.right-column-open & {
-          max-width: calc(100% - var(--right-column-width));
-        }
-      }
     }
 
     .custom-emoji {
@@ -279,19 +250,28 @@
     .message-count-transition {
       height: 1.125rem;
     }
+
+    @media (max-width: 600px) {
+      user-select: none;
+    }
   }
 
-  .ChatInfo .Avatar, .topic-header-icon {
-    // TODO For some reason webpack imports `Audio.scss` second time when loading calls bundle
+  .ChatInfo .Avatar {
+    // TODO For some reason `Audio.scss` is imported a second time when loading calls bundle
     width: 2.5rem !important;
     height: 2.5rem !important;
-
     margin-right: 0.625rem;
   }
 
   .topic-header-icon {
-    --custom-emoji-size: 2.25rem;
-    font-size: 2.25rem;
+    --custom-emoji-size: 2.125rem;
+
+    width: 2.125rem !important;
+    height: 2.125rem !important;
+    margin-right: 0.625rem;
+    margin-left: 0.25rem;
+
+    font-size: 2.125rem;
 
     .emoji-small {
       width: 1.25rem;
@@ -303,7 +283,7 @@
     }
 
     &.general-forum-icon {
-      color: var(--color-text-secondary);
+      @include mixins.glass-text-color(var(--color-text-secondary));
     }
   }
 
@@ -311,23 +291,27 @@
     font-size: 1.0625rem;
   }
 
-  .status,
-  .typing-status {
-    font-size: 0.875rem;
-    line-height: 1.125rem;
-    margin: 0;
-    color: var(--color-text-secondary);
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    display: inline-block;
-
-    .ellipsis {
-      display: inline-flex;
-    }
+  .status {
+    @include mixins.glass-text-color(var(--color-text-secondary));
 
     &.online {
       color: var(--color-primary);
+    }
+  }
+
+  .status,
+  .typing-status {
+    overflow: hidden;
+
+    margin: 0;
+
+    font-size: 0.875rem;
+    line-height: 1.125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    .ellipsis {
+      display: inline-flex;
     }
 
     .font-emoji {
@@ -335,17 +319,13 @@
     }
   }
 
-  .Button.smaller {
-    width: 2.5rem;
-    height: 2.5rem;
-  }
-
   .HeaderActions {
-    flex-shrink: 0;
-    margin-left: auto;
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
+
+    margin-left: auto;
 
     .Button {
       margin-left: 0.25rem;
@@ -369,37 +349,45 @@
 
     .badge {
       position: absolute;
+      top: 0;
+      right: 0;
+
+      flex-shrink: 0;
+
       min-width: 1rem;
       height: 1rem;
-      background: var(--color-primary);
       border-radius: 0.5rem;
-      color: white;
+
       font-size: 0.75rem;
+      font-weight: var(--font-weight-medium);
       line-height: 1rem;
-      font-weight: 500;
+      color: white;
       text-align: center;
-      flex-shrink: 0;
-      right: 0;
-      top: 0;
+
+      background: var(--color-primary);
     }
   }
 
-  @media (max-width: 600px) {
-    @include mobile-header-styles();
-  }
-
-  body.is-electron.is-macos & {
-    -webkit-app-region: drag;
-  }
-
-  body.is-electron.is-macos #Main:not(.left-column-open):not(.is-fullscreen) & {
+  body.is-tauri.is-macos #Main:not(.left-column-open):not(.is-fullscreen) & {
     @media (max-width: 925px) {
-      padding-left: 5rem;
+      padding-left: var(--window-controls-width);
 
       .back-button {
         margin-left: -0.5rem;
       }
     }
+  }
+
+  @media (min-width: 1276px) {
+    width: calc(100% - var(--right-column-width) - var(--middle-panel-inline-padding) * 2);
+    #Main.right-column-open & {
+      transform: translate3d(calc(var(--right-column-width) / -2), 0, 0);
+    }
+  }
+
+  @media (max-width: 600px) {
+    padding-right: max(0.5rem, env(safe-area-inset-right));
+    padding-left: max(0.5rem, env(safe-area-inset-left));
   }
 }
 

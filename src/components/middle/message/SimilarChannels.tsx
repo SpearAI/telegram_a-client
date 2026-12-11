@@ -1,24 +1,26 @@
-import React, {
+import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
-import type { ApiChat } from '../../../api/types';
+import type { ApiChat, ApiChatFullInfo } from '../../../api/types';
 
 import {
   selectChat,
+  selectChatFullInfo,
   selectIsCurrentUserPremium,
   selectSimilarChannelIds,
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import { formatIntegerCompact } from '../../../util/textFormat';
+import { getServerTime } from '../../../util/serverTime';
+import { formatIntegerCompact } from '../../../util/text/textFormat';
 
 import useTimeout from '../../../hooks/schedulers/useTimeout';
 import useAverageColor from '../../../hooks/useAverageColor';
 import useFlag from '../../../hooks/useFlag';
 import useHorizontalScroll from '../../../hooks/useHorizontalScroll';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import Avatar from '../../common/Avatar';
 import Icon from '../../common/icons/Icon';
@@ -29,8 +31,10 @@ import styles from './SimilarChannels.module.scss';
 
 const DEFAULT_BADGE_COLOR = '#3C3C4399';
 const SHOW_CHANNELS_NUMBER = 10;
+const ANIMATION_DURATION = 150;
 const MIN_SKELETON_DELAY = 300;
 const MAX_SKELETON_DELAY = 2000;
+const AUTO_EXPAND_TIME = 10; // Seconds from joining
 
 type OwnProps = {
   chatId: string;
@@ -38,24 +42,37 @@ type OwnProps = {
 
 type StateProps = {
   similarChannelIds?: string[];
-  shouldShowInChat?: boolean;
-  count: number;
+  isExpanded?: boolean;
+  count?: number;
   isCurrentUserPremium: boolean;
+  channelJoinInfo?: ApiChatFullInfo['joinInfo'];
 };
 
 const SimilarChannels = ({
   chatId,
   similarChannelIds,
-  shouldShowInChat,
+  isExpanded,
   count,
   isCurrentUserPremium,
+  channelJoinInfo,
 }: StateProps & OwnProps) => {
-  const lang = useOldLang();
   const { toggleChannelRecommendations, loadChannelRecommendations } = getActions();
+
+  const lang = useLang();
+
   const [isShowing, markShowing, markNotShowing] = useFlag(false);
   const [isHiding, markHiding, markNotHiding] = useFlag(false);
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+
+  const ref = useRef<HTMLDivElement>();
+
+  const ignoreAutoScrollRef = useRef(false);
+  const wasExpandedRef = useRef(false);
+  const wasClosedManuallyRef = useRef(false);
+
+  useEffect(() => {
+    wasClosedManuallyRef.current = false;
+  }, [chatId]);
+
   const similarChannels = useMemo(() => {
     if (!similarChannelIds) {
       return undefined;
@@ -65,17 +82,18 @@ const SimilarChannels = ({
     return similarChannelIds.map((id) => selectChat(global, id)).filter(Boolean);
   }, [similarChannelIds]);
   // Show skeleton while loading similar channels
-  const [shoulRenderSkeleton, setShoulRenderSkeleton] = useState(!similarChannelIds);
+  const [shouldRenderSkeleton, setShouldRenderSkeleton] = useState(false);
   const firstSimilarChannels = useMemo(() => similarChannels?.slice(0, SHOW_CHANNELS_NUMBER), [similarChannels]);
   const areSimilarChannelsPresent = Boolean(firstSimilarChannels?.length);
 
-  useHorizontalScroll(ref, !areSimilarChannelsPresent || !shouldShowInChat || shoulRenderSkeleton, true);
   const isAnimating = isHiding || isShowing;
   const shouldRenderChannels = Boolean(
-    !shoulRenderSkeleton
-      && (shouldShowInChat || isAnimating)
-      && areSimilarChannelsPresent,
+    !shouldRenderSkeleton
+    && (isExpanded || isAnimating)
+    && areSimilarChannelsPresent,
   );
+
+  useHorizontalScroll(ref, !shouldRenderChannels, true);
 
   useEffect(() => {
     if (!similarChannelIds) {
@@ -83,45 +101,63 @@ const SimilarChannels = ({
     }
   }, [chatId, similarChannelIds]);
 
-  useTimeout(() => setShoulRenderSkeleton(false), MAX_SKELETON_DELAY);
+  useTimeout(() => setShouldRenderSkeleton(false), MAX_SKELETON_DELAY);
 
   useEffect(() => {
-    if (shoulRenderSkeleton && similarChannels && shouldShowInChat) {
+    if (shouldRenderSkeleton && similarChannels && isExpanded) {
       const id = setTimeout(() => {
-        setShoulRenderSkeleton(false);
+        setShouldRenderSkeleton(false);
       }, MIN_SKELETON_DELAY);
 
       return () => clearTimeout(id);
     }
 
     return undefined;
-  }, [similarChannels, shouldShowInChat, shoulRenderSkeleton]);
+  }, [similarChannels, isExpanded, shouldRenderSkeleton]);
 
-  const handleToggle = useLastCallback(() => {
-    toggleChannelRecommendations({ chatId });
-    if (shouldShowInChat) {
-      markNotShowing();
-      markHiding();
-    } else {
+  useEffect(() => {
+    if (isExpanded) {
+      wasExpandedRef.current = true;
       markShowing();
       markNotHiding();
+      setShouldRenderSkeleton(!similarChannelIds);
+      if (!ignoreAutoScrollRef.current) {
+        setTimeout(() => {
+          ref.current?.scrollIntoView({ behavior: 'smooth' });
+        }, ANIMATION_DURATION);
+      }
+    } else if (wasExpandedRef.current) {
+      markNotShowing();
+      markHiding();
     }
+  }, [isExpanded, similarChannelIds]);
+
+  const handleToggle = useLastCallback(() => {
+    if (isExpanded) {
+      wasClosedManuallyRef.current = true;
+    }
+    toggleChannelRecommendations({ chatId });
   });
+
+  useEffect(() => {
+    if (!channelJoinInfo?.joinedDate || isExpanded || wasClosedManuallyRef.current) return;
+    if (getServerTime() - channelJoinInfo.joinedDate <= AUTO_EXPAND_TIME) {
+      handleToggle();
+      ignoreAutoScrollRef.current = true;
+    }
+  }, [channelJoinInfo, isExpanded]);
+
+  if (!shouldRenderChannels && !shouldRenderSkeleton) {
+    return undefined;
+  }
 
   return (
     <div className={buildClassName(styles.root)}>
-      <div className="join-text">
-        <span
-          className={buildClassName(areSimilarChannelsPresent && styles.joinText)}
-          onClick={areSimilarChannelsPresent ? handleToggle : undefined}
-        >
-          {lang('ChannelJoined')}
-        </span>
-      </div>
-      {shoulRenderSkeleton && <Skeleton className={styles.skeleton} />}
+      {shouldRenderSkeleton && <Skeleton className={styles.skeleton} animation="wave" />}
       {shouldRenderChannels && (
         <div
           className={buildClassName(
+            styles.channelsWrapper,
             isShowing && styles.isAppearing,
             isHiding && styles.isHiding,
           )}
@@ -145,14 +181,13 @@ const SimilarChannels = ({
           </div>
           <div className={styles.inner}>
             <div className={styles.header}>
-              <span className={styles.title}>{lang('SimilarChannels')}</span>
+              <span className={styles.title}>{lang('SearchResultRecommendedChannels')}</span>
               <Button
                 className={styles.close}
                 color="translucent"
                 onClick={handleToggle}
-              >
-                <Icon name="close" />
-              </Button>
+                iconName="close"
+              />
             </div>
             <div ref={ref} className={buildClassName(styles.channelList, 'no-scrollbar')}>
               {firstSimilarChannels?.map((channel, i) => {
@@ -160,7 +195,7 @@ const SimilarChannels = ({
                   <MoreChannels
                     channel={channel}
                     chatId={chatId}
-                    channelsCount={count - SHOW_CHANNELS_NUMBER + 1}
+                    channelsCount={count! - SHOW_CHANNELS_NUMBER + 1}
                     isCurrentUserPremium={isCurrentUserPremium}
                   />
                 ) : (
@@ -178,13 +213,15 @@ const SimilarChannels = ({
 function SimilarChannel({ channel }: { channel: ApiChat }) {
   const { openChat } = getActions();
   const color = useAverageColor(channel, DEFAULT_BADGE_COLOR);
+  const lang = useLang();
 
   return (
     <div className={styles.item} onClick={() => openChat({ id: channel.id })}>
       <Avatar className={styles.avatar} key={channel.id} size="large" peer={channel} />
       <div style={`background: ${color}`} className={styles.badge}>
-        <i className={buildClassName(styles.icon, 'icon icon-user-filled')} />
-        <span className={styles.membersCount}>{formatIntegerCompact(channel?.membersCount || 0)}
+        <Icon name="user-filled" className={styles.icon} />
+        <span className={styles.membersCount}>
+          {formatIntegerCompact(lang, channel?.membersCount || 0)}
         </span>
       </div>
       <span className={styles.channelTitle}>{channel.title}</span>
@@ -204,7 +241,7 @@ function MoreChannels({
   isCurrentUserPremium: boolean;
 }) {
   const { openPremiumModal, openChatWithInfo } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const handleClickMore = () => {
     if (isCurrentUserPremium) {
@@ -230,7 +267,7 @@ function MoreChannels({
       </div>
       <div className={styles.badge}>
         <span className={styles.membersCount}>{`+${channelsCount}`}</span>
-        {!isCurrentUserPremium && <Icon name="lock-badge" className={styles.icon} />}
+        {!isCurrentUserPremium && <Icon name="lock-filled" className={styles.icon} />}
       </div>
       <span className={styles.channelTitle}>{lang('MoreSimilar')}</span>
     </div>
@@ -238,15 +275,17 @@ function MoreChannels({
 }
 
 export default memo(
-  withGlobal<OwnProps>((global, { chatId }): StateProps => {
-    const { similarChannelIds, shouldShowInChat, count } = selectSimilarChannelIds(global, chatId) || {};
+  withGlobal<OwnProps>((global, { chatId }): Complete<StateProps> => {
+    const { similarChannelIds, isExpanded, count } = selectSimilarChannelIds(global, chatId) || {};
     const isCurrentUserPremium = selectIsCurrentUserPremium(global);
+    const chatFullInfo = selectChatFullInfo(global, chatId);
 
     return {
       similarChannelIds,
-      shouldShowInChat,
+      isExpanded,
       count,
       isCurrentUserPremium,
+      channelJoinInfo: chatFullInfo?.joinInfo,
     };
   })(SimilarChannels),
 );

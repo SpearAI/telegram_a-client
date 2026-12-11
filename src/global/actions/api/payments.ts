@@ -1,22 +1,33 @@
-import type { ApiInputInvoiceStarGift, ApiRequestInputInvoice } from '../../../api/types';
-import type { ApiCredentials } from '../../../components/payment/PaymentModal';
 import type {
-  ActionReturnType, GlobalState, TabArgs,
+  ApiInputInvoice, ApiInputInvoicePremiumGiftStars, ApiInputInvoiceStarGift,
+  ApiInputInvoiceStarGiftAuctionBid, ApiInputInvoiceStarGiftResale,
+  ApiPaymentStatus, ApiRequestInputInvoice, ApiTypeCurrencyAmount,
+} from '../../../api/types';
+import type { ApiCredentials } from '../../../components/payment/PaymentModal';
+import type { RegularLangFnParameters } from '../../../util/localization';
+import type { RequiredGlobalActions } from '../../index';
+import type {
+  ActionReturnType, GlobalState, TabArgs, TabState,
 } from '../../types';
 import { PaymentStep } from '../../../types';
 
-import { DEBUG_PAYMENT_SMART_GLOCAL } from '../../../config';
+import { GIFT_PASSWORD_ERRORS, TON_CURRENCY_CODE, USD_CURRENCY_CODE } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
-import * as langProvider from '../../../util/oldLangProvider';
 import { getStripeError } from '../../../util/payments/stripe';
-import { buildQueryString } from '../../../util/requestQuery';
+import { getServerTime } from '../../../util/serverTime';
 import { extractCurrentThemeParams } from '../../../util/themeStyle';
 import { callApi } from '../../../api/gramjs';
+import { getStickerFromGift } from '../../../components/common/helpers/gifts';
 import { isChatChannel, isChatSuperGroup } from '../../helpers';
 import {
+  areCurrencyAmountsEqual,
+  buildStarsAmount,
   getRequestInputInvoice,
+  getRequestInputSavedStarGift,
 } from '../../helpers/payments';
-import { addActionHandler, getGlobal, setGlobal } from '../../index';
+import {
+  addActionHandler, getActions, getGlobal, setGlobal,
+} from '../../index';
 import {
   closeInvoice,
   openStarsTransactionFromReceipt,
@@ -34,17 +45,43 @@ import { updateTabState } from '../../reducers/tabs';
 import {
   selectChat,
   selectChatFullInfo,
+  selectIsCurrentUserFrozen,
+  selectPaymentCredentialsData,
   selectPaymentInputInvoice,
   selectPaymentRequestId,
   selectProviderPublicToken,
   selectProviderPublishableKey,
-  selectSmartGlocalCredentials,
   selectStarsPayment,
-  selectStripeCredentials,
   selectTabState,
 } from '../../selectors';
 
 const LOCAL_BOOST_COOLDOWN = 86400; // 24 hours
+const SMART_GLOCAL_DOMAIN = 'smart-glocal.com';
+const SMART_GLOCAL_TOKENIZE_PATH = '/cds/v1/tokenize/card';
+const CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
+
+function isValidSmartGlocalTokenizeUrl(tokenizeUrl: string) {
+  if (tokenizeUrl !== tokenizeUrl.trim()) {
+    return false;
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(tokenizeUrl);
+  } catch {
+    return false;
+  }
+
+  const { protocol, hostname, pathname, port, username, password } = parsedUrl;
+  const isSmartGlocalHost = hostname === SMART_GLOCAL_DOMAIN || hostname.endsWith(`.${SMART_GLOCAL_DOMAIN}`);
+
+  return protocol === 'https:'
+    && isSmartGlocalHost
+    && pathname === SMART_GLOCAL_TOKENIZE_PATH
+    && !port
+    && !username
+    && !password;
+}
 
 addActionHandler('validateRequestedInfo', (global, actions, payload): ActionReturnType => {
   const { requestInfo, saveInfo, tabId = getCurrentTabId() } = payload;
@@ -62,11 +99,33 @@ addActionHandler('validateRequestedInfo', (global, actions, payload): ActionRetu
   validateRequestedInfo(global, requestInputInvoice, requestInfo, saveInfo, tabId);
 });
 
-addActionHandler('openInvoice', async (global, actions, payload): Promise<void> => {
-  const { tabId = getCurrentTabId(), ...inputInvoice } = payload;
+export function notifyWebAppInvoiceClosed(
+  actions: RequiredGlobalActions,
+  invoiceState: { inputInvoice?: ApiInputInvoice; webAppKey?: string },
+  status: ApiPaymentStatus,
+  tabId: number,
+) {
+  const { inputInvoice, webAppKey } = invoiceState;
+  if (!webAppKey || inputInvoice?.type !== 'slug') return;
 
+  actions.sendWebAppEvent({
+    webAppKey,
+    event: { eventType: 'invoice_closed', eventData: { slug: inputInvoice.slug, status } },
+    tabId,
+  });
+}
+
+function getStarsPaymentFormId(starsPayment?: TabState['starsPayment']) {
+  return starsPayment?.form?.formId || starsPayment?.subscriptionInfo?.subscriptionFormId;
+}
+
+addActionHandler('openInvoice', async (global, actions, payload): Promise<void> => {
+  const { tabId = getCurrentTabId(), webAppKey, ...inputInvoice } = payload;
+
+  const { isPaymentFormLoading, payment, starsPayment } = selectTabState(global, tabId);
   const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
-  if (!requestInputInvoice) {
+  if (!requestInputInvoice || isPaymentFormLoading || payment.isPaymentModalOpen || starsPayment.inputInvoice) {
+    notifyWebAppInvoiceClosed(actions, { inputInvoice, webAppKey }, 'cancelled', tabId);
     return;
   }
 
@@ -76,11 +135,7 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
   setGlobal(global);
 
   const theme = extractCurrentThemeParams();
-  const form = await callApi('getPaymentForm', requestInputInvoice, theme);
-
-  if (!form) {
-    return;
-  }
+  const form = await callApi('getPaymentForm', requestInputInvoice, theme).catch(() => undefined);
 
   global = getGlobal();
 
@@ -88,17 +143,23 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
     isPaymentFormLoading: false,
   }, tabId);
 
-  if ('error' in form) {
+  if (!form || 'error' in form) {
     setGlobal(global);
+    notifyWebAppInvoiceClosed(actions, { inputInvoice, webAppKey }, 'failed', tabId);
+    if (!form) return;
+
+    handlePaymentFormError(form.error, tabId);
     return;
   }
 
   if (form.type === 'regular') {
     global = updatePayment(global, {
-      inputInvoice: payload,
+      inputInvoice,
+      webAppKey,
       form,
       isPaymentModalOpen: true,
       isExtendedMedia: (payload as any).isExtendedMedia,
+      confirmPaymentUrl: undefined,
       status: undefined,
     }, tabId);
     global = setPaymentStep(global, PaymentStep.Checkout, tabId);
@@ -108,6 +169,7 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
     global = updateTabState(global, {
       starsPayment: {
         inputInvoice,
+        webAppKey,
         form,
         status: 'pending',
       },
@@ -117,62 +179,53 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
   setGlobal(global);
 });
 
-addActionHandler('sendStarGift', async (global, actions, payload): Promise<void> => {
+addActionHandler('sendStarGift', (global, actions, payload): ActionReturnType => {
   const {
-    gift, userId, message, shouldHideName, tabId = getCurrentTabId(),
+    gift, peerId, message, shouldHideName, shouldUpgrade, tabId = getCurrentTabId(),
   } = payload;
-
-  const balance = global.stars?.balance;
-
-  if (balance === undefined) return;
-
-  if (balance < gift.stars) {
-    actions.openStarsBalanceModal({ tabId });
-    return;
-  }
 
   const inputInvoice: ApiInputInvoiceStarGift = {
     type: 'stargift',
-    userId,
+    peerId,
     giftId: gift.id,
     message,
     shouldHideName,
+    shouldUpgrade: shouldUpgrade || undefined,
   };
-  const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
-  if (!requestInputInvoice) {
-    return;
-  }
 
-  global = updateTabState(global, {
-    isPaymentFormLoading: true,
-  }, tabId);
-  setGlobal(global);
+  payInputStarInvoice(global, inputInvoice, buildStarsAmount(gift.stars), tabId);
+});
 
-  const theme = extractCurrentThemeParams();
-  const form = await callApi('getPaymentForm', requestInputInvoice, theme);
+addActionHandler('buyStarGift', (global, actions, payload): ActionReturnType => {
+  const {
+    slug, peerId, price, message, shouldShowName, tabId = getCurrentTabId(),
+  } = payload;
 
-  if (!form) {
-    return;
-  }
+  const inputInvoice: ApiInputInvoiceStarGiftResale = {
+    type: 'stargiftResale',
+    slug,
+    peerId,
+    currency: price.currency,
+    message,
+    shouldShowName,
+  };
 
-  global = getGlobal();
+  payInputStarInvoice(global, inputInvoice, price, tabId);
+});
 
-  global = updateTabState(global, {
-    isPaymentFormLoading: false,
-  }, tabId);
-  setGlobal(global);
+addActionHandler('sendPremiumGiftByStars', (global, actions, payload): ActionReturnType => {
+  const {
+    userId, months, amount, message, tabId = getCurrentTabId(),
+  } = payload;
 
-  if ('error' in form) {
-    return;
-  }
+  const inputInvoice: ApiInputInvoicePremiumGiftStars = {
+    type: 'premiumGiftStars',
+    userId,
+    months,
+    message,
+  };
 
-  actions.sendStarPaymentForm({
-    starGift: {
-      inputInvoice,
-      formId: form.formId,
-    },
-    tabId,
-  });
+  payInputStarInvoice(global, inputInvoice, buildStarsAmount(amount), tabId);
 });
 
 addActionHandler('getReceipt', async (global, actions, payload): Promise<void> => {
@@ -242,18 +295,18 @@ addActionHandler('sendCredentialsInfo', (global, actions, payload): ActionReturn
 
 addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<void> => {
   const {
-    shippingOptionId, saveCredentials, savedCredentialId, tipAmount,
+    formId: shownFormId, shippingOptionId, saveCredentials, savedCredentialId, tipAmount,
     tabId = getCurrentTabId(),
   } = payload;
   const requestInfoId = selectPaymentRequestId(global, tabId);
   const paymentState = selectTabState(global, tabId).payment;
   const { form, temporaryPassword, inputInvoice } = paymentState;
 
-  if (!inputInvoice || !form) {
+  if (!inputInvoice || !form || form.formId !== shownFormId) {
     return;
   }
 
-  const { nativeProvider, formId } = form;
+  const { formId } = form;
 
   const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
   if (!requestInputInvoice) {
@@ -265,8 +318,7 @@ addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<vo
 
   const credentials = {
     save: saveCredentials,
-    data: nativeProvider === 'stripe'
-      ? selectStripeCredentials(global, tabId) : selectSmartGlocalCredentials(global, tabId),
+    data: selectPaymentCredentialsData(global, tabId),
   };
   const result = await callApi('sendPaymentForm', {
     inputInvoice: requestInputInvoice,
@@ -279,11 +331,24 @@ addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<vo
     tipAmount,
   });
 
+  global = getGlobal();
+  if (selectTabState(global, tabId).payment.form?.formId !== formId) {
+    return;
+  }
+
   if (!result) {
     return;
   }
 
-  global = getGlobal();
+  if ('verificationUrl' in result) {
+    global = updatePayment(global, {
+      confirmPaymentUrl: result.verificationUrl,
+      step: PaymentStep.ConfirmPayment,
+    }, tabId);
+    setGlobal(global);
+    return;
+  }
+
   global = updatePayment(global, { status: 'paid' }, tabId);
   global = closeInvoice(global, tabId);
   setGlobal(global);
@@ -296,40 +361,40 @@ addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<vo
 });
 
 addActionHandler('sendStarPaymentForm', async (global, actions, payload): Promise<void> => {
-  const { starGift, tabId = getCurrentTabId() } = payload;
+  const { directInfo, formId: shownFormId, tabId = getCurrentTabId() } = payload;
   const starPayment = selectStarsPayment(global, tabId);
-  const inputInvoice = starPayment?.inputInvoice || starGift?.inputInvoice;
-  if (!inputInvoice) return;
+  const { inputInvoice, formId } = directInfo || {
+    inputInvoice: starPayment.inputInvoice,
+    formId: getStarsPaymentFormId(starPayment),
+  };
+  if (!inputInvoice || !formId || (!directInfo && formId !== shownFormId)) return;
 
   const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
   if (!requestInputInvoice) {
     return;
   }
 
-  const formId = (starPayment.form?.formId || starPayment.subscriptionInfo?.subscriptionFormId || starGift?.formId)!;
-
-  global = updateStarsPayment(global, { status: 'pending' }, tabId);
-  setGlobal(global);
+  if (!directInfo) {
+    global = updateStarsPayment(global, { status: 'pending' }, tabId);
+    setGlobal(global);
+  }
 
   const result = await callApi('sendStarPaymentForm', {
     inputInvoice: requestInputInvoice,
     formId,
   });
 
-  if (!result) {
-    global = getGlobal();
-    global = updateStarsPayment(global, { status: 'failed' }, tabId);
+  global = getGlobal();
+  if (getStarsPaymentFormId(selectStarsPayment(global, tabId)) === formId) {
+    global = updateStarsPayment(global, { status: result ? 'paid' : 'failed' }, tabId);
     setGlobal(global);
     actions.closeStarsPaymentModal({ tabId });
+  }
+
+  if (!result) {
     actions.closeGiftModal({ tabId });
     return;
   }
-
-  global = getGlobal();
-  global = updateStarsPayment(global, { status: 'paid' }, tabId);
-  setGlobal(global);
-  actions.closeStarsPaymentModal({ tabId });
-  actions.closeGiftModal({ tabId });
 
   if ('channelId' in result) {
     actions.openChat({ id: result.channelId, tabId });
@@ -337,7 +402,7 @@ addActionHandler('sendStarPaymentForm', async (global, actions, payload): Promis
 
   actions.apiUpdate({
     '@type': 'updateStarPaymentStateCompleted',
-    paymentState: starGift ? { inputInvoice } : starPayment,
+    paymentState: directInfo ? { inputInvoice } : starPayment,
     tabId,
   });
   actions.loadStarStatus();
@@ -349,22 +414,24 @@ async function sendStripeCredentials<T extends GlobalState>(
   publishableKey: string,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ) {
-  const query = buildQueryString({
+  const body = new URLSearchParams({
     'card[number]': data.cardNumber,
     'card[exp_month]': data.expiryMonth,
     'card[exp_year]': data.expiryYear,
     'card[cvc]': data.cvv,
+    'card[name]': data.cardholder,
     'card[address_zip]': data.zip,
     'card[address_country]': data.country,
   });
 
-  const response = await fetch(`https://api.stripe.com/v1/tokens${query}`, {
+  const response = await fetch('https://api.stripe.com/v1/tokens', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Authorization: `Bearer ${publishableKey}`,
     },
+    body,
   });
   const result = await response.json();
   if (result.error) {
@@ -406,17 +473,17 @@ async function sendSmartGlocalCredentials<T extends GlobalState>(
     },
   };
 
-  const tokenizeUrl = selectTabState(global, tabId).payment.form?.nativeParams.tokenizeUrl;
+  const { invoice, nativeParams } = selectTabState(global, tabId).payment.form!;
+  const { tokenizeUrl } = nativeParams;
 
   let url;
-  if (DEBUG_PAYMENT_SMART_GLOCAL) {
+  if (invoice.isTest) {
     url = 'https://tgb-playground.smart-glocal.com/cds/v1/tokenize/card';
   } else {
     url = 'https://tgb.smart-glocal.com/cds/v1/tokenize/card';
   }
 
-  if (tokenizeUrl?.startsWith('https://')
-      && tokenizeUrl.endsWith('.smart-glocal.com/cds/v1/tokenize/card')) {
+  if (typeof tokenizeUrl === 'string' && isValidSmartGlocalTokenizeUrl(tokenizeUrl)) {
     url = tokenizeUrl;
   }
 
@@ -433,7 +500,7 @@ async function sendSmartGlocalCredentials<T extends GlobalState>(
 
   if (result.status !== 'ok') {
     // TODO после получения документации сделать аналог getStripeError(result.error);
-    const error = { description: 'payment error' };
+    const error = { descriptionKey: { key: 'ErrorUnexpected' } satisfies RegularLangFnParameters };
     global = getGlobal();
     global = updateTabState(global, {
       payment: {
@@ -457,12 +524,9 @@ async function sendSmartGlocalCredentials<T extends GlobalState>(
   setGlobal(global);
 }
 
-addActionHandler('setSmartGlocalCardInfo', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId(), type, token } = payload;
-  return setSmartGlocalCardInfo(global, {
-    type,
-    token,
-  }, tabId);
+addActionHandler('setPaymentWebFormCredentials', (global, actions, payload): ActionReturnType => {
+  const { credentials, tabId = getCurrentTabId() } = payload;
+  return updatePayment(global, { webFormCredentials: credentials }, tabId);
 });
 
 addActionHandler('setPaymentStep', (global, actions, payload): ActionReturnType => {
@@ -485,7 +549,7 @@ addActionHandler('closePremiumModal', (global, actions, payload): ActionReturnTy
 
 addActionHandler('openPremiumModal', async (global, actions, payload): Promise<void> => {
   const {
-    initialSection, fromUserId, isSuccess, isGift, monthsAmount, toUserId,
+    initialSection, fromUserId, isSuccess, isGift, daysAmount, toUserId, gift,
     tabId = getCurrentTabId(),
   } = payload || {};
 
@@ -504,8 +568,9 @@ addActionHandler('openPremiumModal', async (global, actions, payload): Promise<v
       fromUserId,
       toUserId,
       isGift,
-      monthsAmount,
+      daysAmount,
       isSuccess,
+      gift,
     },
   }, tabId);
   setGlobal(global);
@@ -546,10 +611,42 @@ addActionHandler('openGiveawayModal', async (global, actions, payload): Promise<
   setGlobal(global);
 });
 
+addActionHandler('checkCanSendGift', async (global, actions, payload): Promise<void> => {
+  const {
+    gift, onSuccess, tabId = getCurrentTabId(),
+  } = payload;
+
+  if (gift.type !== 'starGift' || !gift.lockedUntilDate) {
+    onSuccess();
+    return;
+  }
+
+  const result = await callApi('fetchCheckCanSendGift', {
+    giftId: gift.id,
+  });
+
+  if (!result) return;
+
+  if (result?.canSend) {
+    onSuccess();
+  } else {
+    actions.openLockedGiftModalInfo({
+      untilDate: gift.type === 'starGift' ? gift.lockedUntilDate : undefined,
+      reason: result.reason,
+      tabId,
+    });
+  }
+});
+
 addActionHandler('openGiftModal', async (global, actions, payload): Promise<void> => {
   const {
-    forUserId, tabId = getCurrentTabId(),
+    forUserId, selectedGift, selectedResaleGift, tabId = getCurrentTabId(),
   } = payload;
+
+  if (selectIsCurrentUserFrozen(global)) {
+    actions.openFrozenAccountModal({ tabId });
+    return;
+  }
 
   const gifts = await callApi('getPremiumGiftCodeOptions', {});
   if (!gifts) return;
@@ -557,8 +654,10 @@ addActionHandler('openGiftModal', async (global, actions, payload): Promise<void
   global = getGlobal();
   global = updateTabState(global, {
     giftModal: {
-      forUserId,
+      forPeerId: forUserId,
       gifts,
+      selectedResaleGift,
+      selectedGift,
     },
   }, tabId);
   setGlobal(global);
@@ -570,7 +669,17 @@ addActionHandler('openStarsGiftModal', async (global, actions, payload): Promise
     tabId = getCurrentTabId(),
   } = payload || {};
 
-  const starsGiftOptions = await callApi('getStarsGiftOptions', {});
+  if (selectIsCurrentUserFrozen(global)) {
+    actions.openFrozenAccountModal({ tabId });
+    return;
+  }
+
+  const chat = forUserId ? selectChat(global, forUserId) : undefined;
+  if (forUserId && !chat) return;
+
+  const starsGiftOptions = await callApi('fetchStarsGiftOptions', {
+    chat,
+  });
 
   global = getGlobal();
   global = updateTabState(global, {
@@ -590,9 +699,9 @@ addActionHandler('validatePaymentPassword', async (global, actions, payload): Pr
   global = getGlobal();
 
   if (!result) {
-    global = updatePayment(global, { error: { message: 'Unknown Error', field: 'password' } }, tabId);
+    global = updatePayment(global, { error: { messageKey: { key: 'ErrorUnexpected' }, field: 'password' } }, tabId);
   } else if ('error' in result) {
-    global = updatePayment(global, { error: { message: result.error, field: 'password' } }, tabId);
+    global = updatePayment(global, { error: { messageKey: result.messageKey, field: 'password' } }, tabId);
   } else {
     global = updatePayment(global, { temporaryPassword: result, step: PaymentStep.Checkout }, tabId);
   }
@@ -820,7 +929,7 @@ addActionHandler('applyBoost', async (global, actions, payload): Promise<void> =
   const oldMyBoosts = tabState.boostModal?.myBoosts;
 
   if (oldMyBoosts) {
-    const unixNow = Math.floor(Date.now() / 1000);
+    const unixNow = getServerTime();
     const newMyBoosts = oldMyBoosts.map((boost) => {
       if (slots.includes(boost.slot)) {
         return {
@@ -892,7 +1001,10 @@ addActionHandler('checkGiftCode', async (global, actions, payload): Promise<void
 
   if (!result) {
     actions.showNotification({
-      message: langProvider.oldTranslate('lng_gift_link_expired'),
+      message: {
+        key: 'GiftLinkExpired',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
       tabId,
     });
     return;
@@ -989,4 +1101,400 @@ addActionHandler('launchPrepaidStarsGiveaway', async (global, actions, payload):
   }
 
   actions.openBoostStatistics({ chatId, tabId });
+});
+
+addActionHandler('upgradeGift', async (global, actions, payload): Promise<void> => {
+  const {
+    gift, shouldKeepOriginalDetails, upgradeStars, tabId = getCurrentTabId(),
+  } = payload;
+
+  const requestSavedGift = getRequestInputSavedStarGift(global, gift);
+  if (!requestSavedGift) {
+    return;
+  }
+
+  global = updateTabState(global, {
+    isWaitingForStarGiftUpgrade: true,
+  }, tabId);
+
+  setGlobal(global);
+  global = getGlobal();
+
+  actions.closeGiftUpgradeModal({ tabId });
+  actions.closeGiftInfoModal({ tabId });
+
+  if (!upgradeStars) {
+    const result = await callApi('upgradeStarGift', {
+      inputSavedGift: requestSavedGift,
+      shouldKeepOriginalDetails: shouldKeepOriginalDetails || undefined,
+    });
+
+    global = getGlobal();
+    if (result && global.currentUserId) {
+      actions.reloadPeerSavedGifts({ peerId: global.currentUserId });
+    }
+
+    return;
+  }
+
+  const invoice: ApiInputInvoice = {
+    type: 'stargiftUpgrade',
+    inputSavedGift: gift,
+    shouldKeepOriginalDetails: shouldKeepOriginalDetails || undefined,
+  };
+
+  payInputStarInvoice(global, invoice, buildStarsAmount(upgradeStars), tabId);
+});
+
+addActionHandler('transferGift', (global, actions, payload): ActionReturnType => {
+  const {
+    gift, recipientId, transferStars, tabId = getCurrentTabId(),
+  } = payload;
+
+  const peer = selectChat(global, recipientId);
+
+  const requestSavedGift = getRequestInputSavedStarGift(global, gift);
+  if (!peer || !requestSavedGift) {
+    return;
+  }
+
+  global = updateTabState(global, {
+    isWaitingForStarGiftTransfer: true,
+  }, tabId);
+
+  setGlobal(global);
+  global = getGlobal();
+
+  actions.closeGiftTransferModal({ tabId });
+  actions.closeGiftInfoModal({ tabId });
+
+  if (!transferStars) {
+    callApi('transferStarGift', {
+      inputSavedGift: requestSavedGift,
+      toPeer: peer,
+    });
+
+    return;
+  }
+
+  const invoice: ApiInputInvoice = {
+    type: 'stargiftTransfer',
+    inputSavedGift: gift,
+    recipientId,
+  };
+
+  payInputStarInvoice(global, invoice, buildStarsAmount(transferStars), tabId);
+});
+
+addActionHandler('removeGiftDescription', (global, actions, payload): ActionReturnType => {
+  const { gift, price, tabId = getCurrentTabId() } = payload;
+
+  const invoice: ApiInputInvoice = {
+    type: 'stargiftDropOriginalDetails',
+    inputSavedGift: gift,
+  };
+
+  payInputStarInvoice(global, invoice, buildStarsAmount(price), tabId);
+});
+
+addActionHandler('upgradePrepaidGift', (global, actions, payload): ActionReturnType => {
+  const { peerId, hash, stars, tabId = getCurrentTabId() } = payload;
+
+  const invoice: ApiInputInvoice = {
+    type: 'stargiftPrepaidUpgrade',
+    peerId,
+    hash,
+  };
+
+  payInputStarInvoice(global, invoice, buildStarsAmount(stars), tabId);
+});
+
+addActionHandler('sendStarGiftAuctionBid', (global, actions, payload): ActionReturnType => {
+  const {
+    giftId, bidAmount, peerId, message, shouldHideName, isUpdateBid, tabId = getCurrentTabId(),
+  } = payload;
+
+  const invoice: ApiInputInvoiceStarGiftAuctionBid = {
+    type: 'stargiftAuctionBid',
+    giftId,
+    bidAmount,
+    peerId,
+    message,
+    shouldHideName,
+    isUpdateBid,
+  };
+
+  payInputStarInvoice(global, invoice, buildStarsAmount(bidAmount), tabId);
+});
+
+async function payInputStarInvoice<T extends GlobalState>(
+  global: T, inputInvoice: ApiInputInvoice, price: ApiTypeCurrencyAmount,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  const actions = getActions();
+  const balance = price.currency === TON_CURRENCY_CODE ? global.ton?.balance : global.stars?.balance;
+
+  if (balance === undefined) return;
+
+  if (balance.amount < price.amount) {
+    actions.openStarsBalanceModal({ currency: price.currency, tabId });
+    return;
+  }
+
+  const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
+  if (!requestInputInvoice) {
+    return;
+  }
+
+  global = updateTabState(global, {
+    isPaymentFormLoading: true,
+  }, tabId);
+  setGlobal(global);
+
+  const theme = extractCurrentThemeParams();
+  const form = await callApi('getPaymentForm', requestInputInvoice, theme);
+
+  global = getGlobal();
+
+  global = updateTabState(global, {
+    isPaymentFormLoading: false,
+  }, tabId);
+  setGlobal(global);
+
+  if (!form) return;
+
+  if ('error' in form) {
+    handlePaymentFormError(form.error, tabId);
+    return;
+  }
+
+  const formPrice = form.invoice.totalPrice;
+  if (formPrice && !areCurrencyAmountsEqual(formPrice, price)) {
+    actions.openPriceConfirmModal({
+      originalAmount: price,
+      newAmount: formPrice,
+      directInfo: {
+        inputInvoice,
+        formId: form.formId,
+      },
+      tabId,
+    });
+    return;
+  }
+
+  actions.sendStarPaymentForm({
+    directInfo: {
+      inputInvoice,
+      formId: form.formId,
+    },
+    tabId,
+  });
+}
+
+addActionHandler('openUniqueGiftBySlug', async (global, actions, payload): Promise<void> => {
+  const {
+    slug, tabId = getCurrentTabId(),
+  } = payload;
+
+  const result = await callApi('fetchUniqueStarGift', { slug });
+
+  if (!result || 'error' in result) {
+    const isBurned = result && 'error' in result && result.errorMessage === 'STARGIFT_ALREADY_BURNED';
+    actions.showNotification({
+      message: {
+        key: isBurned ? 'ActionStarGiftUniqueBurnedError' : 'GiftWasNotFound',
+      },
+      tabId,
+    });
+    return;
+  }
+
+  actions.openGiftInfoModal({ gift: result, tabId });
+});
+
+addActionHandler('openGiftAuctionBySlug', async (global, actions, payload): Promise<void> => {
+  const {
+    slug, tabId = getCurrentTabId(),
+  } = payload;
+
+  const auctionState = await callApi('fetchStarGiftAuctionState', { slug });
+
+  if (!auctionState) {
+    actions.showNotification({
+      message: {
+        key: 'GiftWasNotFound',
+      },
+      tabId,
+    });
+    return;
+  }
+
+  actions.openGiftAuctionModal({ gift: auctionState.gift, tabId });
+});
+
+addActionHandler('processStarGiftWithdrawal', async (global, actions, payload): Promise<void> => {
+  const {
+    gift, password, tabId = getCurrentTabId(),
+  } = payload;
+
+  let giftWithdrawModal = selectTabState(global, tabId).giftWithdrawModal;
+  if (!giftWithdrawModal) return;
+
+  global = updateTabState(global, {
+    giftWithdrawModal: {
+      ...giftWithdrawModal,
+      isLoading: true,
+      errorKey: undefined,
+    },
+  }, tabId);
+  setGlobal(global);
+
+  const inputGift = getRequestInputSavedStarGift(global, gift);
+  if (!inputGift) {
+    return;
+  }
+
+  const result = await callApi('fetchStarGiftWithdrawalUrl', { inputGift, password });
+
+  if (!result) {
+    return;
+  }
+
+  global = getGlobal();
+  giftWithdrawModal = selectTabState(global, tabId).giftWithdrawModal;
+  if (!giftWithdrawModal) return;
+
+  if ('error' in result) {
+    global = updateTabState(global, {
+      giftWithdrawModal: {
+        ...giftWithdrawModal,
+        isLoading: false,
+        errorKey: result.messageKey,
+      },
+    }, tabId);
+    setGlobal(global);
+    return;
+  }
+
+  actions.openUrl({ url: result.url, tabId });
+  actions.closeGiftWithdrawModal({ tabId });
+});
+
+addActionHandler('moveGiftToWallet', async (global, actions, payload): Promise<void> => {
+  const {
+    shouldKeepOnProfile, password, tabId = getCurrentTabId(),
+  } = payload;
+
+  let modal = selectTabState(global, tabId).giftMoveToWalletModal;
+  const savedGift = modal?.gift;
+  const inputGift = savedGift?.inputGift && getRequestInputSavedStarGift(global, savedGift.inputGift);
+  if (!modal || !savedGift || !inputGift) return;
+
+  global = updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...modal,
+      isLoading: true,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+  setGlobal(global);
+
+  const result = await callApi('withdrawStarGift', { inputGift, shouldKeepOnProfile, password });
+
+  global = getGlobal();
+
+  // The dialog may have been closed, and opened for another gift, during the request
+  modal = selectTabState(global, tabId).giftMoveToWalletModal;
+  const isOwnModal = modal?.gift === savedGift;
+
+  // The gift has left even if its dialog is gone, so the gift list and the notification follow it anyway
+  if (result === true) {
+    if (isOwnModal) {
+      actions.closeGiftMoveToWalletModal({ tabId });
+      actions.closeGiftInfoModal({ tabId });
+    }
+
+    actions.reloadPeerSavedGifts({
+      peerId: inputGift.type === 'chat' ? inputGift.chat.id : global.currentUserId!,
+    });
+    actions.showNotification({
+      message: { key: 'GiftMoveToWalletDone' },
+      customEmojiIconId: getStickerFromGift(savedGift.gift)?.id,
+      actionText: { key: 'ViewAction' },
+      action: {
+        action: 'openWalletModal',
+        payload: { shouldOpenCollectibles: true, tabId },
+      },
+      tabId,
+    });
+    return;
+  }
+
+  if (!modal || !isOwnModal) return;
+
+  if (result && 'isPasswordRequired' in result) {
+    global = updateTabState(global, {
+      giftMoveToWalletModal: {
+        ...modal,
+        isPasswordStep: true,
+        isLoading: false,
+      },
+    }, tabId);
+    setGlobal(global);
+    return;
+  }
+
+  // A `false` answer refuses the move without a reason
+  const error = result || undefined;
+  // Like the native apps, a server error without wording of its own is reported generically
+  const errorKey: RegularLangFnParameters = error && error.messageKey.key !== 'ErrorUnexpectedMessage'
+    ? error.messageKey
+    : { key: 'GiftMoveError' };
+  const isPasswordError = Boolean(error?.errorMessage && GIFT_PASSWORD_ERRORS.has(error.errorMessage));
+
+  global = updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...modal,
+      isLoading: false,
+      errorKey: isPasswordError ? undefined : errorKey,
+      passwordErrorKey: isPasswordError ? errorKey : undefined,
+    },
+  }, tabId);
+  setGlobal(global);
+});
+
+function handlePaymentFormError(error: string, tabId: number) {
+  if (error === 'SLUG_INVALID') {
+    getActions().showNotification({
+      message: {
+        key: 'PaymentInvoiceNotFound',
+      },
+      tabId,
+    });
+    return;
+  }
+
+  getActions().showDialog({ data: { type: 'error', message: error, hasErrorKey: true }, tabId });
+}
+
+addActionHandler('loadCurrencyRates', async (global): Promise<void> => {
+  const rates = await callApi('fetchCurrencyRates');
+  if (!rates) return;
+
+  global = getGlobal();
+
+  global = {
+    ...global,
+    // `Intl.NumberFormat` throws on a malformed code, and a non-positive rate would show `NaN`
+    currencyRates: rates.reduce<Record<string, number>>((acc, { currency, rate }) => {
+      if (CURRENCY_CODE_REGEX.test(currency) && Number.isFinite(rate) && rate > 0) {
+        acc[currency] = rate;
+      }
+
+      return acc;
+    }, { [USD_CURRENCY_CODE]: 1 }),
+  };
+
+  setGlobal(global);
 });

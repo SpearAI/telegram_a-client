@@ -1,17 +1,17 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useRef,
 } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
-import type { ApiPhoto } from '../../../api/types';
+import type { ApiAvatarUpload, ApiPhoto } from '../../../api/types';
 
 import useFlag from '../../../hooks/useFlag';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import Avatar from '../../common/Avatar';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import ConfirmDialog from '../../ui/ConfirmDialog';
-import ListItem from '../../ui/ListItem';
 import SelectAvatar from '../../ui/SelectAvatar';
 
 import styles from './SettingsPrivacyPublicPhoto.module.scss';
@@ -22,21 +22,20 @@ type OwnProps = {
   currentUserFallbackPhoto?: ApiPhoto;
 };
 
-const SettingsPrivacyPublicProfilePhoto: FC<OwnProps> = ({
+const SettingsPrivacyPublicProfilePhoto = ({
   currentUserId,
   hasCurrentUserFullInfo,
   currentUserFallbackPhoto,
-}) => {
+}: OwnProps) => {
   const {
     loadFullUser, uploadProfilePhoto, deleteProfilePhoto, showNotification,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [isDeleteFallbackPhotoModalOpen, openDeleteFallbackPhotoModal, closeDeleteFallbackPhotoModal] = useFlag(false);
 
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>();
 
   useEffect(() => {
     if (!hasCurrentUserFullInfo) {
@@ -44,13 +43,13 @@ const SettingsPrivacyPublicProfilePhoto: FC<OwnProps> = ({
     }
   }, [hasCurrentUserFullInfo, currentUserId, loadFullUser]);
 
-  const handleSelectFile = useCallback((file: File) => {
+  const handleSelectAvatar = useCallback((photo: ApiAvatarUpload) => {
     uploadProfilePhoto({
-      file,
+      photo,
       isFallback: true,
     });
     showNotification({
-      message: lang('Privacy.ProfilePhoto.PublicPhotoSuccess'),
+      message: lang('PrivacyProfilePhotoPublicPhotoSuccess'),
     });
   }, [lang, showNotification, uploadProfilePhoto]);
 
@@ -64,44 +63,53 @@ const SettingsPrivacyPublicProfilePhoto: FC<OwnProps> = ({
   }, []);
 
   return (
-    <div className="settings-item">
-      <ListItem
-        narrow
-        icon="camera-add"
-        onClick={handleOpenFileSelector}
-      >
-        <SelectAvatar
-          onChange={handleSelectFile}
-          inputRef={inputRef}
+    <>
+      <Island>
+        <Row
+          before={<RowIcon name="camera-add" />}
+          title={(
+            <>
+              <SelectAvatar
+                isOwn
+                onChange={handleSelectAvatar}
+                inputRef={inputRef}
+              />
+              {lang(currentUserFallbackPhoto
+                ? 'PrivacyProfilePhotoUpdatePublicPhoto' : 'PrivacyProfilePhotoSetPublicPhoto')}
+            </>
+          )}
+          dividerInset={RowDividerInset.IconCompact}
+          onClick={handleOpenFileSelector}
         />
-        {lang(currentUserFallbackPhoto
-          ? 'Privacy.ProfilePhoto.UpdatePublicPhoto'
-          : 'Privacy.ProfilePhoto.SetPublicPhoto')}
-      </ListItem>
-      {currentUserFallbackPhoto && (
-        <ListItem
-          narrow
-          leftElement={<Avatar photo={currentUserFallbackPhoto} size="mini" className={styles.fallbackPhoto} />}
-          onClick={openDeleteFallbackPhotoModal}
-          destructive
-        >
-          {lang(currentUserFallbackPhoto.isVideo
-            ? 'Privacy.ProfilePhoto.RemovePublicVideo'
-            : 'Privacy.ProfilePhoto.RemovePublicPhoto')}
-          <ConfirmDialog
-            isOpen={isDeleteFallbackPhotoModalOpen}
-            onClose={closeDeleteFallbackPhotoModal}
-            text={lang('Privacy.ResetPhoto.Confirm')}
-            confirmLabel={lang('Delete')}
-            confirmHandler={handleConfirmDelete}
-            confirmIsDestructive
-          />
-        </ListItem>
-      )}
-      <p className="settings-item-description-larger" dir={lang.isRtl ? 'rtl' : undefined}>
-        {lang('Privacy.ProfilePhoto.PublicPhotoInfo')}
-      </p>
-    </div>
+        {currentUserFallbackPhoto && (
+          <>
+            <Row
+              before={(
+                <RowIcon>
+                  <Avatar photo={currentUserFallbackPhoto} size="mini" className={styles.fallbackPhoto} />
+                </RowIcon>
+              )}
+              title={lang(currentUserFallbackPhoto.isVideo
+                ? 'PrivacyProfilePhotoRemovePublicVideo' : 'PrivacyProfilePhotoRemovePublicPhoto')}
+              dividerInset={RowDividerInset.WideCompact}
+              tone="destructive"
+              onClick={openDeleteFallbackPhotoModal}
+            />
+            <ConfirmDialog
+              isOpen={isDeleteFallbackPhotoModalOpen}
+              onClose={closeDeleteFallbackPhotoModal}
+              text={lang('PrivacyResetPhotoConfirm')}
+              confirmLabel={lang('Delete')}
+              confirmHandler={handleConfirmDelete}
+              confirmIsDestructive
+            />
+          </>
+        )}
+      </Island>
+      <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('PrivacyProfilePhotoPublicPhotoInfo')}
+      </IslandDescription>
+    </>
   );
 };
 

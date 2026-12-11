@@ -1,11 +1,17 @@
 import type { InlineBotSettings } from '../../types';
+import type { BrowserModalStateType, BrowserState, BrowserTab } from '../../types/browser';
+import type { WebApp } from '../../types/webapp';
 import type {
-  GlobalState, TabArgs, WebApp, WebAppModalStateType,
+  GlobalState, TabArgs,
 } from '../types';
 
 import { getCurrentTabId } from '../../util/establishMultitabRole';
-import { getWebAppKey } from '../helpers/bots';
-import { selectTabState } from '../selectors';
+import {
+  getBrowserTabKey,
+  getBrowserWebAppTabKey,
+  selectTabBrowserState,
+} from '../helpers/browser';
+import { selectActiveWebApp, selectTabState } from '../selectors';
 import { updateTabState } from './tabs';
 
 export function replaceInlineBotSettings<T extends GlobalState>(
@@ -36,62 +42,64 @@ export function replaceInlineBotsIsLoading<T extends GlobalState>(
   }, tabId);
 }
 
-export function updateWebApp <T extends GlobalState>(
-  global: T, webApp: Partial<WebApp>,
+export function updateWebApp<T extends GlobalState>(
+  global: T, key: string, webAppUpdate: Partial<WebApp>,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
-  const openedWebApps = currentTabState.webApps.openedWebApps;
+  const browser = selectTabBrowserState(currentTabState);
+  const openedTabs = browser.openedTabs;
 
-  const key = webApp && getWebAppKey(webApp);
-  const originalWebApp = key ? openedWebApps[key] : undefined;
+  const originalTab = openedTabs[key];
 
-  if (!originalWebApp) return global;
+  if (!originalTab || originalTab.type !== 'webApp') return global;
 
   const updatedValue = {
-    ...originalWebApp,
-    ...webApp,
+    ...originalTab.webApp,
+    ...webAppUpdate,
   };
 
-  const updatedWebAppKey = getWebAppKey(updatedValue);
+  const updatedWebAppKey = getBrowserWebAppTabKey(updatedValue);
   if (!updatedWebAppKey) return global;
 
-  const activeWebApp = currentTabState.webApps.activeWebApp;
-  const activeWebAppKey = activeWebApp && getWebAppKey(activeWebApp);
+  const updatedOpenedTabs = {
+    ...openedTabs,
+  };
+  delete updatedOpenedTabs[key];
+  updatedOpenedTabs[updatedWebAppKey] = {
+    type: 'webApp',
+    webApp: updatedValue,
+  };
+
   global = updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
-      ...updatedWebAppKey === activeWebAppKey && {
-        activeWebApp: updatedValue,
-      },
-      openedWebApps: {
-        ...openedWebApps,
-        [updatedWebAppKey]: updatedValue,
-      },
+    browser: {
+      ...browser,
+      activeTabKey: browser.activeTabKey === key ? updatedWebAppKey : browser.activeTabKey,
+      openedTabs: updatedOpenedTabs,
+      openedOrderedKeys: browser.openedOrderedKeys.map((tabKey) => (tabKey === key ? updatedWebAppKey : tabKey)),
+      sessionKeys: browser.sessionKeys.map((tabKey) => (tabKey === key ? updatedWebAppKey : tabKey)),
     },
   }, tabId);
 
   return global;
 }
 
-export function activateWebAppIfOpen<T extends GlobalState>(
-  global: T, webAppKey: string,
+export function activateBrowserTabIfOpen<T extends GlobalState>(
+  global: T, tabKey: string,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
-  const openedWebApps = currentTabState.webApps.openedWebApps;
+  const browser = selectTabBrowserState(currentTabState);
 
-  if (!openedWebApps[webAppKey]) {
+  if (!browser.openedTabs[tabKey]) {
     return global;
   }
 
-  const newActiveWebApp = openedWebApps[webAppKey];
-
   global = updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
+    browser: {
+      ...browser,
       isMoreAppsTabActive: false,
-      activeWebApp: newActiveWebApp,
+      activeTabKey: tabKey,
       modalState: 'maximized',
     },
   }, tabId);
@@ -99,34 +107,33 @@ export function activateWebAppIfOpen<T extends GlobalState>(
   return global;
 }
 
-export function addWebAppToOpenList<T extends GlobalState>(
-  global: T, webApp: WebApp,
+export function addBrowserTabToOpenList<T extends GlobalState>(
+  global: T, tab: BrowserTab,
   makeActive: boolean = true, openModalIfNotOpen: boolean = true,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
+  const browser = selectTabBrowserState(currentTabState);
 
-  const key = getWebAppKey(webApp);
+  const key = getBrowserTabKey(tab);
 
   if (!key) return global;
-  const newOpenedKeys = [...currentTabState.webApps.openedOrderedKeys];
+  const newOpenedKeys = [...browser.openedOrderedKeys];
   if (!newOpenedKeys.includes(key)) newOpenedKeys.push(key);
 
-  const newSessionKeys = [...currentTabState.webApps.sessionKeys];
+  const newSessionKeys = [...browser.sessionKeys];
   if (!newSessionKeys.includes(key)) newSessionKeys.push(key);
 
-  const openedWebApps = currentTabState.webApps.openedWebApps;
-
   global = updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
-      ...makeActive && { activeWebApp: webApp },
+    browser: {
+      ...browser,
+      activeTabKey: makeActive ? key : browser.activeTabKey,
       isMoreAppsTabActive: false,
-      isModalOpen: openModalIfNotOpen,
+      isModalOpen: openModalIfNotOpen || browser.isModalOpen,
       modalState: 'maximized',
-      openedWebApps: {
-        ...openedWebApps,
-        [key]: webApp,
+      openedTabs: {
+        ...browser.openedTabs,
+        [key]: tab,
       },
       openedOrderedKeys: newOpenedKeys,
       sessionKeys: newSessionKeys,
@@ -136,147 +143,161 @@ export function addWebAppToOpenList<T extends GlobalState>(
   return global;
 }
 
-export function removeActiveWebAppFromOpenList<T extends GlobalState>(
-  global: T, ...[tabId = getCurrentTabId()]: TabArgs<T>
-): T {
-  const currentTabState = selectTabState(global, tabId);
-
-  if (!currentTabState.webApps.activeWebApp) return global;
-
-  return removeWebAppFromOpenList(global, currentTabState.webApps.activeWebApp, false, tabId);
-}
-
-export function removeWebAppFromOpenList<T extends GlobalState>(
-  global: T, webApp: WebApp, skipClosingConfirmation?: boolean,
+export function removeBrowserTabFromOpenList<T extends GlobalState>(
+  global: T, key: string, skipClosingConfirmation?: boolean,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
-  const openedWebApps = currentTabState.webApps.openedWebApps;
+  const browser = selectTabBrowserState(currentTabState);
+  const { openedTabs, openedOrderedKeys, activeTabKey } = browser;
+  const tab = openedTabs[key];
+  if (!tab) return global;
 
-  if (!skipClosingConfirmation && webApp.shouldConfirmClosing) {
-    return updateWebApp(global, { ...webApp, isCloseModalOpen: true }, tabId);
+  if (tab.type === 'webApp' && !skipClosingConfirmation && tab.webApp.shouldConfirmClosing) {
+    return updateWebApp(global, key, { isCloseModalOpen: true }, tabId);
   }
 
-  const updatedOpenedWebApps = { ...openedWebApps };
-  const removingWebAppKey = getWebAppKey(webApp);
-
-  let newOpenedKeys = currentTabState.webApps.openedOrderedKeys;
-
-  if (removingWebAppKey) {
-    delete updatedOpenedWebApps[removingWebAppKey];
-    newOpenedKeys = currentTabState.webApps.openedOrderedKeys.filter((key) => key !== removingWebAppKey);
-  }
-
-  const activeWebApp = currentTabState.webApps.activeWebApp;
-
-  const isRemovedAppActive = activeWebApp && (getWebAppKey(activeWebApp) === getWebAppKey(webApp));
-
-  const openedWebAppsValues = Object.values(updatedOpenedWebApps);
-  const openedWebAppsCount = openedWebAppsValues.length;
+  const updatedOpenedTabs = { ...openedTabs };
+  delete updatedOpenedTabs[key];
+  const newOpenedKeys = openedOrderedKeys.filter((tabKey) => tabKey !== key);
+  const newSessionKeys = browser.sessionKeys.filter((tabKey) => updatedOpenedTabs[tabKey]);
+  const isRemovedTabActive = activeTabKey === key;
 
   global = updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
-      ...isRemovedAppActive && {
-        activeWebApp: openedWebAppsCount
-          ? openedWebAppsValues[openedWebAppsCount - 1] : undefined,
-      },
-      openedWebApps: updatedOpenedWebApps,
+    browser: {
+      ...browser,
+      activeTabKey: getNextActiveTabKey(browser.activeTabKey, isRemovedTabActive, newOpenedKeys),
+      openedTabs: updatedOpenedTabs,
       openedOrderedKeys: newOpenedKeys,
-      ...!openedWebAppsCount && {
-        sessionKeys: [],
-      },
+      sessionKeys: newSessionKeys,
     },
   }, tabId);
 
   return global;
 }
 
-export function clearOpenedWebApps<T extends GlobalState>(
-  global: T,
+export function clearOpenedBrowserTabs<T extends GlobalState>(
+  global: T, force?: boolean,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
+  const browser = selectTabBrowserState(currentTabState);
 
-  const webAppsNotAllowedToClose = Object.fromEntries(
-    Object.entries(currentTabState.webApps.openedWebApps).filter(
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      ([url, webApp]) => webApp.shouldConfirmClosing,
-    ),
-  );
-
-  const webAppsNotAllowedToCloseValues = Object.values(webAppsNotAllowedToClose);
-  const hasNotAllowedToCloseApps = webAppsNotAllowedToCloseValues.length > 0;
-
-  if (!hasNotAllowedToCloseApps) {
-    return updateTabState(global, {
-      webApps: {
-        ...currentTabState.webApps,
-        activeWebApp: undefined,
-        openedWebApps: {},
-        openedOrderedKeys: [],
-        sessionKeys: [],
-      },
-    }, tabId);
+  if (force) {
+    return clearAllOpenedBrowserTabs(global, browser, tabId);
   }
 
-  const currentActiveWebApp = currentTabState.webApps.activeWebApp;
+  const tabsNotAllowedToClose = Object.fromEntries(
+    Object.entries(browser.openedTabs).filter(([, tab]) => {
+      return tab.type === 'webApp' && tab.webApp.shouldConfirmClosing;
+    }),
+  ) as Record<string, BrowserTab>;
+
+  const tabsNotAllowedToCloseEntries = Object.entries(tabsNotAllowedToClose);
+  const hasNotAllowedToCloseTabs = tabsNotAllowedToCloseEntries.length > 0;
+
+  if (!hasNotAllowedToCloseTabs) {
+    return clearAllOpenedBrowserTabs(global, browser, tabId);
+  }
+
+  const currentActiveWebApp = selectActiveWebApp(global, tabId);
 
   const newActiveWebApp = currentActiveWebApp?.shouldConfirmClosing
-    ? currentActiveWebApp : webAppsNotAllowedToCloseValues[0];
+    ? currentActiveWebApp : findFirstWebApp(tabsNotAllowedToCloseEntries);
 
-  newActiveWebApp.isCloseModalOpen = true;
+  const newActiveWebAppKey = newActiveWebApp && getBrowserWebAppTabKey(newActiveWebApp);
 
-  const key = getWebAppKey(newActiveWebApp);
-
-  if (key) webAppsNotAllowedToClose[key] = newActiveWebApp;
-  const newOpenedKeys = currentTabState.webApps.openedOrderedKeys.filter((k) => k in webAppsNotAllowedToClose);
+  if (newActiveWebAppKey) {
+    tabsNotAllowedToClose[newActiveWebAppKey] = {
+      type: 'webApp',
+      webApp: {
+        ...newActiveWebApp,
+        isCloseModalOpen: true,
+      },
+    };
+  }
+  const newOpenedKeys = browser.openedOrderedKeys.filter((tabKey) => tabsNotAllowedToClose[tabKey]);
+  const newSessionKeys = browser.sessionKeys.filter((tabKey) => tabsNotAllowedToClose[tabKey]);
 
   return updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
-      activeWebApp: newActiveWebApp,
+    browser: {
+      ...browser,
+      activeTabKey: newActiveWebAppKey,
       isMoreAppsTabActive: false,
-      openedWebApps: webAppsNotAllowedToClose,
+      openedTabs: tabsNotAllowedToClose,
       openedOrderedKeys: newOpenedKeys,
+      sessionKeys: newSessionKeys,
     },
   }, tabId);
 }
 
-export function hasOpenedWebApps<T extends GlobalState>(
+export function hasOpenedBrowserTabs<T extends GlobalState>(
   global: T, ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): boolean {
-  return Object.keys(selectTabState(global, tabId).webApps.openedWebApps).length > 0;
+  return Object.keys(selectTabBrowserState(selectTabState(global, tabId)).openedTabs).length > 0;
 }
 
-export function hasOpenedMoreThanOneWebApps<T extends GlobalState>(
+export function hasBrowserTabsRequiringCloseConfirmation<T extends GlobalState>(
   global: T, ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): boolean {
-  return Object.keys(selectTabState(global, tabId).webApps.openedWebApps).length > 1;
+  return Object.values(selectTabBrowserState(selectTabState(global, tabId)).openedTabs).some((tab) => {
+    return tab.type === 'webApp' && Boolean(tab.webApp.shouldConfirmClosing);
+  });
 }
 
-export function replaceWebAppModalState<T extends GlobalState>(
-  global: T, modalState: WebAppModalStateType,
+export function replaceBrowserModalState<T extends GlobalState>(
+  global: T, modalState: BrowserModalStateType,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
+  const browser = selectTabBrowserState(currentTabState);
   return updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
+    browser: {
+      ...browser,
       modalState,
     },
   }, tabId);
 }
 
-export function replaceIsWebAppModalOpen<T extends GlobalState>(
+export function replaceIsBrowserModalOpen<T extends GlobalState>(
   global: T, value: boolean,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
   const currentTabState = selectTabState(global, tabId);
+  const browser = selectTabBrowserState(currentTabState);
   return updateTabState(global, {
-    webApps: {
-      ...currentTabState.webApps,
+    browser: {
+      ...browser,
       isModalOpen: value,
     },
   }, tabId);
+}
+
+function clearAllOpenedBrowserTabs<T extends GlobalState>(
+  global: T, browser: BrowserState, tabId: number,
+): T {
+  return updateTabState(global, {
+    browser: {
+      ...browser,
+      activeTabKey: undefined,
+      isMoreAppsTabActive: false,
+      openedTabs: {},
+      openedOrderedKeys: [],
+      sessionKeys: [],
+    },
+  }, tabId);
+}
+
+function findFirstWebApp(entries: [string, BrowserTab][]) {
+  const entry = entries.find(([, tab]) => tab.type === 'webApp');
+  const tab = entry?.[1];
+  return tab?.type === 'webApp' ? tab.webApp : undefined;
+}
+
+function getNextActiveTabKey(
+  activeTabKey: string | undefined, isRemovedTabActive: boolean, openedOrderedKeys: string[],
+) {
+  if (!isRemovedTabActive) return activeTabKey;
+
+  return openedOrderedKeys.length ? openedOrderedKeys[openedOrderedKeys.length - 1] : undefined;
 }

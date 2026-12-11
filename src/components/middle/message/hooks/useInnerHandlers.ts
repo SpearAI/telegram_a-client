@@ -1,41 +1,40 @@
-import type React from '../../../../lib/teact/teact';
 import { getActions } from '../../../../global';
 
-import type {
-  ApiMessage, ApiPeer, ApiStory, ApiTopic, ApiUser,
-} from '../../../../api/types';
-import type { OldLangFn } from '../../../../hooks/useOldLang';
+import type { ApiMessage, ApiPeer, ApiStory, ApiWebPage } from '../../../../api/types';
 import type { IAlbum, ThreadId } from '../../../../types';
 import { MAIN_THREAD_ID } from '../../../../api/types';
 import { MediaViewerOrigin } from '../../../../types';
 
+import { getMainUsername, getMessagePhoto, getWebPagePhoto, getWebPageVideo } from '../../../../global/helpers';
 import { getMessageReplyInfo } from '../../../../global/helpers/replies';
+import { tryParseDeepLink } from '../../../../util/deepLinkParser';
+import { getRichQuoteText } from '../../../../util/text/richQuote';
 
 import useLastCallback from '../../../../hooks/useLastCallback';
 
 export default function useInnerHandlers({
-  lang,
   selectMessage,
   message,
+  webPage,
   chatId,
   threadId,
   isInDocumentGroup,
   asForwarded,
   isScheduled,
   album,
-  avatarPeer,
   senderPeer,
   botSender,
-  messageTopic,
+  guestFromSender,
   isTranslatingChat,
   story,
   isReplyPrivate,
   isRepliesChat,
   isSavedMessages,
+  lastPlaybackTimestamp,
 }: {
-  lang: OldLangFn;
   selectMessage: (e: React.MouseEvent<HTMLDivElement, MouseEvent>, groupedId?: string) => void;
   message: ApiMessage;
+  webPage?: ApiWebPage;
   chatId: string;
   threadId: ThreadId;
   isInDocumentGroup: boolean;
@@ -44,39 +43,37 @@ export default function useInnerHandlers({
   album?: IAlbum;
   avatarPeer?: ApiPeer;
   senderPeer?: ApiPeer;
-  botSender?: ApiUser;
-  messageTopic?: ApiTopic;
+  botSender?: ApiPeer;
+  guestFromSender?: ApiPeer;
   isTranslatingChat?: boolean;
   story?: ApiStory;
   isReplyPrivate?: boolean;
   isRepliesChat?: boolean;
   isSavedMessages?: boolean;
+  lastPlaybackTimestamp?: number;
 }) {
   const {
-    openChat, showNotification, focusMessage, openMediaViewer, openAudioPlayer,
-    markMessagesRead, cancelUploadMedia, sendPollVote, openForwardMenu,
+    openChat, openChatWithDraft, showNotification, focusMessage, openMediaViewer, openAudioPlayer,
+    markMessagesRead, cancelUploadMedia, openForwardMenu,
     openChatLanguageModal, openThread, openStoryViewer, searchChatMediaMessages,
   } = getActions();
 
   const {
-    id: messageId, forwardInfo, groupedId, content: { paidMedia },
+    id: messageId, forwardInfo, groupedId, content: { paidMedia, video },
   } = message;
 
   const {
-    replyToMsgId, replyToPeerId, replyToTopId, isQuote, quoteText,
+    replyToMsgId, replyToPeerId, replyToTopId, isQuote, quoteText, quoteRich, quoteOffset, todoItemId, pollOption,
   } = getMessageReplyInfo(message) || {};
-
-  const handleAvatarClick = useLastCallback(() => {
-    if (!avatarPeer) {
-      return;
-    }
-
-    openChat({ id: avatarPeer.id });
-  });
 
   const handleSenderClick = useLastCallback(() => {
     if (!senderPeer) {
-      showNotification({ message: lang('HidAccount') });
+      showNotification({
+        message: {
+          key: 'HidAccount',
+          options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+        },
+      });
 
       return;
     }
@@ -89,17 +86,47 @@ export default function useInnerHandlers({
   });
 
   const handleViaBotClick = useLastCallback(() => {
-    if (!botSender) {
+    const username = botSender && getMainUsername(botSender);
+    if (!username) {
       return;
     }
 
-    openChat({ id: botSender.id });
+    openChatWithDraft({
+      chatId,
+      threadId,
+      text: {
+        text: `@${username} `,
+      },
+    });
+  });
+
+  const handleGuestForClick = useLastCallback(() => {
+    if (!guestFromSender) {
+      return;
+    }
+
+    openChat({ id: guestFromSender.id });
   });
 
   const handleReplyClick = useLastCallback((): void => {
     if (!replyToMsgId || isReplyPrivate) {
       showNotification({
-        message: isQuote ? lang('QuotePrivate') : lang('ReplyPrivate'),
+        message: {
+          key: isQuote ? 'QuotePrivate' : 'ReplyPrivate',
+          options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+        },
+      });
+      return;
+    }
+
+    if (isRepliesChat && replyToPeerId && replyToTopId) {
+      openThread({
+        isComments: true,
+        originChannelId: replyToPeerId,
+        originMessageId: replyToTopId,
+        focusMessageId: replyToMsgId,
+        todoItemId,
+        pollOption,
       });
       return;
     }
@@ -110,43 +137,72 @@ export default function useInnerHandlers({
       messageId: replyToMsgId,
       replyMessageId: replyToPeerId ? undefined : messageId,
       noForumTopicPanel: !replyToPeerId, // Open topic panel for cross-chat replies
-      ...(isQuote && { quote: quoteText?.text }),
+      quote: isQuote ? quoteRich?.map(getRichQuoteText).join('\n') || quoteText?.text : undefined,
+      quoteOffset: isQuote ? quoteOffset : undefined,
+      todoItemId,
+      pollOption,
     });
   });
 
-  const handleMediaClick = useLastCallback((): void => {
+  const handleDocumentClick = useLastCallback((): void => {
     openMediaViewer({
       chatId,
       threadId,
       messageId,
-      origin: isScheduled ? MediaViewerOrigin.ScheduledInline : MediaViewerOrigin.Inline,
+      origin: message.isEphemeral
+        ? MediaViewerOrigin.Ephemeral
+        : isScheduled ? MediaViewerOrigin.ScheduledInline : MediaViewerOrigin.Inline,
     });
   });
+
   const openMediaViewerWithPhotoOrVideo = useLastCallback((withDynamicLoading: boolean): void => {
     if (paidMedia && !paidMedia.isBought) return;
-    if (withDynamicLoading) {
-      searchChatMediaMessages({ chatId, threadId, currentMediaMessageId: messageId });
+    if (withDynamicLoading && !message.isEphemeral) {
+      searchChatMediaMessages({
+        chatId, threadId, currentMediaMessageId: messageId, mediaType: video?.isGif ? 'gif' : 'media',
+      });
     }
+
+    const parsedLink = webPage?.url && tryParseDeepLink(webPage.url);
+
+    const videoContent = video || getWebPageVideo(webPage);
+    const webpageTimestamp = parsedLink && 'timestamp' in parsedLink ? parsedLink.timestamp : undefined;
+
     openMediaViewer({
       chatId,
       threadId,
       messageId,
-      origin: isScheduled ? MediaViewerOrigin.ScheduledInline : MediaViewerOrigin.Inline,
-      withDynamicLoading,
+      origin: message.isEphemeral
+        ? MediaViewerOrigin.Ephemeral
+        : isScheduled ? MediaViewerOrigin.ScheduledInline : MediaViewerOrigin.Inline,
+      timestamp: lastPlaybackTimestamp || videoContent?.timestamp || webpageTimestamp,
+      withDynamicLoading: message.isEphemeral ? false : withDynamicLoading,
     });
   });
   const handlePhotoMediaClick = useLastCallback((): void => {
-    const withDynamicLoading = !isScheduled && !paidMedia;
+    const withDynamicLoading = !message.isEphemeral && !isScheduled && !paidMedia;
     openMediaViewerWithPhotoOrVideo(withDynamicLoading);
   });
   const handleVideoMediaClick = useLastCallback(() => {
-    const isGif = message.content?.video?.isGif;
-    const withDynamicLoading = !isGif && !isScheduled && !paidMedia;
+    const withDynamicLoading = !message.isEphemeral && !isScheduled && !paidMedia;
     openMediaViewerWithPhotoOrVideo(withDynamicLoading);
   });
 
+  const handleMediaClick = useLastCallback((): void => {
+    const photo = getMessagePhoto(message) || getWebPagePhoto(webPage);
+    if (photo) {
+      handlePhotoMediaClick();
+    }
+
+    handleVideoMediaClick();
+  });
+
   const handleAudioPlay = useLastCallback((): void => {
-    openAudioPlayer({ chatId, messageId });
+    openAudioPlayer({
+      item: {
+        type: 'message', chatId, threadId, messageId, isScheduled,
+      },
+    });
   });
 
   const handleAlbumMediaClick = useLastCallback((albumMessageId: number, albumIndex?: number): void => {
@@ -164,15 +220,12 @@ export default function useInnerHandlers({
   });
 
   const handleReadMedia = useLastCallback((): void => {
-    markMessagesRead({ messageIds: [messageId] });
+    if (message.isEphemeral) return;
+    markMessagesRead({ chatId, messageIds: [messageId] });
   });
 
   const handleCancelUpload = useLastCallback(() => {
     cancelUploadMedia({ chatId, messageId });
-  });
-
-  const handleVoteSend = useLastCallback((options: string[]) => {
-    sendPollVote({ chatId, messageId, options });
   });
 
   const handleGroupForward = useLastCallback(() => {
@@ -205,11 +258,20 @@ export default function useInnerHandlers({
     }
 
     if (replyToPeerId && replyToTopId) {
-      focusMessage({
-        chatId: replyToPeerId,
-        threadId: replyToTopId,
-        messageId: forwardInfo!.fromMessageId!,
-      });
+      if (isRepliesChat) {
+        openThread({
+          isComments: true,
+          originChannelId: replyToPeerId,
+          originMessageId: replyToTopId,
+          focusMessageId: forwardInfo!.fromMessageId!,
+        });
+      } else {
+        focusMessage({
+          chatId: replyToPeerId,
+          threadId: replyToTopId,
+          messageId: forwardInfo!.fromMessageId!,
+        });
+      }
     } else {
       focusMessage({
         chatId: originalChatId, messageId: forwardInfo!.fromMessageId!,
@@ -236,15 +298,6 @@ export default function useInnerHandlers({
     });
   });
 
-  const handleTopicChipClick = useLastCallback(() => {
-    if (!messageTopic) return;
-    focusMessage({
-      chatId: replyToPeerId || chatId,
-      threadId: messageTopic.id,
-      messageId,
-    });
-  });
-
   const handleStoryClick = useLastCallback(() => {
     if (!story) return;
     openStoryViewer({
@@ -255,10 +308,11 @@ export default function useInnerHandlers({
   });
 
   return {
-    handleAvatarClick,
     handleSenderClick,
     handleViaBotClick,
+    handleGuestForClick,
     handleReplyClick,
+    handleDocumentClick,
     handleMediaClick,
     handleAudioPlay,
     handleAlbumMediaClick,
@@ -269,13 +323,11 @@ export default function useInnerHandlers({
     handleOpenThread,
     handleReadMedia,
     handleCancelUpload,
-    handleVoteSend,
     handleGroupForward,
     handleForward,
     handleFocus,
     handleFocusForwarded,
     handleDocumentGroupSelectAll: selectWithGroupedId,
-    handleTopicChipClick,
     handleStoryClick,
   };
 }

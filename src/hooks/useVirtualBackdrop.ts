@@ -1,5 +1,8 @@
-import type { RefObject } from 'react';
+import type { ElementRef } from '../lib/teact/teact';
 import { useEffect } from '../lib/teact/teact';
+
+import { hasActiveViewTransition } from './animations/useViewTransition';
+import useWindow from './useWindow';
 
 const BACKDROP_CLASSNAME = 'backdrop';
 
@@ -7,20 +10,26 @@ const BACKDROP_CLASSNAME = 'backdrop';
 // without adding extra elements to the DOM
 export default function useVirtualBackdrop(
   isOpen: boolean,
-  containerRef: RefObject<HTMLElement>,
+  containerRef: ElementRef<HTMLElement>,
   onClose?: () => void | undefined,
   ignoreRightClick?: boolean,
   excludedClosestSelector?: string,
 ) {
+  const renderingWindow = useWindow();
+
   useEffect(() => {
     if (!isOpen || !onClose) {
       return undefined;
     }
 
+    const ownerDocument = containerRef.current?.ownerDocument || renderingWindow.document;
     const handleEvent = (e: MouseEvent) => {
       const container = containerRef.current;
       const target = e.target as HTMLElement | null;
-      if (!container || !target || (ignoreRightClick && e.button === 2)) {
+      if (
+        !container || !target || (ignoreRightClick && e.button === 2)
+        || (ownerDocument === document && hasActiveViewTransition())
+      ) {
         return;
       }
 
@@ -36,10 +45,10 @@ export default function useVirtualBackdrop(
       }
     };
 
-    document.addEventListener('mousedown', handleEvent);
+    ownerDocument.addEventListener('mousedown', handleEvent);
 
     return () => {
-      document.removeEventListener('mousedown', handleEvent);
+      ownerDocument.removeEventListener('mousedown', handleEvent);
     };
-  }, [excludedClosestSelector, ignoreRightClick, isOpen, containerRef, onClose]);
+  }, [excludedClosestSelector, ignoreRightClick, isOpen, containerRef, onClose, renderingWindow]);
 }

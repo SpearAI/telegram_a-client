@@ -1,61 +1,64 @@
 import type { ApiMessage, StatefulMediaContent } from '../../../../api/types';
+import type { MessageListType, ThreadId } from '../../../../types';
 import type { IconName } from '../../../../types/icons';
+import type { RegularLangKey } from '../../../../types/language';
+import type { ClipboardTextFormat, MessageCopyRequest } from '../../../../types/messageCopy';
 import { ApiMediaFormat } from '../../../../api/types';
 
 import {
   getMessageContact,
-  getMessageHtmlId,
   getMessagePhoto,
   getMessageText,
-  getMessageWebPagePhoto,
-  getMessageWebPageVideo,
   getPhotoMediaHash,
+  getWebPagePhoto,
+  getWebPageVideo,
   hasMediaLocalBlobUrl,
 } from '../../../../global/helpers';
-import { getMessageTextWithSpoilers } from '../../../../global/helpers/messageSummary';
+import { IS_SAFARI } from '../../../../util/browser/windowEnvironment';
 import {
   CLIPBOARD_ITEM_SUPPORTED,
-  copyHtmlToClipboard,
   copyImageToClipboard,
   copyTextToClipboard,
 } from '../../../../util/clipboard';
-import getMessageIdsForSelectedText from '../../../../util/getMessageIdsForSelectedText';
 import * as mediaLoader from '../../../../util/mediaLoader';
-import { IS_SAFARI } from '../../../../util/windowEnvironment';
-import { renderMessageText } from '../../../common/helpers/renderMessageText';
+import { captureMessageCopyRequest } from './getSelectionAsFormattedText';
 
 type ICopyOptions = {
-  label: string;
+  label: RegularLangKey;
   icon: IconName;
-  handler: () => void;
+  canCopyWithFormat?: boolean;
+  handler: (textFormat?: ClipboardTextFormat) => void;
 }[];
 
 export function getMessageCopyOptions(
   message: ApiMessage,
   statefulContent: StatefulMediaContent | undefined,
+  threadId: ThreadId,
+  messageListType: MessageListType,
   href?: string,
   canCopy?: boolean,
   afterEffect?: () => void,
   onCopyLink?: () => void,
-  onCopyMessages?: (messageIds: number[]) => void,
+  onCopyMessages?: (request: MessageCopyRequest, textFormat?: ClipboardTextFormat) => void,
   onCopyNumber?: () => void,
 ): ICopyOptions {
+  const { webPage } = statefulContent || {};
   const options: ICopyOptions = [];
   const text = getMessageText(message);
   const photo = getMessagePhoto(message)
-    || (!getMessageWebPageVideo(message) ? getMessageWebPagePhoto(message) : undefined);
+    || (!getWebPageVideo(webPage) ? getWebPagePhoto(webPage) : undefined);
   const contact = getMessageContact(message);
-  const mediaHash = photo ? getPhotoMediaHash(photo, 'inline') : undefined;
+  const mediaHash = photo ? getPhotoMediaHash(photo, 'full') : undefined;
   const canImageBeCopied = canCopy && photo && (mediaHash || hasMediaLocalBlobUrl(photo))
     && CLIPBOARD_ITEM_SUPPORTED && !IS_SAFARI;
   const selection = window.getSelection();
 
   if (canImageBeCopied) {
     options.push({
-      label: 'lng_context_copy_image',
+      label: 'ContextCopyImage',
       icon: 'copy-media',
       handler: () => {
-        Promise.resolve(mediaHash ? mediaLoader.fetch(mediaHash, ApiMediaFormat.BlobUrl) : photo!.blobUrl)
+        Promise.resolve(mediaHash ? mediaLoader.fetch(mediaHash, ApiMediaFormat.BlobUrl) : photo.blobUrl)
           .then(copyImageToClipboard);
 
         afterEffect?.();
@@ -65,7 +68,7 @@ export function getMessageCopyOptions(
 
   if (canCopy && href) {
     options.push({
-      label: 'lng_context_copy_link',
+      label: 'CopyLink',
       icon: 'copy',
       handler: () => {
         copyTextToClipboard(href);
@@ -73,7 +76,16 @@ export function getMessageCopyOptions(
         afterEffect?.();
       },
     });
-  } else if (canCopy && text) {
+  } else if (canCopy && message.content.widget && getWidgetSelectedText(message)) {
+    options.push({
+      label: 'ContextCopySelected',
+      icon: 'copy',
+      handler: () => {
+        copyTextToClipboard(getWidgetSelectedText(message)!);
+        afterEffect?.();
+      },
+    });
+  } else if (canCopy && (text || message.content.richMessage)) {
     // Detect if the user has selection in the current message
     const hasSelection = Boolean((
       selection?.anchorNode?.parentNode
@@ -85,32 +97,34 @@ export function getMessageCopyOptions(
     options.push({
       label: getCopyLabel(hasSelection),
       icon: 'copy',
-      handler: () => {
-        const messageIds = getMessageIdsForSelectedText();
-        if (messageIds?.length && onCopyMessages) {
-          onCopyMessages(messageIds);
-        } else if (hasSelection) {
-          document.execCommand('copy');
-        } else {
-          const clipboardText = renderMessageText(
-            { message, shouldRenderAsHtml: true },
-          );
-          if (clipboardText) {
-            copyHtmlToClipboard(
-              clipboardText.join(''),
-              getMessageTextWithSpoilers(message, statefulContent)!,
-            );
-          }
+      canCopyWithFormat: !hasSelection,
+      handler: (textFormat) => {
+        if (!onCopyMessages) return;
+
+        const selectionRequest = hasSelection
+          ? captureMessageCopyRequest(message.chatId, threadId, messageListType)
+          : undefined;
+        if (selectionRequest && (
+          selectionRequest.type === 'messages' || selectionRequest.messageId === message.id
+        )) {
+          onCopyMessages(selectionRequest, textFormat);
+          return;
         }
 
-        afterEffect?.();
+        onCopyMessages({
+          type: 'messages',
+          chatId: message.chatId,
+          threadId,
+          messageListType,
+          messageIds: [message.id],
+        }, textFormat);
       },
     });
   }
 
   if (onCopyLink) {
     options.push({
-      label: 'lng_context_copy_message_link',
+      label: 'ContextCopyMessageLink',
       icon: 'link',
       handler: onCopyLink,
     });
@@ -118,7 +132,7 @@ export function getMessageCopyOptions(
 
   if (contact && onCopyNumber) {
     options.push({
-      label: 'lng_profile_copy_phone',
+      label: 'ProfileCopyPhone',
       icon: 'copy',
       handler: () => {
         onCopyNumber();
@@ -130,15 +144,39 @@ export function getMessageCopyOptions(
 
   return options;
 }
+// A widget's text sits in its shadow root: Chromium and WebKit report the document's selection collapsed at the root's
+// host, and its composed ranges find the text; Firefox's range is in the root itself
+function getWidgetSelectedText(message: ApiMessage) {
+  const selection = window.getSelection();
+  const text = selection?.rangeCount ? selection.toString() : '';
+  if (!selection || !text.trim()) return undefined;
+
+  const messageElement = document.querySelector(`.Message.message-list-item[data-message-id="${message.id}"]`);
+  for (const host of messageElement?.querySelectorAll('.widget-shadow') || []) {
+    const root = host.shadowRoot;
+    if (!root) continue;
+    let range: AbstractRange | undefined;
+    try {
+      range = 'getComposedRanges' in selection ? selection.getComposedRanges({ shadowRoots: [root] })[0] : undefined;
+    } catch {
+      // An engine that takes the shadow roots as arguments
+    }
+    range ??= selection.getRangeAt(0);
+    if (!range.collapsed && (root.contains(range.startContainer) || root.contains(range.endContainer))) return text;
+  }
+
+  return undefined;
+}
+
 function checkMessageHasSelection(message: ApiMessage): boolean {
   const selection = window.getSelection();
-  const selectionParentNode = (selection?.anchorNode?.parentNode as HTMLElement);
+  const selectionParentNode = selection?.anchorNode?.parentNode as HTMLElement;
   const selectedMessageElement = selectionParentNode?.closest<HTMLDivElement>('.Message.message-list-item');
-  return getMessageHtmlId(message.id) === selectedMessageElement?.id;
+  return String(message.id) === selectedMessageElement?.dataset.messageId;
 }
-function getCopyLabel(hasSelection: boolean): string {
+function getCopyLabel(hasSelection: boolean): RegularLangKey {
   if (hasSelection) {
-    return 'lng_context_copy_selected';
+    return 'ContextCopySelected';
   }
-  return 'lng_context_copy_text';
+  return 'ContextCopyText';
 }

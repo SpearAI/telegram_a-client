@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useMemo,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -8,25 +7,25 @@ import type { ApiChat, ApiChatBannedRights } from '../../api/types';
 
 import { isChatPublic } from '../../global/helpers';
 import { selectChat, selectChatFullInfo } from '../../global/selectors';
-import buildClassName from '../../util/buildClassName';
 import stopEvent from '../../util/stopEvent';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
+import CheckboxRow from '../gili/layout/CheckboxRow';
+import { RowDividerInset } from '../gili/layout/Row';
 import Checkbox from '../ui/Checkbox';
 
 export type OwnProps = {
   chatId?: string;
-  handlePermissionChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   permissions: ApiChatBannedRights;
   isMediaDropdownOpen: boolean;
-  setIsMediaDropdownOpen: (open: boolean) => void;
   className?: string;
   shiftedClassName?: string;
   dropdownClassName?: string;
-  withCheckbox?: boolean;
   permissionGroup?: boolean;
+  handlePermissionChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  setIsMediaDropdownOpen: (open: boolean) => void;
   getControlIsDisabled?: (key: Exclude<keyof ApiChatBannedRights, 'untilDate'>) => boolean | undefined;
 };
 
@@ -37,30 +36,31 @@ type StateProps = {
 
 const permissionKeyList: (keyof ApiChatBannedRights)[] = [
   'sendPhotos', 'sendVideos', 'sendStickers',
-  'sendAudios', 'sendDocs', 'sendVoices', 'sendRoundvideos', 'embedLinks', 'sendPolls',
+  'sendAudios', 'sendDocs', 'sendVoices', 'sendRoundvideos', 'embedLinks', 'sendPolls', 'sendReactions',
 ];
 
-const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
+export const MEDIA_DROPDOWN_ROW_COUNT = permissionKeyList.length;
+
+const PermissionCheckboxList = ({
   chat,
   isMediaDropdownOpen,
-  setIsMediaDropdownOpen,
   hasLinkedChat,
   permissions,
-  handlePermissionChange,
   className,
   shiftedClassName,
   dropdownClassName,
-  withCheckbox,
-  getControlIsDisabled,
   permissionGroup,
-}) => {
+  setIsMediaDropdownOpen,
+  handlePermissionChange,
+  getControlIsDisabled,
+}: OwnProps & StateProps) => {
   const {
     showNotification,
   } = getActions();
 
   const { isForum } = chat || {};
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const isPublic = useMemo(() => chat && isChatPublic(chat), [chat]);
   const shouldDisablePermissionForPublicGroup = hasLinkedChat || isPublic;
@@ -80,12 +80,12 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
   });
 
   const handleDisabledClick = useLastCallback(() => {
-    showNotification({ message: lang('lng_rights_permission_unavailable') });
+    showNotification({ message: lang('ChatPermissionNotAvailable') });
   });
 
   return (
     <>
-      <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+      <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
         <Checkbox
           name="sendPlain"
           checked={!permissions.sendPlain}
@@ -95,8 +95,8 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
           onChange={handlePermissionChange}
           disabled={getControlIsDisabled && getControlIsDisabled('sendPlain')}
         />
-      </div>
-      <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+      </CheckboxRow>
+      <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
         <Checkbox
           name="sendMedia"
           checked={!permissions.sendMedia}
@@ -109,122 +109,134 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
           onClickLabel={handleOpenMediaDropdown}
           disabled={getControlIsDisabled && getControlIsDisabled('sendMedia')}
         />
-      </div>
+      </CheckboxRow>
       <div className={dropdownClassName}>
         <div
           className={className}
         >
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendPhotos"
               checked={!permissions.sendPhotos}
-              label={lang('UserRestrictionsSendPhotos')}
+              label={lang('SendMediaPermissionPhotos')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendPhotos')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendVideos"
               checked={!permissions.sendVideos}
-              label={lang('UserRestrictionsSendVideos')}
+              label={lang('SendMediaPermissionVideos')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendVideos')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendStickers"
               checked={!permissions.sendStickers && !permissions.sendGifs}
-              label={lang('UserRestrictionsSendStickers')}
+              label={lang('SendMediaPermissionStickersGifs')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendStickers')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendAudios"
               checked={!permissions.sendAudios}
-              label={lang('UserRestrictionsSendMusic')}
+              label={lang('SendMediaPermissionAudios')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendAudios')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendDocs"
               checked={!permissions.sendDocs}
-              label={lang('UserRestrictionsSendFiles')}
+              label={lang('SendMediaPermissionFiles')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendDocs')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendVoices"
               checked={!permissions.sendVoices}
-              label={lang('UserRestrictionsSendVoices')}
+              label={lang('SendMediaPermissionVoices')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendVoices')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendRoundvideos"
               checked={!permissions.sendRoundvideos}
-              label={lang('UserRestrictionsSendRound')}
+              label={lang('SendMediaPermissionRoundVideos')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendRoundvideos')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="embedLinks"
               checked={!permissions.embedLinks}
-              label={lang('UserRestrictionsEmbedLinks')}
+              label={lang('SendMediaPermissionWebPages')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('embedLinks')}
             />
-          </div>
+          </CheckboxRow>
 
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="sendPolls"
               checked={!permissions.sendPolls}
-              label={lang('UserRestrictionsSendPolls')}
+              label={lang('SendMediaPermissionPolls')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('sendPolls')}
             />
-          </div>
+          </CheckboxRow>
+
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+            <Checkbox
+              name="sendReactions"
+              checked={!permissions.sendReactions}
+              label={lang('UserRestrictionsSendReactions')}
+              blocking
+              permissionGroup={permissionGroup}
+              onChange={handlePermissionChange}
+              disabled={getControlIsDisabled && getControlIsDisabled('sendReactions')}
+            />
+          </CheckboxRow>
         </div>
       </div>
       <div className={shiftedClassName}>
-        <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+        <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
           <Checkbox
             name="inviteUsers"
             checked={!permissions.inviteUsers}
@@ -234,9 +246,9 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
             onChange={handlePermissionChange}
             disabled={getControlIsDisabled && getControlIsDisabled('inviteUsers')}
           />
-        </div>
-        <div
-          className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}
+        </CheckboxRow>
+        <CheckboxRow
+          dividerInset={RowDividerInset.WideRegular}
           onClick={shouldDisablePermissionForPublicGroup ? handleDisabledClick : undefined}
         >
           <Checkbox
@@ -249,9 +261,20 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
             permissionGroup={permissionGroup}
             onChange={handlePermissionChange}
           />
-        </div>
-        <div
-          className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}
+        </CheckboxRow>
+        <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+          <Checkbox
+            name="editRank"
+            checked={!permissions.editRank}
+            label={lang('UserRestrictionsEditRank')}
+            blocking
+            permissionGroup={permissionGroup}
+            onChange={handlePermissionChange}
+            disabled={getControlIsDisabled && getControlIsDisabled('editRank')}
+          />
+        </CheckboxRow>
+        <CheckboxRow
+          dividerInset={RowDividerInset.WideRegular}
           onClick={shouldDisablePermissionForPublicGroup ? handleDisabledClick : undefined}
         >
           <Checkbox
@@ -264,19 +287,19 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
               : shouldDisablePermissionForPublicGroup}
             onChange={handlePermissionChange}
           />
-        </div>
+        </CheckboxRow>
         {isForum && (
-          <div className={buildClassName('ListItem', withCheckbox && 'with-checkbox')}>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="manageTopics"
               checked={!permissions.manageTopics}
-              label={lang('CreateTopicsPermission')}
+              label={lang('UserRestrictionsCreateTopics')}
               blocking
               permissionGroup={permissionGroup}
               onChange={handlePermissionChange}
               disabled={getControlIsDisabled && getControlIsDisabled('manageTopics')}
             />
-          </div>
+          </CheckboxRow>
         )}
       </div>
     </>
@@ -284,7 +307,7 @@ const PermissionCheckboxList: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = chatId ? selectChat(global, chatId) : undefined;
     const fullInfo = chat && selectChatFullInfo(global, chat.id);
     const hasLinkedChat = Boolean(fullInfo?.linkedChatId);

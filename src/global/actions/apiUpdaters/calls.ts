@@ -1,10 +1,11 @@
 import type { ActionReturnType } from '../../types';
 
+import { ARE_CALLS_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { omit } from '../../../util/iteratees';
 import { notifyAboutCall } from '../../../util/notifications';
 import { onTickEnd } from '../../../util/schedulers';
-import { ARE_CALLS_SUPPORTED } from '../../../util/windowEnvironment';
+import { callApi } from '../../../api/gramjs';
 import { addActionHandler, getGlobal } from '../../index';
 import { updateChat, updateChatFullInfo } from '../../reducers';
 import { removeGroupCall, updateGroupCall, updateGroupCallParticipant } from '../../reducers/calls';
@@ -17,7 +18,7 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
   switch (update['@type']) {
     case 'updateGroupCall': {
       if (update.call.connectionState === 'discarded') {
-        if (global.groupCalls.activeGroupCallId) {
+        if (global.groupCalls.activeGroupCallId === update.call.id) {
           if ('leaveGroupCall' in actions) actions.leaveGroupCall({ shouldRemove: true, tabId: getCurrentTabId() });
           return undefined;
         } else {
@@ -54,7 +55,7 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       const { groupCallId, participants, nextOffset } = update;
       const { currentUserId } = global;
 
-      // `secret-sauce` should disconnect if the participant is us but from another device
+      // `vibecalls` should disconnect if the participant is us but from another device
       global = getGlobal();
       participants.forEach((participant) => {
         if (participant.id) {
@@ -88,6 +89,19 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
 
       const { call } = update;
 
+      // Another call (P2P or group) is already active: auto-discard the new incoming call as busy.
+      const isInOtherPhoneCall = Boolean(phoneCall?.id) && call.id !== phoneCall.id;
+      const isInGroupCall = Boolean(global.groupCalls.activeGroupCallId) && !phoneCall;
+      if (isInOtherPhoneCall || isInGroupCall) {
+        if (call.state !== 'discarded') {
+          callApi('discardCall', {
+            call,
+            isBusy: true,
+          });
+        }
+        return undefined;
+      }
+
       if (phoneCall) {
         if (call.state === 'discarded') {
           actions.playGroupCallSound({ sound: 'end' });
@@ -107,9 +121,11 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       if (!isOutgoing && call.state === 'requested') {
         onTickEnd(() => {
           global = getGlobal();
+          const user = selectPhoneCallUser(global);
+          if (!user) return;
           notifyAboutCall({
             call,
-            user: selectPhoneCallUser(global)!,
+            user,
           });
         });
 

@@ -1,17 +1,16 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   beginHeavyAnimation,
   memo, useEffect, useLayoutEffect, useRef,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type { ActiveEmojiInteraction } from '../../global/types';
+import type { ActiveEmojiInteraction } from '../../types';
 
 import {
   selectAnimatedEmojiEffect,
 } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
-import { IS_ANDROID } from '../../util/windowEnvironment';
+import { getEmojiFitzModifier } from '../../util/emoji/skinTone';
 
 import useFlag from '../../hooks/useFlag';
 import useLastCallback from '../../hooks/useLastCallback';
@@ -33,15 +32,15 @@ const HIDE_ANIMATION_DURATION = 250;
 const PLAYING_DURATION = 3000;
 const EFFECT_SIZE = 309;
 
-const EmojiInteractionAnimation: FC<OwnProps & StateProps> = ({
+const EmojiInteractionAnimation = ({
   effectAnimationId,
   activeEmojiInteraction,
-}) => {
+}: OwnProps & StateProps) => {
   const { stopActiveEmojiInteraction } = getActions();
 
   const [isHiding, startHiding] = useFlag(false);
   const [isPlaying, startPlaying] = useFlag(false);
-  const timeoutRef = useRef<NodeJS.Timeout>();
+  const timeoutRef = useRef<number>();
 
   const stop = useLastCallback(() => {
     startHiding();
@@ -76,14 +75,22 @@ const EmojiInteractionAnimation: FC<OwnProps & StateProps> = ({
   useLayoutEffect(() => {
     const endHeavyAnimation = beginHeavyAnimation();
 
-    timeoutRef.current = setTimeout(() => {
+    timeoutRef.current = window.setTimeout(() => {
       stop();
       endHeavyAnimation();
     }, PLAYING_DURATION);
-  }, [stop]);
+
+    return () => {
+      clearTimeout(timeoutRef.current);
+      endHeavyAnimation();
+    };
+  }, []);
 
   const effectHash = effectAnimationId && `sticker${effectAnimationId}`;
   const effectTgsUrl = useMedia(effectHash, !effectAnimationId);
+  const fitzModifier = activeEmojiInteraction.animatedEffect
+    ? getEmojiFitzModifier(activeEmojiInteraction.animatedEffect)
+    : 0;
 
   if (!activeEmojiInteraction.startSize) {
     return undefined;
@@ -102,11 +109,11 @@ const EmojiInteractionAnimation: FC<OwnProps & StateProps> = ({
       style={`--scale: ${scale}; --start-x: ${activeEmojiInteraction.x}px; --start-y: ${activeEmojiInteraction.y}px;`}
     >
       <AnimatedSticker
-        key={`effect_${effectAnimationId}`}
+        key={`effect_${effectAnimationId}_${fitzModifier}`}
         size={EFFECT_SIZE}
         tgsUrl={effectTgsUrl}
+        fitzModifier={fitzModifier}
         play
-        quality={IS_ANDROID ? 0.5 : undefined}
         forceAlways
         noLoop
         onLoad={startPlaying}
@@ -116,7 +123,7 @@ const EmojiInteractionAnimation: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { activeEmojiInteraction }): StateProps => {
+  (global, { activeEmojiInteraction }): Complete<StateProps> => {
     const animatedEffect = activeEmojiInteraction.animatedEffect !== undefined
       && selectAnimatedEmojiEffect(global, activeEmojiInteraction.animatedEffect);
     return {

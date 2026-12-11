@@ -1,14 +1,16 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
-import { getActions, getGlobal } from '../../global';
+import { getActions } from '../../global';
 
-import type { ApiAvailableReaction, ApiReactionWithPaid, ApiSticker } from '../../api/types';
+import type {
+  ApiAvailableReaction, ApiEmojiStatusType, ApiReactionWithPaid, ApiSticker,
+} from '../../api/types';
 import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 import type { StickerSetOrReactionsSetOrRecent } from '../../types';
 
 import {
+  COLLECTIBLE_STATUS_SET_ID,
   DEFAULT_STATUS_ICON_ID,
   DEFAULT_TOPIC_ICON_STICKER_ID,
   EFFECT_EMOJIS_SET_ID,
@@ -19,23 +21,25 @@ import {
   RECENT_SYMBOL_SET_ID,
   STICKER_SIZE_PICKER,
 } from '../../config';
-import { getReactionKey } from '../../global/helpers';
-import { selectIsAlwaysHighPriorityEmoji, selectIsSetPremium } from '../../global/selectors';
+import { getIsStickerSetInstalled, getReactionKey } from '../../global/helpers';
+import { selectIsSetPremium } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
+import windowSize from '../../util/windowSize';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useFlag from '../../hooks/useFlag';
 import { useIsIntersecting } from '../../hooks/useIntersectionObserver';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useMediaTransitionDeprecated from '../../hooks/useMediaTransitionDeprecated';
-import useOldLang from '../../hooks/useOldLang';
 import useResizeObserver from '../../hooks/useResizeObserver';
-import useWindowSize from '../../hooks/window/useWindowSize';
 
 import Button from '../ui/Button';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import GiftEffectWrapper from './gift/GiftEffectWrapper';
 import Icon from './icons/Icon';
 import ReactionEmoji from './reactions/ReactionEmoji';
+import SharedCanvas from './SharedCanvas';
 import StickerButton from './StickerButton';
 
 import grey from '../../assets/icons/forumTopic/grey.svg';
@@ -53,13 +57,17 @@ type OwnProps = {
   isCurrentUserPremium?: boolean;
   shouldHideHeader?: boolean;
   selectedReactionIds?: string[];
+  withSelectionOrder?: boolean;
   withDefaultTopicIcon?: boolean;
   withDefaultStatusIcon?: boolean;
   isChatEmojiSet?: boolean;
   isChatStickerSet?: boolean;
   isTranslucent?: boolean;
+  withInstantThumbs?: boolean;
   noContextMenus?: boolean;
+  noAddButton?: boolean;
   forcePlayback?: boolean;
+  collectibleStatuses?: ApiEmojiStatusType[];
   observeIntersection?: ObserveFn;
   observeIntersectionForPlayingItems: ObserveFn;
   observeIntersectionForShowingItems: ObserveFn;
@@ -70,9 +78,7 @@ type OwnProps = {
   onStickerUnfave?: (sticker: ApiSticker) => void;
   onStickerFave?: (sticker: ApiSticker) => void;
   onStickerRemoveRecent?: (sticker: ApiSticker) => void;
-  onContextMenuOpen?: NoneToVoidFunction;
-  onContextMenuClose?: NoneToVoidFunction;
-  onContextMenuClick?: NoneToVoidFunction;
+  onDismiss?: NoneToVoidFunction;
 };
 
 const ITEMS_PER_ROW_FALLBACK = 8;
@@ -81,7 +87,7 @@ const ITEMS_MINI_MOBILE_PER_ROW_FALLBACK = 6;
 const MOBILE_WIDTH_THRESHOLD_PX = 440;
 const MINI_MOBILE_WIDTH_THRESHOLD_PX = 362;
 
-const StickerSet: FC<OwnProps> = ({
+const StickerSet = ({
   stickerSet,
   loadAndPlay,
   index,
@@ -96,12 +102,16 @@ const StickerSet: FC<OwnProps> = ({
   shouldHideHeader,
   withDefaultTopicIcon,
   selectedReactionIds,
+  withSelectionOrder,
   withDefaultStatusIcon,
   isChatEmojiSet,
   isChatStickerSet,
   isTranslucent,
+  withInstantThumbs,
   noContextMenus,
+  noAddButton,
   forcePlayback,
+  collectibleStatuses,
   observeIntersection,
   observeIntersectionForPlayingItems,
   observeIntersectionForShowingItems,
@@ -111,10 +121,8 @@ const StickerSet: FC<OwnProps> = ({
   onStickerUnfave,
   onStickerFave,
   onStickerRemoveRecent,
-  onContextMenuOpen,
-  onContextMenuClose,
-  onContextMenuClick,
-}) => {
+  onDismiss,
+}: OwnProps) => {
   const {
     clearRecentStickers,
     clearRecentCustomEmoji,
@@ -124,23 +132,16 @@ const StickerSet: FC<OwnProps> = ({
     loadStickers,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
 
-  // eslint-disable-next-line no-null/no-null
-  const sharedCanvasRef = useRef<HTMLCanvasElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const sharedCanvasHqRef = useRef<HTMLCanvasElement>(null);
-
-  const lang = useOldLang();
-  const { width: windowWidth } = useWindowSize();
+  const lang = useLang();
   const [isConfirmModalOpen, openConfirmModal, closeConfirmModal] = useFlag();
   const { isMobile } = useAppLayout();
 
-  const [itemsPerRow, setItemsPerRow] = useState(getItemsPerRowFallback(windowWidth));
+  const [itemsPerRow, setItemsPerRow] = useState(() => getItemsPerRowFallback(windowSize.get().width));
 
   const isIntersecting = useIsIntersecting(ref, observeIntersection ?? observeIntersectionForShowingItems);
-  const transitionClassNames = useMediaTransitionDeprecated(isIntersecting);
+  const transitionClassNames = useMediaTransitionDeprecated(isIntersecting || isNearActive || withInstantThumbs);
 
   // `isNearActive` is set in advance during animation, but it is not reliable for short sets
   const shouldRender = isNearActive || isIntersecting;
@@ -149,6 +150,7 @@ const StickerSet: FC<OwnProps> = ({
   const emojiMarginPx = isMobile ? 8 : 10;
   const emojiVerticalMarginPx = isMobile ? 8 : 4;
   const isRecent = stickerSet.id === RECENT_SYMBOL_SET_ID;
+  const isStatusCollectible = stickerSet.id === COLLECTIBLE_STATUS_SET_ID;
   const isFavorite = stickerSet.id === FAVORITE_SYMBOL_SET_ID;
   const isPopular = stickerSet.id === POPULAR_SYMBOL_SET_ID;
   const isEmoji = stickerSet.isEmoji;
@@ -207,7 +209,7 @@ const StickerSet: FC<OwnProps> = ({
 
   const calculateItemsPerRow = useLastCallback((width: number) => {
     if (!width) {
-      return getItemsPerRowFallback(windowWidth);
+      return getItemsPerRowFallback(windowSize.get().width);
     }
 
     return Math.floor((width + margin) / (itemSize + margin));
@@ -237,7 +239,7 @@ const StickerSet: FC<OwnProps> = ({
 
   const isLocked = !isSavedMessages && !isCurrentUserPremium && isPremiumSet && !isChatEmojiSet;
 
-  const isInstalled = stickerSet.installedDate && !stickerSet.isArchived;
+  const isInstalled = getIsStickerSetInstalled(stickerSet) && !stickerSet.isArchived;
 
   const canCut = !isInstalled && stickerSet.id !== RECENT_SYMBOL_SET_ID
     && stickerSet.id !== POPULAR_SYMBOL_SET_ID && stickerSet.id !== EFFECT_EMOJIS_SET_ID
@@ -255,11 +257,15 @@ const StickerSet: FC<OwnProps> = ({
   const favoriteStickerIdsSet = useMemo(() => (
     favoriteStickers ? new Set(favoriteStickers.map(({ id }) => id)) : undefined
   ), [favoriteStickers]);
-  const withAddSetButton = !shouldHideHeader && !isRecent && isEmoji && !isPopular && !isChatEmojiSet
+  const collectibleEmojiIdsSet = useMemo(() => (
+    collectibleStatuses ? new Set(collectibleStatuses.map(({ documentId }) => documentId)) : undefined
+  ), [collectibleStatuses]);
+  const withAddSetButton = !noAddButton && !shouldHideHeader && !isRecent && !isStatusCollectible
+    && isEmoji && !isPopular && !isChatEmojiSet
     && (!isInstalled || (!isCurrentUserPremium && !isSavedMessages));
   const addSetButtonText = useMemo(() => {
     if (isLocked) {
-      if (isInstalled) return lang('lng_emoji_premium_restore');
+      if (isInstalled) return lang('EmojiPremiumRestore');
       return lang('Unlock');
     }
 
@@ -274,18 +280,21 @@ const StickerSet: FC<OwnProps> = ({
       className={
         buildClassName('symbol-set', isLocked && 'symbol-set-locked')
       }
+      data-testid="sticker-set"
     >
       {!shouldHideHeader && (
         <div className="symbol-set-header">
           <p className={buildClassName('symbol-set-title', withAddSetButton && 'symbol-set-title-external')}>
-            {isLocked && <Icon name="lock-badge" className="symbol-set-locked-icon" />}
+            {isLocked && <Icon name="lock-filled" className="symbol-set-locked-icon" />}
             <span className="symbol-set-name">{stickerSet.title}</span>
             {(isChatEmojiSet || isChatStickerSet) && (
               <span className="symbol-set-chat">{lang(isChatEmojiSet ? 'GroupEmoji' : 'GroupStickers')}</span>
             )}
             {withAddSetButton && Boolean(stickerSet.stickers) && (
               <span className="symbol-set-amount">
-                {lang(isEmoji ? 'EmojiCount' : 'Stickers', stickerSet.stickers.length, 'i')}
+                {lang(isEmoji ? 'EmojiCount' : 'StickerPackStickerCount', {
+                  count: lang.number(stickerSet.stickers.length),
+                }, { pluralValue: stickerSet.stickers.length })}
               </span>
             )}
           </p>
@@ -312,107 +321,112 @@ const StickerSet: FC<OwnProps> = ({
           transitionClassNames,
           stickerSet.id === EFFECT_EMOJIS_SET_ID && 'effect-emojis',
         )}
-        style={`height: ${height}px;`}
+        style={`${withInstantThumbs ? 'min-height' : 'height'}: ${height}px;`}
       >
-        <canvas
-          ref={sharedCanvasRef}
-          className="shared-canvas"
-          style={canCut ? `height: ${heightWhenCut}px;` : undefined}
-        />
-        {(isRecent || isFavorite || canCut) && <canvas ref={sharedCanvasHqRef} className="shared-canvas" />}
-        {withDefaultTopicIcon && (
-          <Button
-            className="StickerButton custom-emoji"
-            color="translucent"
-            onClick={handleDefaultTopicIconClick}
-            key="default-topic-icon"
-          >
-            <img src={grey} alt="Reset" className="sticker-media" draggable={false} />
-          </Button>
-        )}
-        {withDefaultStatusIcon && (
-          <Button
-            className="StickerButton custom-emoji status-default"
-            color="translucent"
-            onClick={handleDefaultStatusIconClick}
-            key="default-status-icon"
-          >
-            <Icon name="star" />
-          </Button>
-        )}
-        {shouldRender && stickerSet.reactions?.map((reaction) => {
-          const reactionId = getReactionKey(reaction);
-          const isSelected = reactionId ? selectedReactionIds?.includes(reactionId) : undefined;
-
-          return (
-            <ReactionEmoji
-              key={`${stickerSet.id}_${reactionId}`}
-              reaction={reaction}
-              isSelected={isSelected}
-              loadAndPlay={loadAndPlay}
-              availableReactions={availableReactions}
-              observeIntersection={observeIntersectionForPlayingItems}
-              onClick={onReactionSelect!}
-              onContextMenu={onReactionContext}
-              sharedCanvasRef={sharedCanvasRef}
-              sharedCanvasHqRef={sharedCanvasHqRef}
-              forcePlayback={forcePlayback}
+        <SharedCanvas>
+          {withDefaultTopicIcon && (
+            <Button
+              className="StickerButton custom-emoji"
+              color="translucent"
+              onClick={handleDefaultTopicIconClick}
+              key="default-topic-icon"
+            >
+              <img src={grey} alt={lang('Reset')} className="sticker-media" draggable={false} />
+            </Button>
+          )}
+          {withDefaultStatusIcon && (
+            <Button
+              className="StickerButton custom-emoji status-default"
+              color="translucent"
+              onClick={handleDefaultStatusIconClick}
+              key="default-status-icon"
+              iconName="star"
             />
-          );
-        })}
-        {shouldRender && stickerSet.stickers?.slice(0, isCut ? itemsBeforeCutout : stickerSet.stickers.length)
-          .map((sticker, i) => {
-            const isHqEmoji = (isRecent || isFavorite)
-              && selectIsAlwaysHighPriorityEmoji(getGlobal(), sticker.stickerSetInfo);
-            const canvasRef = (canCut && i >= itemsBeforeCutout) || isHqEmoji
-              ? sharedCanvasHqRef
-              : sharedCanvasRef;
-            const reactionId = sticker.isCustomEmoji ? sticker.id : sticker.emoji;
-            const isSelected = reactionId ? selectedReactionIds?.includes(reactionId) : undefined;
+          )}
+          {shouldRender && stickerSet.reactions?.map((reaction) => {
+            const reactionId = getReactionKey(reaction);
+            const selectionIndex = selectedReactionIds?.indexOf(reactionId) ?? -1;
 
             return (
-              <StickerButton
-                key={sticker.id}
-                sticker={sticker}
-                size={itemSize}
+              <ReactionEmoji
+                key={`${stickerSet.id}_${reactionId}`}
+                reaction={reaction}
+                isSelected={selectionIndex !== -1}
+                selectionOrder={withSelectionOrder && selectionIndex !== -1 ? selectionIndex + 1 : undefined}
+                loadAndPlay={loadAndPlay}
+                availableReactions={availableReactions}
                 observeIntersection={observeIntersectionForPlayingItems}
-                observeIntersectionForShowing={observeIntersectionForShowingItems}
-                noPlay={!loadAndPlay}
-                isSavedMessages={isSavedMessages}
-                isStatusPicker={isStatusPicker}
-                canViewSet
-                noContextMenu={noContextMenus}
-                isCurrentUserPremium={isCurrentUserPremium}
-                shouldIgnorePremium={isChatEmojiSet}
-                sharedCanvasRef={canvasRef}
-                withTranslucentThumb={isTranslucent}
-                onClick={onStickerSelect}
-                clickArg={sticker}
-                isSelected={isSelected}
-                onUnfaveClick={isFavorite && favoriteStickerIdsSet?.has(sticker.id) ? onStickerUnfave : undefined}
-                onFaveClick={!favoriteStickerIdsSet?.has(sticker.id) ? onStickerFave : undefined}
-                onRemoveRecentClick={isRecent ? onStickerRemoveRecent : undefined}
-                onContextMenuOpen={onContextMenuOpen}
-                onContextMenuClose={onContextMenuClose}
-                onContextMenuClick={onContextMenuClick}
+                onClick={onReactionSelect!}
+                onContextMenu={onReactionContext}
                 forcePlayback={forcePlayback}
-                isEffectEmoji={stickerSet.id === EFFECT_EMOJIS_SET_ID}
-                noShowPremium={isCurrentUserPremium
-                  && (stickerSet.id === EFFECT_STICKERS_SET_ID || stickerSet.id === EFFECT_EMOJIS_SET_ID)}
               />
             );
           })}
-        {isCut && totalItemsCount > itemsBeforeCutout && (
-          <Button
-            className="StickerButton custom-emoji set-expand"
-            round
-            color="translucent"
-            onClick={expand}
-            key="more"
-          >
-            +{totalItemsCount - itemsBeforeCutout}
-          </Button>
-        )}
+          {shouldRender && stickerSet.stickers?.slice(0, isCut ? itemsBeforeCutout : stickerSet.stickers.length)
+            .map((sticker) => {
+              const reactionId = sticker.isCustomEmoji
+                ? getReactionKey({ type: 'custom', documentId: sticker.id })
+                : sticker.emoji && getReactionKey({ type: 'emoji', emoticon: sticker.emoji });
+              const selectionIndex = reactionId ? selectedReactionIds?.indexOf(reactionId) ?? -1 : -1;
+
+              const withSparkles = stickerSet.id === COLLECTIBLE_STATUS_SET_ID
+                || collectibleEmojiIdsSet?.has(sticker.id);
+
+              const component = (
+                <StickerButton
+                  key={sticker.id}
+                  sticker={sticker}
+                  size={itemSize}
+                  observeIntersection={observeIntersectionForPlayingItems}
+                  observeIntersectionForShowing={observeIntersectionForShowingItems}
+                  noPlay={!loadAndPlay}
+                  isSavedMessages={isSavedMessages}
+                  isStatusPicker={isStatusPicker}
+                  canViewSet
+                  noContextMenu={noContextMenus}
+                  isCurrentUserPremium={isCurrentUserPremium}
+                  shouldIgnorePremium={isChatEmojiSet}
+                  withTranslucentThumb={isTranslucent}
+                  withInstantThumb={withInstantThumbs}
+                  onClick={onStickerSelect}
+                  clickArg={sticker}
+                  noIcons={isEmoji && !isRecent}
+                  isSelected={selectionIndex !== -1}
+                  selectionOrder={withSelectionOrder && selectionIndex !== -1 ? selectionIndex + 1 : undefined}
+                  onUnfaveClick={isFavorite && favoriteStickerIdsSet?.has(sticker.id) ? onStickerUnfave : undefined}
+                  onFaveClick={!favoriteStickerIdsSet?.has(sticker.id) ? onStickerFave : undefined}
+                  onRemoveRecentClick={isRecent ? onStickerRemoveRecent : undefined}
+                  onDismiss={onDismiss}
+                  forcePlayback={forcePlayback}
+                  isEffectEmoji={stickerSet.id === EFFECT_EMOJIS_SET_ID}
+                  noShowPremium={isCurrentUserPremium
+                    && (stickerSet.id === EFFECT_STICKERS_SET_ID || stickerSet.id === EFFECT_EMOJIS_SET_ID)}
+                />
+              );
+
+              if (withSparkles) {
+                return (
+                  <GiftEffectWrapper className="gift-effect-wrapper" withSparkles>
+                    {component}
+                  </GiftEffectWrapper>
+                );
+              }
+
+              return component;
+            })}
+          {isCut && totalItemsCount > itemsBeforeCutout && (
+            <Button
+              className="StickerButton custom-emoji set-expand"
+              round
+              color="translucent"
+              onClick={expand}
+              key="more"
+            >
+              +
+              {totalItemsCount - itemsBeforeCutout}
+            </Button>
+          )}
+        </SharedCanvas>
       </div>
 
       {isRecent && (

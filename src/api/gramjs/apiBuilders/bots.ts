@@ -5,6 +5,7 @@ import type {
   ApiAttachBotIcon,
   ApiAttachMenuPeerType,
   ApiBotApp,
+  ApiBotAppSettings,
   ApiBotCommand,
   ApiBotInfo,
   ApiBotInlineMediaResult,
@@ -12,30 +13,176 @@ import type {
   ApiBotInlineSwitchPm,
   ApiBotInlineSwitchWebview,
   ApiBotMenuButton,
+  ApiInlineQueryPeerType,
   ApiInlineResultType,
+  ApiJoinChatBotResult,
+  ApiKeyboardButton,
+  ApiKeyboardButtonStyle,
   ApiMessagesBotApp,
+  ApiReplyKeyboard,
+  MediaContainer,
+  MediaContent,
 } from '../../types';
 
+import int2hex from '../../../util/int2hex';
 import { pick } from '../../../util/iteratees';
-import { addDocumentToLocalDb } from '../helpers';
-import { buildApiPhoto, buildApiThumbnailFromStripped } from './common';
-import { omitVirtualClassFields } from './helpers';
-import { buildApiDocument, buildApiWebDocument, buildVideoFromDocument } from './messageContent';
+import { toJSNumber } from '../../../util/numbers';
+import { addDocumentToLocalDb } from '../helpers/localDb';
+import { buildApiInlineButtonAction, buildApiReplyButtonAction } from './buttons';
+import { buildApiMessageEntity, buildApiPhoto } from './common';
+import {
+  buildApiDocument,
+  buildApiRichMessage,
+  buildApiWebDocument,
+  buildApiWidget,
+  buildAudioFromDocument,
+  buildGeoPoint,
+  buildVideoFromDocument,
+} from './messageContent';
+import { buildSvgPath } from './pathBytesToSvg';
 import { buildApiPeerId } from './peers';
 import { buildStickerFromDocument } from './symbols';
 
+export function buildReplyButtons(
+  replyMarkup: GramJs.TypeReplyMarkup | undefined,
+): ApiReplyKeyboard | undefined {
+  if (!(replyMarkup instanceof GramJs.ReplyKeyboardMarkup || replyMarkup instanceof GramJs.ReplyInlineMarkup)) {
+    return undefined;
+  }
+
+  const markup = replyMarkup.rows.map(({ buttons }) => {
+    return buttons.map((button) => buildReplyButton(button));
+  });
+
+  if (markup.every((row) => !row.length)) return undefined;
+
+  return {
+    [replyMarkup instanceof GramJs.ReplyKeyboardMarkup ? 'keyboardButtons' : 'inlineButtons']: markup,
+    keyboardPlaceholder: replyMarkup instanceof GramJs.ReplyKeyboardMarkup ? replyMarkup.placeholder : undefined,
+    isKeyboardSingleUse: replyMarkup instanceof GramJs.ReplyKeyboardMarkup ? replyMarkup.singleUse : undefined,
+    isKeyboardSelective: replyMarkup instanceof GramJs.ReplyKeyboardMarkup ? replyMarkup.selective : undefined,
+    isKeyboardFullHeight: replyMarkup instanceof GramJs.ReplyKeyboardMarkup && !replyMarkup.resize ? true : undefined,
+  };
+}
+
+function buildReplyButton(
+  button: GramJs.KeyboardButton | GramJs.KeyboardInlineButton,
+): ApiKeyboardButton {
+  return {
+    text: button.text,
+    style: button.style && buildApiKeyboardButtonStyle(button.style),
+    action: button instanceof GramJs.KeyboardInlineButton
+      ? buildApiInlineButtonAction(button.type) : buildApiReplyButtonAction(button.type),
+  };
+}
+
+export function buildApiKeyboardButtonStyle(
+  style: GramJs.TypeKeyboardButtonStyle,
+): ApiKeyboardButtonStyle | undefined {
+  const { bgPrimary, bgDanger, bgSuccess, icon } = style;
+
+  return {
+    type: bgPrimary ? 'primary' : bgDanger ? 'destructive' : bgSuccess ? 'success' : undefined,
+    iconId: icon?.toString(),
+  };
+}
+
+export function buildBotInlineMessage(
+  sendMessage: GramJs.TypeBotInlineMessage, type: string, document?: GramJs.TypeDocument, photo?: GramJs.TypePhoto,
+): MediaContainer & { replyMarkup?: ApiReplyKeyboard } {
+  const content: MediaContent = {};
+
+  if (sendMessage instanceof GramJs.BotInlineMessageText) {
+    content.text = {
+      text: sendMessage.message,
+      entities: sendMessage.entities?.map(buildApiMessageEntity),
+    };
+  } else if (sendMessage instanceof GramJs.BotInlineMessageMediaAuto) {
+    if (sendMessage.message) {
+      content.text = {
+        text: sendMessage.message,
+        entities: sendMessage.entities?.map(buildApiMessageEntity),
+      };
+    }
+
+    if (type === 'photo' && photo instanceof GramJs.Photo) {
+      content.photo = buildApiPhoto(photo);
+    } else if (type === 'audio' && document instanceof GramJs.Document) {
+      content.audio = buildAudioFromDocument(document);
+    } else if (type === 'video' && document instanceof GramJs.Document) {
+      content.video = buildVideoFromDocument(document);
+    } else if (type === 'sticker' && document instanceof GramJs.Document) {
+      content.sticker = buildStickerFromDocument(document);
+    } else if (type === 'file' && document instanceof GramJs.Document) {
+      content.document = buildApiDocument(document);
+    } else if (type === 'gif' && document instanceof GramJs.Document) {
+      content.video = buildVideoFromDocument(document);
+    }
+  } else if (sendMessage instanceof GramJs.BotInlineMessageMediaGeo) {
+    content.location = {
+      mediaType: 'geo',
+      geo: buildGeoPoint(sendMessage.geo)!,
+    };
+  } else if (sendMessage instanceof GramJs.BotInlineMessageMediaVenue) {
+    content.location = {
+      mediaType: 'venue',
+      geo: buildGeoPoint(sendMessage.geo)!,
+      title: sendMessage.title,
+      address: sendMessage.address,
+      provider: sendMessage.provider,
+      venueId: sendMessage.venueId,
+      venueType: sendMessage.venueType,
+    };
+  } else if (sendMessage instanceof GramJs.BotInlineMessageMediaContact) {
+    content.contact = {
+      mediaType: 'contact',
+      phoneNumber: sendMessage.phoneNumber,
+      firstName: sendMessage.firstName,
+      lastName: sendMessage.lastName,
+      userId: '0',
+    };
+  } else if (sendMessage instanceof GramJs.BotInlineMessageMediaInvoice) {
+    content.invoice = {
+      mediaType: 'invoice',
+      isTest: sendMessage.test,
+      title: sendMessage.title,
+      description: sendMessage.description,
+      photo: buildApiWebDocument(sendMessage.photo),
+      currency: sendMessage.currency,
+      amount: toJSNumber(sendMessage.totalAmount),
+    };
+  } else if (sendMessage instanceof GramJs.BotInlineMessageRichMessage) {
+    content.richMessage = buildApiRichMessage(sendMessage.richMessage);
+  } else if (sendMessage instanceof GramJs.BotInlineMessageWidget) {
+    content.widget = buildApiWidget(sendMessage);
+    if (sendMessage.message) {
+      content.text = {
+        text: sendMessage.message,
+        entities: sendMessage.entities?.map(buildApiMessageEntity),
+      };
+    }
+  }
+
+  return {
+    content,
+    replyMarkup: buildReplyButtons(sendMessage.replyMarkup) || undefined,
+  };
+}
+
 export function buildApiBotInlineResult(result: GramJs.BotInlineResult, queryId: string): ApiBotInlineResult {
   const {
-    id, type, title, description, url, thumb,
+    id, type, title, description, url, thumb, content, sendMessage,
   } = result;
 
   return {
     id,
     queryId,
     type: type as ApiInlineResultType,
+    sendMessage: buildBotInlineMessage(sendMessage, type),
     title,
     description,
     url,
+    content: buildApiWebDocument(content),
     webThumbnail: buildApiWebDocument(thumb),
   };
 }
@@ -44,7 +191,7 @@ export function buildApiBotInlineMediaResult(
   result: GramJs.BotInlineMediaResult, queryId: string,
 ): ApiBotInlineMediaResult {
   const {
-    id, type, title, description, photo, document,
+    id, type, title, description, sendMessage, photo, document,
   } = result;
 
   return {
@@ -56,9 +203,10 @@ export function buildApiBotInlineMediaResult(
     ...(type === 'sticker' && document instanceof GramJs.Document && { sticker: buildStickerFromDocument(document) }),
     ...(photo instanceof GramJs.Photo && { photo: buildApiPhoto(photo) }),
     ...(type === 'gif' && document instanceof GramJs.Document && { gif: buildVideoFromDocument(document) }),
-    ...(type === 'video' && document instanceof GramJs.Document && {
-      thumbnail: buildApiThumbnailFromStripped(document.thumbs),
-    }),
+    ...(type === 'file' && document instanceof GramJs.Document && { document: buildApiDocument(document) }),
+    ...(type === 'audio' && document instanceof GramJs.Document && { audio: buildAudioFromDocument(document) }),
+    ...(type === 'video' && document instanceof GramJs.Document && { video: buildVideoFromDocument(document) }),
+    sendMessage: buildBotInlineMessage(sendMessage, type, document, photo),
   };
 }
 
@@ -77,20 +225,22 @@ export function buildApiAttachBot(bot: GramJs.AttachMenuBot): ApiAttachBot {
     shortName: bot.shortName,
     isForAttachMenu: bot.showInAttachMenu!,
     isForSideMenu: bot.showInSideMenu,
-    attachMenuPeerTypes: bot.peerTypes?.map(buildApiAttachMenuPeerType)!,
+    attachMenuPeerTypes: bot.peerTypes && buildApiAttachMenuPeerType(bot.peerTypes),
     icons: bot.icons.map(buildApiAttachMenuIcon).filter(Boolean),
     isInactive: bot.inactive,
     isDisclaimerNeeded: bot.sideMenuDisclaimerNeeded,
   };
 }
 
-function buildApiAttachMenuPeerType(peerType: GramJs.TypeAttachMenuPeerType): ApiAttachMenuPeerType {
-  if (peerType instanceof GramJs.AttachMenuPeerTypeBotPM) return 'bots';
-  if (peerType instanceof GramJs.AttachMenuPeerTypePM) return 'users';
-  if (peerType instanceof GramJs.AttachMenuPeerTypeChat) return 'chats';
-  if (peerType instanceof GramJs.AttachMenuPeerTypeBroadcast) return 'channels';
-  if (peerType instanceof GramJs.AttachMenuPeerTypeSameBotPM) return 'self';
-  return undefined!; // Never reached
+function buildApiAttachMenuPeerType(peerTypes: GramJs.TypeAttachMenuPeerType[]): ApiAttachMenuPeerType[] {
+  return peerTypes.flatMap((peerType) => {
+    if (peerType instanceof GramJs.AttachMenuPeerTypeBotPM) return ['bots'];
+    if (peerType instanceof GramJs.AttachMenuPeerTypePM) return ['users'];
+    if (peerType instanceof GramJs.AttachMenuPeerTypeChat) return ['chats', 'groups'];
+    if (peerType instanceof GramJs.AttachMenuPeerTypeBroadcast) return ['channels'];
+    if (peerType instanceof GramJs.AttachMenuPeerTypeSameBotPM) return ['self'];
+    return [];
+  });
 }
 
 function buildApiAttachMenuIcon(icon: GramJs.AttachMenuBotIcon): ApiAttachBotIcon | undefined {
@@ -111,7 +261,7 @@ function buildApiAttachMenuIcon(icon: GramJs.AttachMenuBotIcon): ApiAttachBotIco
 export function buildApiBotInfo(botInfo: GramJs.BotInfo, chatId: string): ApiBotInfo {
   const {
     description, descriptionPhoto, descriptionDocument, userId, commands, menuButton, privacyPolicyUrl,
-    hasPreviewMedias,
+    hasPreviewMedias, appSettings,
   } = botInfo;
 
   const botId = userId && buildApiPeerId(userId, 'user');
@@ -129,13 +279,27 @@ export function buildApiBotInfo(botInfo: GramJs.BotInfo, chatId: string): ApiBot
     privacyPolicyUrl,
     commands: commandsArray?.length ? commandsArray : undefined,
     hasPreviewMedia: hasPreviewMedias,
+    appSettings: appSettings && buildBotAppSettings(appSettings),
   };
 }
 
-function buildApiBotCommand(botId: string, command: GramJs.BotCommand): ApiBotCommand {
+export function buildBotAppSettings(settings: GramJs.BotAppSettings): ApiBotAppSettings {
+  const placeholderPath = settings.placeholderPath && buildSvgPath(settings.placeholderPath);
+  return {
+    backgroundColor: settings.backgroundColor ? int2hex(settings.backgroundColor) : undefined,
+    backgroundDarkColor: settings.backgroundDarkColor ? int2hex(settings.backgroundDarkColor) : undefined,
+    headerColor: settings.headerColor ? int2hex(settings.headerColor) : undefined,
+    headerDarkColor: settings.headerDarkColor ? int2hex(settings.headerDarkColor) : undefined,
+    placeholderPath,
+  };
+}
+
+export function buildApiBotCommand(botId: string, command: GramJs.BotCommand): ApiBotCommand {
   return {
     botId,
-    ...omitVirtualClassFields(command),
+    command: command.command,
+    description: command.description,
+    isEphemeral: command.ephemeral,
   };
 }
 
@@ -151,6 +315,23 @@ export function buildApiBotMenuButton(menuButton?: GramJs.TypeBotMenuButton): Ap
   return {
     type: 'commands',
   };
+}
+
+export function buildApiJoinChatBotResult(result: GramJs.TypeJoinChatBotResult): ApiJoinChatBotResult {
+  if (result instanceof GramJs.JoinChatBotResultApproved) {
+    return { type: 'approved' };
+  }
+  if (result instanceof GramJs.JoinChatBotResultDeclined) {
+    return { type: 'declined' };
+  }
+  if (result instanceof GramJs.JoinChatBotResultWebView) {
+    return { type: 'webView', url: result.url };
+  }
+  if (result instanceof GramJs.JoinChatBotResultQueued) {
+    return { type: 'queued' };
+  }
+
+  return undefined!; // Never reached
 }
 
 export function buildApiBotApp(app: GramJs.TypeBotApp): ApiBotApp | undefined {
@@ -184,4 +365,16 @@ export function buildApiMessagesBotApp(botApp: GramJs.messages.BotApp): ApiMessa
     isInactive: inactive,
     shouldRequestWriteAccess: requestWriteAccess,
   };
+}
+
+export function buildApiInlineQueryPeerType(
+  peerType: GramJs.TypeInlineQueryPeerType,
+): ApiInlineQueryPeerType {
+  if (peerType instanceof GramJs.InlineQueryPeerTypeBotPM) return 'bots';
+  if (peerType instanceof GramJs.InlineQueryPeerTypePM) return 'users';
+  if (peerType instanceof GramJs.InlineQueryPeerTypeChat) return 'chats';
+  if (peerType instanceof GramJs.InlineQueryPeerTypeMegagroup) return 'supergroups';
+  if (peerType instanceof GramJs.InlineQueryPeerTypeBroadcast) return 'channels';
+  if (peerType instanceof GramJs.InlineQueryPeerTypeSameBotPM) return 'self';
+  return undefined!; // Never reached
 }

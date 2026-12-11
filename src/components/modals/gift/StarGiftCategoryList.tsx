@@ -1,57 +1,62 @@
-import React, {
-  memo, useMemo, useRef, useState,
+import type { ElementRef } from '../../../lib/teact/teact';
+import {
+  memo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
-import type { StarGiftCategory } from '../../../global/types';
+import type { StarGiftCategory } from '../../../types';
 
 import buildClassName from '../../../util/buildClassName';
 
 import useHorizontalScroll from '../../../hooks/useHorizontalScroll';
 import useLang from '../../../hooks/useLang';
 
-import StarIcon from '../../common/icons/StarIcon';
-
 import styles from './StarGiftCategoryList.module.scss';
 
 type OwnProps = {
+  ref?: ElementRef<HTMLDivElement>;
+  areUniqueStarGiftsDisallowed?: boolean;
+  areLimitedStarGiftsDisallowed?: boolean;
+  isSelf?: boolean;
+  hasMyUnique?: boolean;
+  isPinned?: boolean;
   onCategoryChanged: (category: StarGiftCategory) => void;
 };
 
 type StateProps = {
-  starGiftCategoriesByName: Record<StarGiftCategory, string[]>;
+  idsByCategory?: Record<StarGiftCategory, string[]>;
 };
 
 const StarGiftCategoryList = ({
-  starGiftCategoriesByName,
+  ref: externalRef,
+  idsByCategory,
   onCategoryChanged,
+  areUniqueStarGiftsDisallowed,
+  areLimitedStarGiftsDisallowed,
+  isSelf,
+  hasMyUnique,
+  isPinned,
 }: StateProps & OwnProps) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  let ref = useRef<HTMLDivElement>();
+  if (externalRef) {
+    ref = externalRef;
+  }
 
   const lang = useLang();
-  const starCategories: number[] = useMemo(() => Object.keys(starGiftCategoriesByName)
-    .filter((category) => category !== 'all' && category !== 'limited')
-    .map(Number)
-    .sort((a, b) => a - b),
-  [starGiftCategoriesByName]);
+
+  const hasCollectible = Boolean(idsByCategory?.collectible?.length);
 
   const [selectedCategory, setSelectedCategory] = useState<StarGiftCategory>('all');
 
   function handleItemClick(category: StarGiftCategory) {
     setSelectedCategory(category);
-    onCategoryChanged(
-      category,
-    );
+    onCategoryChanged(category);
   }
 
   function renderCategoryName(category: StarGiftCategory) {
-    if (category === 'all') {
-      return lang('AllGiftsCategory');
-    }
-    if (category === 'limited') {
-      return lang('LimitedGiftsCategory');
-    }
+    if (category === 'all') return lang('AllGiftsCategory');
+    if (category === 'myUnique') return lang('GiftCategoryMyGifts');
+    if (category === 'collectible') return lang('GiftCategoryCollectibles');
     return category;
   }
 
@@ -64,13 +69,6 @@ const StarGiftCategoryList = ({
         )}
         onClick={() => handleItemClick(category)}
       >
-        {category !== 'all' && category !== 'limited' && (
-          <StarIcon
-            className={styles.star}
-            type="gold"
-            size="middle"
-          />
-        )}
         {renderCategoryName(category)}
       </div>
     );
@@ -79,20 +77,21 @@ const StarGiftCategoryList = ({
   useHorizontalScroll(ref, undefined, true);
 
   return (
-    <div ref={ref} className={buildClassName(styles.list, 'no-scrollbar')}>
+    <div ref={ref} className={buildClassName(styles.list, isPinned && styles.pinned, 'no-scrollbar')}>
       {renderCategoryItem('all')}
-      {renderCategoryItem('limited')}
-      {starCategories.map(renderCategoryItem)}
+      {!areUniqueStarGiftsDisallowed && !isSelf && hasMyUnique && renderCategoryItem('myUnique')}
+      {(!areUniqueStarGiftsDisallowed || !areLimitedStarGiftsDisallowed)
+        && hasCollectible && renderCategoryItem('collectible')}
     </div>
   );
 };
 
-export default memo(withGlobal(
-  (global): StateProps => {
-    const { starGiftCategoriesByName } = global;
+export default memo(withGlobal<OwnProps>(
+  (global): Complete<StateProps> => {
+    const { starGifts } = global;
 
     return {
-      starGiftCategoriesByName,
+      idsByCategory: starGifts?.idsByCategory,
     };
   },
 )(StarGiftCategoryList));

@@ -1,24 +1,36 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useMemo, useState,
+import {
+  memo, useCallback, useEffect,
+  useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiChatBannedRights, ApiChatMember } from '../../../api/types';
-import { ManagementScreens } from '../../../types';
+import { ManagementProgress, ManagementScreens } from '../../../types';
 
-import { selectChat, selectChatFullInfo } from '../../../global/selectors';
+import {
+  DEFAULT_CHARGE_FOR_MESSAGES,
+} from '../../../config';
+import {
+  selectChat,
+  selectChatFullInfo,
+  selectTabState,
+} from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 
+import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 import useManagePermissions from '../hooks/useManagePermissions';
 
+import PaidMessagePrice from '../../common/paidMessage/PaidMessagePrice';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
-import PermissionCheckboxList from '../../main/PermissionCheckboxList';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import Switch from '../../gili/primitives/Switch';
+import PermissionCheckboxList, { MEDIA_DROPDOWN_ROW_COUNT } from '../../main/PermissionCheckboxList';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import ListItem from '../../ui/ListItem';
-import Spinner from '../../ui/Spinner';
 
 type OwnProps = {
   chatId: string;
@@ -30,14 +42,16 @@ type OwnProps = {
 
 type StateProps = {
   chat?: ApiChat;
+  progress?: ManagementProgress;
   currentUserId?: string;
   removedUsersCount: number;
   members?: ApiChatMember[];
+  arePaidMessagesAvailable?: boolean;
+  groupPeersPaidStars: number;
+  canChargeForMessages?: boolean;
 };
 
-const ITEM_HEIGHT = 24 + 12;
-const BEFORE_ITEMS_COUNT = 2;
-const ITEMS_COUNT = 9;
+const ITEM_HEIGHT = 48;
 
 function getLangKeyForBannedRightKey(key: keyof ApiChatBannedRights) {
   switch (key) {
@@ -58,7 +72,7 @@ function getLangKeyForBannedRightKey(key: keyof ApiChatBannedRights) {
     case 'pinMessages':
       return 'UserRestrictionsPinMessages';
     case 'manageTopics':
-      return 'GroupPermission.NoManageTopics';
+      return 'GroupPermissionNoManageTopics';
     case 'sendPlain':
       return 'UserRestrictionsNoSendText';
     case 'sendDocs':
@@ -78,22 +92,27 @@ function getLangKeyForBannedRightKey(key: keyof ApiChatBannedRights) {
   }
 }
 
-const ManageGroupPermissions: FC<OwnProps & StateProps> = ({
+const ManageGroupPermissions = ({
   onScreenSelect,
   onChatMemberSelect,
   chat,
+  progress,
   currentUserId,
   removedUsersCount,
   members,
   onClose,
   isActive,
-}) => {
-  const { updateChatDefaultBannedRights } = getActions();
+  arePaidMessagesAvailable,
+  canChargeForMessages,
+  groupPeersPaidStars,
+}: OwnProps & StateProps) => {
+  const { updateChatDefaultBannedRights, updatePaidMessagesPrice } = getActions();
 
   const {
     permissions, havePermissionChanged, isLoading, handlePermissionChange, setIsLoading,
   } = useManagePermissions(chat?.defaultBannedRights);
-  const lang = useOldLang();
+
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -115,14 +134,41 @@ const ManageGroupPermissions: FC<OwnProps & StateProps> = ({
 
   const [isMediaDropdownOpen, setIsMediaDropdownOpen] = useState(false);
 
-  const handleSavePermissions = useCallback(() => {
+  const [isPriceForMessagesChanged, markPriceForMessagesChanged, unmarkPriceForMessagesChanged] = useFlag();
+  const [isPriceForMessagesOpen, setIsPriceForMessagesOpen] = useState(canChargeForMessages);
+  const [chargeForMessages, setChargeForMessages] = useState<number>(groupPeersPaidStars);
+
+  useEffect(() => {
+    if (progress === ManagementProgress.Complete) {
+      unmarkPriceForMessagesChanged();
+    }
+  }, [progress]);
+
+  const handleSavePermissions = useLastCallback(() => {
     if (!chat) {
       return;
     }
 
     setIsLoading(true);
     updateChatDefaultBannedRights({ chatId: chat.id, bannedRights: permissions });
-  }, [chat, permissions, setIsLoading, updateChatDefaultBannedRights]);
+  });
+
+  const handleUpdatePaidMessagesPrice = useLastCallback(() => {
+    if (!chat) return;
+    updatePaidMessagesPrice({
+      chatId: chat?.id,
+      paidMessagesStars: isPriceForMessagesOpen ? chargeForMessages : 0,
+    });
+  });
+
+  const handleUpdatePermissions = useLastCallback(() => {
+    if (isPriceForMessagesChanged) {
+      handleUpdatePaidMessagesPrice();
+    }
+    if (havePermissionChanged) {
+      handleSavePermissions();
+    }
+  });
 
   const exceptionMembers = useMemo(() => {
     if (!members) {
@@ -140,37 +186,35 @@ const ManageGroupPermissions: FC<OwnProps & StateProps> = ({
 
     const { defaultBannedRights } = chat;
 
-    return Object.keys(bannedRights).reduce((result, k) => {
-      const key = k as keyof ApiChatBannedRights;
-      if (
-        !bannedRights[key]
-        || (defaultBannedRights?.[key])
-        || key === 'sendInline' || key === 'viewMessages' || key === 'sendGames'
-      ) {
-        return result;
-      }
-
-      const langKey = getLangKeyForBannedRightKey(key);
-
-      if (!langKey) {
-        return result;
-      }
-
-      const translatedString = lang(langKey);
-
-      return `${result}${!result.length ? translatedString : `, ${translatedString}`}`;
-    }, '');
+    return (Object.keys(bannedRights) as (keyof ApiChatBannedRights)[])
+      .filter((key) => bannedRights[key] && !defaultBannedRights?.[key]
+        && key !== 'sendInline' && key !== 'viewMessages' && key !== 'sendGames')
+      .map(getLangKeyForBannedRightKey)
+      .filter(Boolean)
+      .map((langKey) => lang(langKey))
+      .join(', ');
   }, [chat, lang]);
 
+  const handleChargeStarsForMessages = useLastCallback(() => {
+    setIsPriceForMessagesOpen(!isPriceForMessagesOpen);
+    markPriceForMessagesChanged();
+  });
+
+  const handleChargeForMessagesChange = useLastCallback((value: number) => {
+    setChargeForMessages(value);
+    markPriceForMessagesChanged();
+  });
+
+  const arePermissionsChanged = isPriceForMessagesChanged || havePermissionChanged;
+  const arePermissionsLoading = progress === ManagementProgress.InProgress || isLoading;
   return (
     <div
       className="Management with-shifted-dropdown"
-      style={`--shift-height: ${ITEMS_COUNT * ITEM_HEIGHT}px;`
-        + `--before-shift-height: ${BEFORE_ITEMS_COUNT * ITEM_HEIGHT}px;`}
+      style={`--shift-height: ${MEDIA_DROPDOWN_ROW_COUNT * ITEM_HEIGHT}px;`}
     >
-      <div className="custom-scroll">
-        <div className="section without-bottom-shadow">
-          <h3 className="section-heading" dir="auto">{lang('ChannelPermissionsHeader')}</h3>
+      <div className="panel-content custom-scroll">
+        <IslandTitle dir="auto">{lang('ChannelPermissionsHeader')}</IslandTitle>
+        <Island className={buildClassName('without-bottom-shadow', isMediaDropdownOpen && 'dropdown-open')}>
           <PermissionCheckboxList
             chatId={chat?.id}
             isMediaDropdownOpen={isMediaDropdownOpen}
@@ -182,47 +226,66 @@ const ManageGroupPermissions: FC<OwnProps & StateProps> = ({
               'DropdownList',
               isMediaDropdownOpen && 'DropdownList--open',
             )}
-            shiftedClassName={buildClassName('part', isMediaDropdownOpen && 'shifted')}
+            shiftedClassName="part"
           />
-        </div>
+        </Island>
 
-        <div
-          className={buildClassName(
-            'section',
-            isMediaDropdownOpen && 'shifted',
-          )}
-        >
-          <ListItem
-            icon="delete-user"
-            multiline
-            narrow
+        {arePaidMessagesAvailable && (
+          <Island>
+            <Row
+              title={lang('GroupMessagesChargePrice')}
+              after={(
+                <Switch
+                  id="charge_for_messages"
+                  checked={Boolean(isPriceForMessagesOpen)}
+                />
+              )}
+              dividerInset={RowDividerInset.WideRegular}
+              onClick={handleChargeStarsForMessages}
+            />
+          </Island>
+        )}
+        {arePaidMessagesAvailable && (
+          <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+            {lang('RightsChargeStarsAbout')}
+          </IslandDescription>
+        )}
+
+        {isPriceForMessagesOpen && (
+          <Island>
+            <PaidMessagePrice
+              canChangeChargeForMessages
+              isGroupChat
+              chargeForMessages={chargeForMessages}
+              onChange={handleChargeForMessagesChange}
+            />
+          </Island>
+        )}
+
+        <Island>
+          <Row
+            before={<RowIcon name="delete-user" />}
+            title={lang('ChannelBlockedUsers')}
+            subtitle={removedUsersCount}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={handleRemovedUsersClick}
-          >
-            <span className="title">{lang('ChannelBlockedUsers')}</span>
-            <span className="subtitle">{removedUsersCount}</span>
-          </ListItem>
-        </div>
+          />
+        </Island>
 
-        <div
-          className={buildClassName(
-            'section',
-            isMediaDropdownOpen && 'shifted',
-          )}
-        >
-          <h3 className="section-heading" dir="auto">{lang('PrivacyExceptions')}</h3>
-
-          <ListItem
-            icon="add-user"
+        <IslandTitle dir="auto">{lang('PrivacyExceptions')}</IslandTitle>
+        <Island>
+          <Row
+            before={<RowIcon name="add-user" />}
+            title={lang('ChannelAddException')}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleAddExceptionClick}
-          >
-            {lang('ChannelAddException')}
-          </ListItem>
+          />
 
           {exceptionMembers.map((member) => (
             <ListItem
               key={member.userId}
               className="chat-item-clickable exceptions-member"
-              // eslint-disable-next-line react/jsx-no-bind
+
               onClick={() => handleExceptionMemberClick(member)}
             >
               <PrivateChatInfo
@@ -232,35 +295,39 @@ const ManageGroupPermissions: FC<OwnProps & StateProps> = ({
               />
             </ListItem>
           ))}
-        </div>
+        </Island>
       </div>
 
       <FloatingActionButton
-        isShown={havePermissionChanged}
-        onClick={handleSavePermissions}
+        isShown={arePermissionsChanged}
+        onClick={handleUpdatePermissions}
         ariaLabel={lang('Save')}
-        disabled={isLoading}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        disabled={arePermissionsLoading}
+        iconName="check"
+        isLoading={arePermissionsLoading}
+      />
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const fullInfo = selectChatFullInfo(global, chatId);
+    const { progress } = selectTabState(global).management;
+
+    const paidMessagesStars = chat?.paidMessagesStars;
+    const configStarsPaidMessageCommissionPermille = global.appConfig.starsPaidMessageCommissionPermille;
 
     return {
       chat,
+      progress,
       currentUserId: global.currentUserId,
       removedUsersCount: fullInfo?.kickedMembers?.length || 0,
       members: fullInfo?.members,
+      arePaidMessagesAvailable: Boolean(fullInfo?.arePaidMessagesAvailable && configStarsPaidMessageCommissionPermille),
+      canChargeForMessages: Boolean(paidMessagesStars && configStarsPaidMessageCommissionPermille),
+      groupPeersPaidStars: paidMessagesStars || DEFAULT_CHARGE_FOR_MESSAGES,
     };
   },
 )(ManageGroupPermissions));

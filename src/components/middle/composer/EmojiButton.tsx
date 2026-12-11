@@ -1,10 +1,9 @@
 import type { FC } from '../../../lib/teact/teact';
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 
-import { BASE_URL, IS_PACKAGED_ELECTRON } from '../../../config';
+import { IS_EMOJI_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import { handleEmojiLoad, LOADED_EMOJIS } from '../../../util/emoji/emoji';
-import { IS_EMOJI_SUPPORTED } from '../../../util/windowEnvironment';
 
 import useLastCallback from '../../../hooks/useLastCallback';
 
@@ -31,7 +30,7 @@ const EmojiButton: FC<OwnProps> = ({
     focus && 'focus',
   );
 
-  const src = `${IS_PACKAGED_ELECTRON ? BASE_URL : '.'}/img-apple-64/${emoji.image}.png`;
+  const src = `./img-apple-64/${emoji.image}.avif`;
   const isLoaded = LOADED_EMOJIS.has(src);
 
   return (
@@ -39,6 +38,7 @@ const EmojiButton: FC<OwnProps> = ({
       className={className}
       onMouseDown={handleClick}
       title={`:${emoji.names[0]}:`}
+      data-testid="emoji-button"
     >
       {IS_EMOJI_SUPPORTED ? emoji.native : (
         <img

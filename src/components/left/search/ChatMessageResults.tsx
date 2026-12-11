@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiMessage } from '../../../api/types';
@@ -9,12 +8,12 @@ import { selectTabState } from '../../../global/selectors';
 import { parseSearchResultKey, type SearchResultKey } from '../../../util/keys/searchResultKey';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
 import { throttle } from '../../../util/schedulers';
-import { renderMessageSummary } from '../../common/helpers/renderMessageText';
 
 import useAppLayout from '../../../hooks/useAppLayout';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import NothingFound from '../../common/NothingFound';
+import Island from '../../gili/layout/Island';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import ChatMessage from './ChatMessage';
 import DateSuggest from './DateSuggest';
@@ -39,7 +38,7 @@ type StateProps = {
 
 const runThrottled = throttle((cb) => cb(), 500, true);
 
-const ChatMessageResults: FC<OwnProps & StateProps> = ({
+const ChatMessageResults = ({
   searchQuery,
   dateSearchQuery,
   foundIds,
@@ -50,10 +49,10 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
   searchChatId,
   onSearchDateSelect,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const { searchMessagesGlobal, openThread } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const { isMobile } = useAppLayout();
 
   const handleLoadMore = useCallback(({ direction }: { direction: LoadMoreDirection }) => {
@@ -95,10 +94,9 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
   }, [foundIds, globalMessagesByChatId]);
 
   function renderFoundMessage(message: ApiMessage) {
-    const text = renderMessageSummary(lang, message);
     const chat = chatsById[message.chatId];
 
-    if (!text || !chat) {
+    if (!chat) {
       return undefined;
     }
 
@@ -107,6 +105,7 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
         chatId={message.chatId}
         message={message}
         searchQuery={searchQuery}
+        withTopic
       />
     );
   }
@@ -132,16 +131,17 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
         )}
         {nothingFound && (
           <NothingFound
-            text={lang('ChatList.Search.NoResults')}
-            description={lang('ChatList.Search.NoResultsDescription')}
+            withSticker
+            text={lang('ChatListSearchNoResults')}
+            description={lang('ChatListSearchNoResultsDescription')}
           />
         )}
         {Boolean(foundTopicIds?.length) && (
-          <div className="pb-2">
+          <Island className="search-island pb-2">
             <h3 className="section-heading topic-search-heading" dir={lang.isRtl ? 'auto' : undefined}>
-              {lang('Topics')}
+              {lang('SearchResultTopics')}
             </h3>
-            {foundTopicIds!.map((id) => {
+            {foundTopicIds.map((id) => {
               return (
                 <LeftSearchResultTopic
                   chatId={searchChatId!}
@@ -150,15 +150,15 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
                 />
               );
             })}
-          </div>
+          </Island>
         )}
         {Boolean(foundMessages.length) && (
-          <div className="pb-2">
+          <Island className="search-island pb-2">
             <h3 className="section-heading topic-search-heading" dir={lang.isRtl ? 'auto' : undefined}>
               {lang('SearchMessages')}
             </h3>
             {foundMessages.map(renderFoundMessage)}
-          </div>
+          </Island>
         )}
       </InfiniteScroll>
     </div>
@@ -166,7 +166,7 @@ const ChatMessageResults: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { byId: chatsById } = global.chats;
     const { currentUserId, messages: { byChatId: globalMessagesByChatId } } = global;
     const {

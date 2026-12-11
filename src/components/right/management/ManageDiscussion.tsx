@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -8,19 +7,23 @@ import type { ApiChat } from '../../../api/types';
 import { ManagementScreens } from '../../../types';
 
 import { STICKER_SIZE_DISCUSSION_GROUPS } from '../../../config';
-import { isChatChannel } from '../../../global/helpers';
+import { isChatChannel, isChatPublic } from '../../../global/helpers';
 import { selectChat, selectChatFullInfo } from '../../../global/selectors';
 import { LOCAL_TGS_URLS } from '../../common/helpers/animatedAssets';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
-import AnimatedIcon from '../../common/AnimatedIcon';
+import AnimatedIconWithPreview from '../../common/AnimatedIconWithPreview';
 import Avatar from '../../common/Avatar';
 import GroupChatInfo from '../../common/GroupChatInfo';
 import NothingFound from '../../common/NothingFound';
+import CheckboxRow from '../../gili/layout/CheckboxRow';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import ListItem from '../../ui/ListItem';
@@ -40,7 +43,7 @@ type StateProps = {
   isChannel?: boolean;
 };
 
-const ManageDiscussion: FC<OwnProps & StateProps> = ({
+const ManageDiscussion = ({
   chat,
   onClose,
   isActive,
@@ -50,7 +53,7 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
   forDiscussionIds,
   isChannel,
   onScreenSelect,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     loadGroupsForDiscussion,
     linkDiscussionGroup,
@@ -64,7 +67,7 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
   const [isConfirmLinkGroupDialogOpen, openConfirmLinkGroupDialog, closeConfirmLinkGroupDialog] = useFlag();
   const [isJoinToSend, setIsJoinToSend] = useState(Boolean(linkedChat?.isJoinToSend));
   const [isJoinRequest, setIsJoinRequest] = useState(Boolean(linkedChat?.isJoinRequest));
-  const lang = useOldLang();
+  const lang = useLang();
   const linkedChatId = linkedChat?.id;
 
   useHistoryBack({
@@ -140,7 +143,7 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
           peer={linkedGroup}
         />
         <div className="modal-title">
-          {lang('Channel.DiscussionGroup.LinkGroup')}
+          {lang('ChannelDiscussionGroupLinkGroup')}
         </div>
       </div>
     );
@@ -151,43 +154,50 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
     const linkedGroup = chatsByIds[linkedGroupId];
     if (!linkedGroup) return undefined;
 
-    if (linkedGroup.hasPrivateLink) {
-      return renderText(
-        `Do you want to make **${linkedGroup.title}** the discussion board for **${chat!.title}**?`,
-        ['br', 'simple_markdown'],
-      );
-    }
+    const confirmation = lang('ChannelManagementLinkDiscussion', {
+      group: linkedGroup.title,
+      channel: chat?.title,
+    }, { withNodes: true, withMarkdown: true });
 
-    return renderText(
-      // eslint-disable-next-line max-len
-      `Do you want to make **${linkedGroup.title}** the discussion board for **${chat!.title}**?\n\nAnyone from the channel will be able to see messages in this group.`,
-      ['br', 'simple_markdown'],
+    if (isChatPublic(linkedGroup)) return confirmation;
+
+    return (
+      <>
+        {confirmation}
+        <br />
+        <br />
+        {lang('ChannelManagementLinkPrivate')}
+      </>
     );
   }
 
   function renderLinkedGroup() {
     return (
       <div>
-        <ListItem
-          className="chat-item-clickable"
-          inactive
-        >
-          <GroupChatInfo chatId={linkedChat!.id} />
-        </ListItem>
-        <ListItem
-          icon="delete"
+        {linkedChat && (
+          <ListItem
+            className="chat-item-clickable"
+            inactive
+          >
+            <GroupChatInfo chatId={linkedChat.id} />
+          </ListItem>
+        )}
+        <Row
+          before={<RowIcon name="delete" />}
+          title={lang(isChannel ? 'DiscussionUnlinkGroup' : 'DiscussionUnlinkChannel')}
+          dividerInset={RowDividerInset.IconRegular}
+          tone="destructive"
           ripple
-          destructive
           onClick={openConfirmUnlinkGroupDialog}
-        >
-          {lang(isChannel ? 'DiscussionUnlinkGroup' : 'DiscussionUnlinkChannel')}
-        </ListItem>
+        />
         <ConfirmDialog
           isOpen={isConfirmUnlinkGroupDialogOpen}
           onClose={closeConfirmUnlinkGroupDialog}
           header={renderUnlinkGroupHeader()}
           textParts={renderText(
-            lang(isChannel ? 'DiscussionUnlinkChannelAlert' : 'DiscussionUnlinkGroupAlert', linkedChat!.title),
+            isChannel
+              ? lang('DiscussionUnlinkChannelAlert', { chat: linkedChat?.title })
+              : lang('DiscussionUnlinkGroupAlert', { channel: linkedChat?.title }),
             ['br', 'simple_markdown'],
           )}
           confirmLabel={lang(isChannel ? 'DiscussionUnlinkGroup' : 'DiscussionUnlinkChannel')}
@@ -198,28 +208,33 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
     );
   }
 
+  const handleNewGroupClick = useLastCallback(() => {
+    onScreenSelect(ManagementScreens.NewDiscussionGroup);
+  });
+
   function renderDiscussionGroups() {
     return (
       <div>
-        <p className="section-help" dir="auto">{lang('DiscussionChannelHelp')}</p>
+        <IslandDescription dir="auto">{lang('DiscussionChannelHelp')}</IslandDescription>
 
         <div teactFastList>
-          <ListItem
+          <Row
             key="create-group"
-            icon="group"
+            before={<RowIcon name="group" />}
+            title={lang('DiscussionCreateGroup')}
+            dividerInset={RowDividerInset.IconRegular}
+            tone="primary"
+            className="create-item"
             ripple
             teactOrderKey={0}
-            disabled
-          >
-            {lang('DiscussionCreateGroup')}
-          </ListItem>
+            onClick={handleNewGroupClick}
+          />
           {forDiscussionIds ? (
             forDiscussionIds.map((id, i) => (
               <ListItem
                 key={id}
                 teactOrderKey={i + 1}
                 className="chat-item-clickable scroll-item"
-                // eslint-disable-next-line react/jsx-no-bind
                 onClick={() => {
                   onDiscussionClick(id);
                 }}
@@ -228,10 +243,10 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
               </ListItem>
             ))
           ) : (
-            <NothingFound key="nothing-found" teactOrderKey={0} text="No discussion groups found" />
+            <NothingFound key="nothing-found" teactOrderKey={0} text={lang('NoDiscussionsLinked')} />
           )}
         </div>
-        <p className="mt-4 mb-0 section-help" dir="auto">{lang('DiscussionChannelHelp2')}</p>
+        <IslandDescription className="mt-4 mb-0" dir="auto">{lang('DiscussionChannelHelp2')}</IslandDescription>
         <ConfirmDialog
           isOpen={isConfirmLinkGroupDialogOpen}
           onClose={closeConfirmLinkGroupDialog}
@@ -246,39 +261,41 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="Management">
-      <div className="custom-scroll">
-        <div className="section">
-          <AnimatedIcon
+      <div className="panel-content custom-scroll">
+        <Island>
+          <AnimatedIconWithPreview
             tgsUrl={LOCAL_TGS_URLS.DiscussionGroups}
             size={STICKER_SIZE_DISCUSSION_GROUPS}
             className="section-icon"
           />
           {linkedChat && renderLinkedGroup()}
           {!linkedChat && renderDiscussionGroups()}
-        </div>
+        </Island>
         {linkedChat && (
-          <div className="section">
-            <h3 className="section-heading">{lang('ChannelSettingsJoinTitle')}</h3>
-            <div className="ListItem narrow">
-              <Checkbox
-                checked={isJoinToSend}
-                onCheck={handleJoinToSendCheck}
-                label={lang('ChannelSettingsJoinToSend')}
-              />
-            </div>
-            {isJoinToSend && (
-              <div className="ListItem narrow">
+          <>
+            <IslandTitle>{lang('ChannelSettingsJoinTitle')}</IslandTitle>
+            <Island>
+              <CheckboxRow dividerInset={RowDividerInset.WideCompact}>
                 <Checkbox
-                  checked={isJoinRequest}
-                  onCheck={handleJoinRequestCheck}
-                  label={lang('ChannelSettingsJoinRequest')}
+                  checked={isJoinToSend}
+                  onCheck={handleJoinToSendCheck}
+                  label={lang('ChannelSettingsJoinToSend')}
                 />
-              </div>
-            )}
-            <p className="text-muted">
+              </CheckboxRow>
+              {isJoinToSend && (
+                <CheckboxRow dividerInset={RowDividerInset.WideCompact}>
+                  <Checkbox
+                    checked={isJoinRequest}
+                    onCheck={handleJoinRequestCheck}
+                    label={lang('ChannelSettingsJoinRequest')}
+                  />
+                </CheckboxRow>
+              )}
+            </Island>
+            <IslandDescription>
               {isJoinToSend ? lang('ChannelSettingsJoinRequestInfo') : lang('ChannelSettingsJoinToSendInfo')}
-            </p>
-          </div>
+            </IslandDescription>
+          </>
         )}
       </div>
     </div>
@@ -286,7 +303,7 @@ const ManageDiscussion: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const { linkedChatId } = selectChatFullInfo(global, chatId) || {};
     const { forDiscussionIds, byId: chatsByIds } = global.chats;

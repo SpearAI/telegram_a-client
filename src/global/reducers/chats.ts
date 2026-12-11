@@ -1,16 +1,54 @@
-import type {
-  ApiChat, ApiChatFullInfo, ApiChatMember,
+import type { ChatListType } from '../../types';
+import type { GlobalState } from '../types';
+import {
+  type ApiAiComposeStyle, type ApiChat, type ApiChatFullInfo, type ApiChatMember,
+  MAIN_THREAD_ID,
 } from '../../api/types';
-import type { ChatListType, GlobalState } from '../types';
 
 import { ARCHIVED_FOLDER_ID } from '../../config';
+import { areAiChatStylesEqual } from '../../util/aiComposeTones';
 import { areDeepEqual } from '../../util/areDeepEqual';
 import {
-  areSortedArraysEqual, buildCollectionByKey, omit, pick, unique,
+  areSortedArraysEqual, buildCollectionByKey, omit, omitUndefined, pick,
 } from '../../util/iteratees';
 import { selectChatFullInfo } from '../selectors';
+import { clearEphemeralMessages } from './messages';
+import { deleteMessageWidgetStorage } from './messageWidgetStorage';
+import { updateThreadInfoLastMessageId } from './threads';
+import { removeUnreadCount } from './unreadCounters';
 
 const DEFAULT_CHAT_LISTS: ChatListType[] = ['active', 'archived'];
+
+export function replacePersonalChannelIds<T extends GlobalState>(global: T, personalChannelIds: string[]): T {
+  return {
+    ...global,
+    chats: {
+      ...global.chats,
+      personalChannelIds,
+    },
+  };
+}
+
+export function updateAiChatStyle<T extends GlobalState>(
+  global: T, chatId: string, style?: ApiAiComposeStyle,
+): T {
+  if (areAiChatStylesEqual(global.aiChatStyleByChatId[chatId], style)) return global;
+
+  if (!style) {
+    return {
+      ...global,
+      aiChatStyleByChatId: omit(global.aiChatStyleByChatId, [chatId]),
+    };
+  }
+
+  return {
+    ...global,
+    aiChatStyleByChatId: {
+      ...global.aiChatStyleByChatId,
+      [chatId]: style,
+    },
+  };
+}
 
 export function replaceChatListIds<T extends GlobalState>(
   global: T,
@@ -48,10 +86,30 @@ export function replaceChatListLoadingParameters<T extends GlobalState>(
   };
 }
 
+export function resetChatListLoading<T extends GlobalState>(global: T, type: ChatListType): T {
+  global = replaceChatListLoadingParameters(global, type);
+
+  return {
+    ...global,
+    chats: {
+      ...global.chats,
+      isFullyLoaded: {
+        ...global.chats.isFullyLoaded,
+        [type]: false,
+      },
+    },
+  };
+}
+
 export function updateChatLastMessageId<T extends GlobalState>(
   global: T, chatId: string, lastMessageId: number, listType?: ChatListType,
 ): T {
   const key = listType === 'saved' ? 'saved' : 'all';
+
+  if (key === 'all') {
+    global = updateThreadInfoLastMessageId(global, chatId, MAIN_THREAD_ID, lastMessageId);
+  }
+
   return {
     ...global,
     chats: {
@@ -86,7 +144,7 @@ export function updateChatsLastMessageId<T extends GlobalState>(
   };
 }
 
-export function updateChatListIds<T extends GlobalState>(
+export function addChatListIds<T extends GlobalState>(
   global: T, type: ChatListType, idsUpdate: string[],
 ): T {
   const { [type]: listIds } = global.chats.listIds;
@@ -114,62 +172,28 @@ export function replaceChats<T extends GlobalState>(global: T, newById: Record<s
   };
 }
 
-export function addUnreadMentions<T extends GlobalState>(
-  global: T, chatId: string, chat: ApiChat, ids: number[], shouldUpdateCount: boolean = false,
-): T {
-  const prevChatUnreadMentions = (chat.unreadMentions || []);
-  const updatedUnreadMentions = unique([...prevChatUnreadMentions, ...ids]).sort((a, b) => b - a);
-  global = updateChat(global, chatId, {
-    unreadMentions: updatedUnreadMentions,
+export function removeUnreadMentions<T extends GlobalState>({
+  global, chatId, ids,
+}: {
+  global: T;
+  chatId: string;
+  ids: number[];
+}): T {
+  return removeUnreadCount({
+    global,
+    chatId,
+    messageIds: ids,
+    unreadCountKey: 'unreadMentionsCount',
   });
-
-  if (shouldUpdateCount) {
-    const updatedUnreadMentionsCount = (chat.unreadMentionsCount || 0)
-    + Math.max(0, updatedUnreadMentions.length - prevChatUnreadMentions.length);
-
-    global = updateChat(global, chatId, {
-      unreadMentionsCount: updatedUnreadMentionsCount,
-    });
-  }
-  return global;
-}
-
-export function removeUnreadMentions<T extends GlobalState>(
-  global: T, chatId: string, chat: ApiChat, ids: number[], shouldUpdateCount: boolean = false,
-): T {
-  const prevChatUnreadMentions = (chat.unreadMentions || []);
-  const updatedUnreadMentions = prevChatUnreadMentions?.filter((id) => !ids.includes(id));
-
-  global = updateChat(global, chatId, {
-    unreadMentions: updatedUnreadMentions,
-  });
-
-  if (shouldUpdateCount && chat.unreadMentionsCount) {
-    const removedCount = prevChatUnreadMentions.length - updatedUnreadMentions.length;
-    const updatedUnreadMentionsCount = Math.max(chat.unreadMentionsCount - removedCount, 0) || undefined;
-
-    global = updateChat(global, chatId, {
-      unreadMentionsCount: updatedUnreadMentionsCount,
-    });
-  }
-  return global;
 }
 
 export function updateChat<T extends GlobalState>(
-  global: T, chatId: string, chatUpdate: Partial<ApiChat>, noOmitUnreadReactionCount = false, withDeepCheck = false,
+  global: T, chatId: string, chatUpdate: Partial<ApiChat>,
 ): T {
   const { byId } = global.chats;
 
-  const chat = byId[chatId];
-  if (withDeepCheck && chat) {
-    const updateKeys = Object.keys(chatUpdate) as (keyof ApiChat)[];
-    if (areDeepEqual(pick(chat, updateKeys), chatUpdate)) {
-      return global;
-    }
-  }
-
-  const updatedChat = getUpdatedChat(global, chatId, chatUpdate, noOmitUnreadReactionCount);
-  if (!updatedChat) {
+  const updatedChat = getUpdatedChat(global, chatId, chatUpdate);
+  if (!updatedChat || updatedChat === byId[chatId]) {
     return global;
   }
 
@@ -224,17 +248,22 @@ export function replaceChatFullInfo<T extends GlobalState>(global: T, chatId: st
 }
 
 export function updateChats<T extends GlobalState>(global: T, newById: Record<string, ApiChat>): T {
+  const { byId } = global.chats;
   const updatedById = Object.keys(newById).reduce((acc: Record<string, ApiChat>, id) => {
     const updatedChat = getUpdatedChat(global, id, newById[id]);
-    if (updatedChat) {
+    if (updatedChat && updatedChat !== byId[id]) {
       acc[id] = updatedChat;
     }
 
     return acc;
   }, {});
 
+  if (!Object.keys(updatedById).length) {
+    return global;
+  }
+
   global = replaceChats(global, {
-    ...global.chats.byId,
+    ...byId,
     ...updatedById,
   });
 
@@ -253,12 +282,12 @@ export function addChats<T extends GlobalState>(global: T, newById: Record<strin
     const membersCountChanged = !existingChat?.membersCount && newChat.membersCount;
 
     if (existingChat && !existingChat.isMin && !membersCountChanged
-        && (newChat.isMin || existingChat.accessHash === newChat.accessHash)) {
+      && (newChat.isMin || existingChat.accessHash === newChat.accessHash)) {
       return acc;
     }
 
     const updatedChat = getUpdatedChat(global, id, newChat);
-    if (updatedChat) {
+    if (updatedChat && updatedChat !== existingChat) {
       acc[id] = updatedChat;
       if (!isUpdated) {
         isUpdated = true;
@@ -283,34 +312,30 @@ export function addChats<T extends GlobalState>(global: T, newById: Record<strin
 // @optimization Don't spread/unspread global for each element, do it in a batch
 function getUpdatedChat<T extends GlobalState>(
   global: T, chatId: string, chatUpdate: Partial<ApiChat>,
-  noOmitUnreadReactionCount = false,
 ) {
   const { byId } = global.chats;
   const chat = byId[chatId];
-  const omitProps: (keyof ApiChat)[] = [];
 
   if (chatUpdate.isMin && chat && !chat.isMin) {
     return undefined; // Do not apply updates from min constructor
   }
 
-  if (!noOmitUnreadReactionCount) {
-    omitProps.push('unreadReactionsCount');
-  }
-
-  if (areDeepEqual(chat?.usernames, chatUpdate.usernames)) {
-    omitProps.push('usernames');
+  const changedKeys = (Object.keys(chatUpdate) as (keyof ApiChat)[])
+    .filter((key) => !areDeepEqual(chat?.[key], chatUpdate[key]));
+  if (chat && !changedKeys.length) {
+    return chat;
   }
 
   const updatedChat: ApiChat = {
     ...chat,
-    ...omit(chatUpdate, omitProps),
-  } as ApiChat;
+    ...pick(chatUpdate, changedKeys),
+  };
 
   if (!updatedChat.id || !updatedChat.type) {
     return undefined;
   }
 
-  return updatedChat;
+  return omitUndefined(updatedChat);
 }
 
 export function updateChatListType<T extends GlobalState>(
@@ -373,21 +398,18 @@ export function updateChatListSecondaryInfo<T extends GlobalState>(
         ...global.chats.totalCount,
         [totalCountKey]: info.totalChatCount,
       },
-      isFullyLoaded: {
-        ...global.chats.isFullyLoaded,
-        [type]: false,
-      },
     },
   };
 }
 
 export function leaveChat<T extends GlobalState>(global: T, leftChatId: string): T {
+  global = deleteMessageWidgetStorage(global, leftChatId);
   global = removeChatFromChatLists(global, leftChatId);
 
   global = updateChat(global, leftChatId, { isNotJoined: true });
   global = updateChatFullInfo(global, leftChatId, { joinInfo: undefined });
 
-  return global;
+  return clearEphemeralMessages(global, leftChatId);
 }
 
 export function removeChatFromChatLists<T extends GlobalState>(
@@ -423,12 +445,60 @@ export function addChatMembers<T extends GlobalState>(global: T, chat: ApiChat, 
   });
 }
 
-export function addSimilarChannels<T extends GlobalState>(
+export function updateChatParticipantRank<T extends GlobalState>(
+  global: T, chatId: string, userId: string, rank: string,
+): T {
+  const fullInfo = selectChatFullInfo(global, chatId);
+  if (!fullInfo) {
+    return global;
+  }
+
+  const { adminMembersById, members } = fullInfo;
+  let fullInfoUpdate: Partial<ApiChatFullInfo> | undefined;
+
+  const currentAdminMember = adminMembersById?.[userId];
+  if (currentAdminMember && currentAdminMember.rank !== rank) {
+    fullInfoUpdate = {
+      ...fullInfoUpdate,
+      adminMembersById: {
+        ...adminMembersById,
+        [userId]: {
+          ...currentAdminMember,
+          rank,
+        },
+      },
+    };
+  }
+
+  let shouldUpdateMembers = false;
+  const updatedMembers = members?.map((member) => {
+    if (member.userId !== userId || member.rank === rank) {
+      return member;
+    }
+
+    shouldUpdateMembers = true;
+
+    return {
+      ...member,
+      rank,
+    };
+  });
+
+  if (shouldUpdateMembers) {
+    fullInfoUpdate = {
+      ...fullInfoUpdate,
+      members: updatedMembers,
+    };
+  }
+
+  return fullInfoUpdate ? updateChatFullInfo(global, chatId, fullInfoUpdate) : global;
+}
+
+export function replaceSimilarChannels<T extends GlobalState>(
   global: T,
   chatId: string,
   similarChannelIds: string[],
   count?: number,
-  shouldShowInChat = true,
 ) {
   return {
     ...global,
@@ -439,7 +509,6 @@ export function addSimilarChannels<T extends GlobalState>(
         [chatId]: {
           similarChannelIds,
           count: count || similarChannelIds.length,
-          shouldShowInChat,
         },
       },
     },
@@ -460,7 +529,28 @@ export function toggleSimilarChannels<T extends GlobalState>(
         ...global.chats.similarChannelsById,
         [chatId]: {
           ...similarChannels,
-          shouldShowInChat: !similarChannels.shouldShowInChat,
+          isExpanded: !similarChannels?.isExpanded,
+        },
+      },
+    },
+  };
+}
+
+export function addSimilarBots<T extends GlobalState>(
+  global: T,
+  chatId: string,
+  similarBotsIds: string[],
+  count?: number,
+) {
+  return {
+    ...global,
+    chats: {
+      ...global.chats,
+      similarBotsById: {
+        ...global.chats.similarBotsById,
+        [chatId]: {
+          similarBotsIds,
+          count,
         },
       },
     },

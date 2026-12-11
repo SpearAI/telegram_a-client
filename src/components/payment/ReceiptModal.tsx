@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useEffect, useMemo } from '../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../lib/teact/teact';
 import { withGlobal } from '../../global';
 
 import type { ApiReceiptRegular, ApiShippingAddress } from '../../api/types';
@@ -25,11 +24,11 @@ type StateProps = {
   receipt?: ApiReceiptRegular;
 };
 
-const ReceiptModal: FC<OwnProps & StateProps> = ({
+const ReceiptModal = ({
   isOpen,
   onClose,
   receipt,
-}) => {
+}: OwnProps & StateProps) => {
   const lang = useLang();
 
   const [isModalOpen, openModal, closeModal] = useFlag();
@@ -64,11 +63,14 @@ const ReceiptModal: FC<OwnProps & StateProps> = ({
               round
               size="smaller"
               onClick={closeModal}
-              ariaLabel="Close"
-            >
-              <i className="icon icon-close" />
-            </Button>
-            <h3> {lang('PaymentReceipt')} </h3>
+              ariaLabel={lang('Close')}
+              iconName="close"
+            />
+            <h3>
+              {' '}
+              {lang('PaymentReceipt')}
+              {' '}
+            </h3>
           </div>
           <div className="receipt-content custom-scroll">
             <Checkout
@@ -89,7 +91,7 @@ const ReceiptModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { receipt } = selectTabState(global).payment;
 
     return {

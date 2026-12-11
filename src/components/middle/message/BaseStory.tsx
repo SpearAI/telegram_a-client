@@ -1,22 +1,24 @@
-import React, { memo, useEffect } from '../../../lib/teact/teact';
+import { memo, useEffect } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
 import type { ApiMessageStoryData, ApiTypeStory } from '../../../api/types';
 
 import { getStoryMediaHash } from '../../../global/helpers';
+import { IS_CANVAS_FILTER_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { formatMediaDuration } from '../../../util/dates/dateFormat';
-import { IS_CANVAS_FILTER_SUPPORTED } from '../../../util/windowEnvironment';
+import { formatMediaDuration } from '../../../util/dates/duration';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useCanvasBlur from '../../../hooks/useCanvasBlur';
 import useCurrentOrPrev from '../../../hooks/useCurrentOrPrev';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
 import useShowTransitionDeprecated from '../../../hooks/useShowTransitionDeprecated';
 
+import Icon from '../../common/icons/Icon';
 import MediaAreaOverlay from '../../story/mediaArea/MediaAreaOverlay';
+import MediaBadge from './MediaBadge';
 
 import styles from './BaseStory.module.scss';
 
@@ -32,7 +34,7 @@ function BaseStory({
 }: OwnProps) {
   const { openStoryViewer, loadPeerStoriesByIds, showNotification } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const { isMobile } = useAppLayout();
   const isExpired = story && 'isDeleted' in story;
   const isLoaded = story && 'content' in story;
@@ -65,7 +67,10 @@ function BaseStory({
   const handleClick = useLastCallback(() => {
     if (isExpired) {
       showNotification({
-        message: lang('StoryNotFound'),
+        message: {
+          key: 'StoryNotFound',
+          options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+        },
       });
       return;
     }
@@ -99,14 +104,14 @@ function BaseStory({
       )}
       {isExpired && (
         <span>
-          <i className={buildClassName(styles.expiredIcon, 'icon icon-story-expired')} aria-hidden />
+          <Icon name="story-expired" className={styles.expiredIcon} />
           {lang('StoryExpiredSubtitle')}
         </span>
       )}
       {Boolean(video?.duration) && (
-        <div className="message-media-duration">
-          {formatMediaDuration(video!.duration)}
-        </div>
+        <MediaBadge className="message-media-duration">
+          {formatMediaDuration(video.duration)}
+        </MediaBadge>
       )}
       {isProtected && <span className="protector" />}
     </div>

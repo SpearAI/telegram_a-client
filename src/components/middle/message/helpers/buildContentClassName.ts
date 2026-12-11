@@ -1,8 +1,8 @@
-import type { ApiMessage, ApiPoll } from '../../../../api/types';
+import type { ApiMessage, ApiMessagePoll, ApiWebPage } from '../../../../api/types';
 import type { IAlbum } from '../../../../types';
 
 import { EMOJI_SIZES, MESSAGE_CONTENT_CLASS_NAME } from '../../../../config';
-import { getMessageContent } from '../../../../global/helpers';
+import { getMessageContent, getRichMessageAudios, isMessageUnsupported } from '../../../../global/helpers';
 import getSingularPaidMedia from './getSingularPaidMedia';
 
 export function buildContentClassName(
@@ -10,6 +10,7 @@ export function buildContentClassName(
   album?: IAlbum,
   {
     poll,
+    webPage,
     hasSubheader,
     isCustomShape,
     isLastInGroup,
@@ -17,6 +18,7 @@ export function buildContentClassName(
     hasThread,
     forceSenderName,
     hasCommentCounter,
+    hasBottomCommentButton,
     hasActionButton,
     hasReactions,
     isGeoLiveActive,
@@ -24,7 +26,8 @@ export function buildContentClassName(
     peerColorClass,
     hasOutsideReactions,
   }: {
-    poll?: ApiPoll;
+    poll?: ApiMessagePoll;
+    webPage?: ApiWebPage;
     hasSubheader?: boolean;
     isCustomShape?: boolean | number;
     isLastInGroup?: boolean;
@@ -32,6 +35,7 @@ export function buildContentClassName(
     hasThread?: boolean;
     forceSenderName?: boolean;
     hasCommentCounter?: boolean;
+    hasBottomCommentButton?: boolean;
     hasActionButton?: boolean;
     hasReactions?: boolean;
     isGeoLiveActive?: boolean;
@@ -46,9 +50,10 @@ export function buildContentClassName(
   const content = getMessageContent(message);
   const {
     photo = paidMediaPhoto, video = paidMediaVideo,
-    audio, voice, document, webPage, contact, location, invoice, storyData,
-    giveaway, giveawayResults,
+    audio, voice, document, contact, location, invoice, storyData,
+    giveaway, giveawayResults, richMessage, widget,
   } = content;
+  const hasRichMessageAudio = Boolean(richMessage && getRichMessageAudios(richMessage).ids.length);
   const text = album?.hasMultipleCaptions ? undefined : getMessageContent(album?.captionMessage || message).text;
   const hasFactCheck = Boolean(message.factCheck?.text);
 
@@ -57,11 +62,13 @@ export function buildContentClassName(
   const isInvertibleMedia = photo || (video && !isRoundVideo) || album || webPage;
 
   const classNames = [MESSAGE_CONTENT_CLASS_NAME];
-  const isMedia = storyData || photo || video || location || invoice?.extendedMedia || paidMedia;
-  const hasText = text || location?.mediaType === 'venue' || isGeoLiveActive || hasFactCheck;
+  const pollMedia = poll?.attachedMedia;
+  const isMedia = storyData || photo || video || location || invoice?.extendedMedia || paidMedia
+    || pollMedia?.photo || pollMedia?.video || pollMedia?.location;
+  const hasText = text || location?.mediaType === 'venue' || isGeoLiveActive || hasFactCheck || poll;
   const isMediaWithNoText = isMedia && !hasText;
   const hasInlineKeyboard = Boolean(message.inlineButtons);
-  const isViaBot = Boolean(message.viaBotId);
+  const isViaBot = Boolean(message.viaBotId || message.guestChatViaId);
 
   const hasFooter = (() => {
     if (isInvertedMedia && isInvertibleMedia) {
@@ -77,10 +84,10 @@ export function buildContentClassName(
     classNames.push(peerColorClass);
   }
 
-  if (!isMedia && message.emojiOnlyCount) {
+  if (!isMedia && !widget && text?.emojiOnlyCount) {
     classNames.push('emoji-only');
-    if (message.emojiOnlyCount <= EMOJI_SIZES) {
-      classNames.push(`emoji-only-${message.emojiOnlyCount}`);
+    if (text.emojiOnlyCount <= EMOJI_SIZES) {
+      classNames.push(`emoji-only-${text.emojiOnlyCount}`);
     }
   } else if (hasText) {
     classNames.push('text');
@@ -88,7 +95,7 @@ export function buildContentClassName(
     classNames.push('no-text');
   }
 
-  if (!Object.keys(content).length) {
+  if (isMessageUnsupported(message)) {
     classNames.push('unsupported');
   }
 
@@ -98,6 +105,7 @@ export function buildContentClassName(
 
   if (isCustomShape) {
     classNames.push('custom-shape');
+
     if (isRoundVideo) {
       classNames.push('round');
     }
@@ -106,9 +114,15 @@ export function buildContentClassName(
       classNames.push('has-comment-counter');
     }
   }
-  if (isMedia) {
+  if (isMedia && !withVoiceTranscription) {
     classNames.push('media');
-  } else if (audio) {
+    // Custom-shape media (round video) has fixed dimensions and must not stretch to the message width
+    if (!isCustomShape) {
+      classNames.push('has-adaptive-width');
+    }
+  } else if (video) {
+    classNames.push('video');
+  } else if (audio || hasRichMessageAudio) {
     classNames.push('audio');
   } else if (voice) {
     classNames.push('voice');
@@ -119,24 +133,42 @@ export function buildContentClassName(
     classNames.push('document');
   } else if (contact) {
     classNames.push('contact');
-  } else if (poll) {
-    classNames.push('poll');
   } else if (giveaway || giveawayResults) {
     classNames.push('giveaway');
-  } else if (webPage) {
+  } else if (webPage?.webpageType === 'full') {
     classNames.push('web-page');
 
     if (webPage.photo || webPage.video) {
-      classNames.push('media');
+      classNames.push('media', 'has-adaptive-width');
     }
 
     if (webPage.document) {
       classNames.push('document');
     }
+
+    if (webPage.gift) {
+      classNames.push('gift');
+    }
+
+    if (webPage.auction) {
+      classNames.push('auction');
+    }
+  }
+
+  if (poll) {
+    classNames.push('poll');
+  }
+
+  if (widget) {
+    classNames.push('has-widget');
   }
 
   if (invoice && !invoice.extendedMedia) {
     classNames.push('invoice');
+  }
+
+  if (invoice && invoice.photo) {
+    classNames.push('has-photo');
   }
 
   if (storyData) {
@@ -178,7 +210,8 @@ export function buildContentClassName(
       classNames.push('has-background');
     }
 
-    if (hasSubheader || asForwarded || isViaBot || !isMediaWithNoText || forceSenderName || hasFactCheck) {
+    if (hasSubheader || asForwarded || isViaBot || !isMediaWithNoText
+      || forceSenderName || hasFactCheck || withVoiceTranscription) {
       classNames.push('has-solid-background');
     }
 
@@ -186,7 +219,8 @@ export function buildContentClassName(
       classNames.push('has-fact-check');
     }
 
-    if (isLastInGroup && !hasInlineKeyboard && (photo || !isMediaWithNoText || (location && asForwarded))) {
+    if (isLastInGroup && !hasInlineKeyboard && !widget
+      && (photo || !isMediaWithNoText || hasBottomCommentButton)) {
       classNames.push('has-appendix');
     }
   }

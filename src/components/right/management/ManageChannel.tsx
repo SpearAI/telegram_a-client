@@ -1,31 +1,33 @@
-import type { ChangeEvent } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useEffect, useMemo, useState,
+import {
+  memo, useEffect, useMemo, useState,
 } from '../../../lib/teact/teact';
-import { getActions, withGlobal } from '../../../global';
+import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type {
-  ApiAvailableReaction, ApiChat, ApiChatFullInfo, ApiExportedInvite,
+  ApiAvailableReaction, ApiAvatarUpload, ApiChat, ApiChatFullInfo, ApiExportedInvite, ApiPhoto,
 } from '../../../api/types';
-import { ApiMediaFormat } from '../../../api/types';
 import { ManagementProgress, ManagementScreens } from '../../../types';
 
-import { getChatAvatarHash, getHasAdminRight, isChatPublic } from '../../../global/helpers';
-import { selectChat, selectChatFullInfo, selectTabState } from '../../../global/selectors';
-import { formatInteger } from '../../../util/textFormat';
+import {
+  getChatAvatarHash, getHasAdminRight, isChatChannel, isChatPublic,
+} from '../../../global/helpers';
+import {
+  selectChat, selectChatFullInfo, selectIsChatRestricted, selectPeerAvatarPhoto, selectTabState,
+} from '../../../global/selectors';
+import { formatInteger } from '../../../util/text/textFormat';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
+import Island from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import Switch from '../../gili/primitives/Switch';
 import AvatarEditable from '../../ui/AvatarEditable';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
-import ListItem from '../../ui/ListItem';
-import Spinner from '../../ui/Spinner';
 import TextArea from '../../ui/TextArea';
 
 import './Management.scss';
@@ -40,20 +42,24 @@ type OwnProps = {
 type StateProps = {
   chat: ApiChat;
   chatFullInfo?: ApiChatFullInfo;
+  currentAvatarPhoto?: ApiPhoto;
   progress?: ManagementProgress;
   canChangeInfo?: boolean;
   canInvite?: boolean;
   exportedInvites?: ApiExportedInvite[];
   availableReactions?: ApiAvailableReaction[];
+  hasAutoTranslation?: boolean;
+  canToggleAutoTranslation?: boolean;
 };
 
-const CHANNEL_TITLE_EMPTY = 'Channel title can\'t be empty';
+const CHANNEL_TITLE_EMPTY = 'NewChannelTitleEmptyError';
 const CHANNEL_MAX_DESCRIPTION = 255;
 
-const ManageChannel: FC<OwnProps & StateProps> = ({
+const ManageChannel = ({
   chatId,
   chat,
   chatFullInfo,
+  currentAvatarPhoto,
   progress,
   canChangeInfo,
   canInvite,
@@ -62,7 +68,9 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
   availableReactions,
   onScreenSelect,
   onClose,
-}) => {
+  hasAutoTranslation,
+  canToggleAutoTranslation,
+}: OwnProps & StateProps) => {
   const {
     updateChat,
     closeManagement,
@@ -71,6 +79,7 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
     openChat,
     loadExportedChatInvites,
     loadChatJoinRequests,
+    toggleAutoTranslation,
   } = getActions();
 
   const currentTitle = chat?.title || '';
@@ -81,11 +90,16 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
   const [isProfileFieldsTouched, setIsProfileFieldsTouched] = useState(false);
   const [title, setTitle] = useState(currentTitle);
   const [about, setAbout] = useState(currentAbout);
-  const [photo, setPhoto] = useState<File | undefined>();
+  const [photo, setPhoto] = useState<ApiAvatarUpload | undefined>();
   const [error, setError] = useState<string | undefined>();
   const imageHash = chat && getChatAvatarHash(chat);
-  const currentAvatarBlobUrl = useMedia(imageHash, false, ApiMediaFormat.BlobUrl);
-  const lang = useOldLang();
+  const lang = useLang();
+
+  const hasAutoTranslationAvailable = chat && isChatChannel(chat);
+
+  const handleAutoTranslationChange = useLastCallback(() => {
+    toggleAutoTranslation({ chatId, isEnabled: !hasAutoTranslation });
+  });
 
   useHistoryBack({
     isActive,
@@ -111,46 +125,46 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
   }, [chatFullInfo?.adminMembersById]);
   const removedUsersCount = chatFullInfo?.kickedMembers?.length || 0;
 
-  const handleClickEditType = useCallback(() => {
+  const handleClickEditType = useLastCallback(() => {
     onScreenSelect(ManagementScreens.ChatPrivacyType);
-  }, [onScreenSelect]);
+  });
 
-  const handleClickDiscussion = useCallback(() => {
+  const handleClickDiscussion = useLastCallback(() => {
     onScreenSelect(ManagementScreens.Discussion);
-  }, [onScreenSelect]);
+  });
 
-  const handleClickReactions = useCallback(() => {
+  const handleClickReactions = useLastCallback(() => {
     onScreenSelect(ManagementScreens.Reactions);
-  }, [onScreenSelect]);
+  });
 
-  const handleClickAdministrators = useCallback(() => {
+  const handleClickAdministrators = useLastCallback(() => {
     onScreenSelect(ManagementScreens.ChatAdministrators);
-  }, [onScreenSelect]);
+  });
 
-  const handleClickInvites = useCallback(() => {
+  const handleClickInvites = useLastCallback(() => {
     onScreenSelect(ManagementScreens.Invites);
-  }, [onScreenSelect]);
+  });
 
-  const handleClickRequests = useCallback(() => {
+  const handleClickRequests = useLastCallback(() => {
     onScreenSelect(ManagementScreens.JoinRequests);
-  }, [onScreenSelect]);
+  });
 
-  const handleSetPhoto = useCallback((file: File) => {
-    setPhoto(file);
+  const handleSetPhoto = useLastCallback((newPhoto: ApiAvatarUpload) => {
+    setPhoto(newPhoto);
     setIsProfileFieldsTouched(true);
-  }, []);
+  });
 
-  const handleTitleChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handleTitleChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setTitle(e.target.value);
     setIsProfileFieldsTouched(true);
-  }, []);
+  });
 
-  const handleAboutChange = useCallback((e: ChangeEvent<HTMLTextAreaElement>) => {
+  const handleAboutChange = useLastCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setAbout(e.target.value);
     setIsProfileFieldsTouched(true);
-  }, []);
+  });
 
-  const handleUpdateChannel = useCallback(() => {
+  const handleUpdateChannel = useLastCallback(() => {
     const trimmedTitle = title.trim();
     const trimmedAbout = about.trim();
 
@@ -165,18 +179,18 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
       about: trimmedAbout,
       photo,
     });
-  }, [about, chatId, photo, title, updateChat]);
+  });
 
-  const handleClickSubscribers = useCallback(() => {
+  const handleClickSubscribers = useLastCallback(() => {
     onScreenSelect(ManagementScreens.ChannelSubscribers);
-  }, [onScreenSelect]);
+  });
 
-  const handleRemovedUsersClick = useCallback(() => {
+  const handleRemovedUsersClick = useLastCallback(() => {
     onScreenSelect(ManagementScreens.ChannelRemovedUsers);
-  }, [onScreenSelect]);
+  });
 
-  const handleDeleteChannel = useCallback(() => {
-    if (chat.isCreator) {
+  const handleDeleteChannel = useLastCallback(() => {
+    if (chat.isOwner) {
       deleteChannel({ chatId: chat.id });
     } else {
       leaveChannel({ chatId: chat.id });
@@ -185,7 +199,7 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
     closeDeleteDialog();
     closeManagement();
     openChat({ id: undefined });
-  }, [chat.isCreator, chat.id, closeDeleteDialog, closeManagement, leaveChannel, deleteChannel, openChat]);
+  });
 
   const chatReactionsDescription = useMemo(() => {
     if (!chatFullInfo?.enabledReactions) {
@@ -199,11 +213,12 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
     const enabledLength = chatFullInfo.enabledReactions.allowed.length;
     const totalLength = availableReactions?.filter((reaction) => !reaction.isInactive).length || 0;
 
-    return totalLength ? `${enabledLength} / ${totalLength}` : `${enabledLength}`;
+    return totalLength ? `${enabledLength} / ${totalLength}` : enabledLength.toString();
   }, [availableReactions, chatFullInfo?.enabledReactions, lang]);
   const isChannelPublic = useMemo(() => isChatPublic(chat), [chat]);
 
-  if (chat.isRestricted || chat.isForbidden) {
+  const isRestricted = selectIsChatRestricted(getGlobal(), chatId);
+  if (isRestricted || chat.isForbidden) {
     return undefined;
   }
 
@@ -211,133 +226,146 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="Management">
-      <div className="custom-scroll">
-        <div className="section">
-          <AvatarEditable
-            currentAvatarBlobUrl={currentAvatarBlobUrl}
-            onChange={handleSetPhoto}
-            disabled={!canChangeInfo}
-          />
-          <InputText
-            id="channel-title"
-            label={lang('EnterChannelName')}
-            onChange={handleTitleChange}
-            value={title}
-            error={error === CHANNEL_TITLE_EMPTY ? error : undefined}
-            disabled={!canChangeInfo}
-          />
-          <TextArea
-            id="channel-about"
-            className="mb-2"
-            label={lang('DescriptionPlaceholder')}
-            onChange={handleAboutChange}
-            value={about}
-            maxLength={CHANNEL_MAX_DESCRIPTION}
-            maxLengthIndicator={(CHANNEL_MAX_DESCRIPTION - about.length).toString()}
-            disabled={!canChangeInfo}
-            noReplaceNewlines
-          />
-          {chat.isCreator && (
-            <ListItem icon="lock" multiline onClick={handleClickEditType}>
-              <span className="title">{lang('ChannelType')}</span>
-              <span className="subtitle">{isChannelPublic ? lang('TypePublic') : lang('TypePrivate')}</span>
-            </ListItem>
+      <div className="panel-content custom-scroll">
+        <AvatarEditable
+          currentAvatarHash={imageHash}
+          currentAvatarPhoto={currentAvatarPhoto}
+          onChange={handleSetPhoto}
+          disabled={!canChangeInfo}
+          isLoading={isLoading}
+        />
+        <Island>
+          <div className="settings-edit">
+            <InputText
+              id="channel-title"
+              label={lang('EnterChannelName')}
+              onChange={handleTitleChange}
+              value={title}
+              error={error === CHANNEL_TITLE_EMPTY ? lang(CHANNEL_TITLE_EMPTY) : undefined}
+              disabled={!canChangeInfo}
+            />
+            <TextArea
+              id="channel-about"
+              label={lang('DescriptionPlaceholder')}
+              onChange={handleAboutChange}
+              value={about}
+              maxLength={CHANNEL_MAX_DESCRIPTION}
+              maxLengthIndicator={(CHANNEL_MAX_DESCRIPTION - about.length).toString()}
+              disabled={!canChangeInfo}
+              noReplaceNewlines
+            />
+          </div>
+          {chat.isOwner && (
+            <Row
+              before={<RowIcon name="lock" />}
+              title={lang('ChannelType')}
+              subtitle={isChannelPublic ? lang('TypePublic') : lang('TypePrivate')}
+              dividerInset={RowDividerInset.IconRegular}
+              onClick={handleClickEditType}
+            />
           )}
-          <ListItem
-            icon="message"
-            multiline
+          <Row
+            before={<RowIcon name="message" />}
+            title={lang('Discussion')}
+            subtitle={hasLinkedChat ? lang('DiscussionUnlink') : lang('Add')}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickDiscussion}
             disabled={!canChangeInfo}
-          >
-            <span className="title">{lang('Discussion')}</span>
-            <span className="subtitle">{hasLinkedChat ? lang('DiscussionUnlink') : lang('Add')}</span>
-          </ListItem>
+          />
           {canInvite && (
-            <ListItem
-              icon="link"
+            <Row
+              before={<RowIcon name="link" />}
+              title={lang('GroupInfoInviteLinks')}
+              subtitle={exportedInvites ? formatInteger(exportedInvites.length) : lang('Loading')}
+              dividerInset={RowDividerInset.IconRegular}
               onClick={handleClickInvites}
-              multiline
               disabled={!exportedInvites}
-            >
-              <span className="title">{lang('GroupInfo.InviteLinks')}</span>
-              <span className="subtitle">
-                {exportedInvites ? formatInteger(exportedInvites.length) : lang('Loading')}
-              </span>
-            </ListItem>
+            />
           )}
           {Boolean(chat.joinRequests?.length) && (
-            <ListItem
-              icon="add-user-filled"
+            <Row
+              before={<RowIcon name="add-user-filled" />}
+              title={lang('SubscribeRequests')}
+              subtitle={formatInteger(chat.joinRequests.length)}
+              dividerInset={RowDividerInset.IconRegular}
               onClick={handleClickRequests}
-              multiline
-            >
-              <span className="title">{lang('SubscribeRequests')}</span>
-              <span className="subtitle">
-                {formatInteger(chat.joinRequests!.length)}
-              </span>
-            </ListItem>
+            />
           )}
-          <ListItem
-            icon="heart-outline"
-            multiline
+          <Row
+            before={<RowIcon name="heart-outline" />}
+            title={lang('Reactions')}
+            subtitle={chatReactionsDescription}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickReactions}
             disabled={!canChangeInfo}
-          >
-            <span className="title">{lang('Reactions')}</span>
-            <span className="subtitle" dir="auto">
-              {chatReactionsDescription}
-            </span>
-          </ListItem>
-        </div>
-        <div className="section">
-          <ListItem
-            icon="admin"
-            multiline
+          />
+          {hasAutoTranslationAvailable && (
+            <Row
+              before={<RowIcon name="language" />}
+              title={lang('AutomaticTranslation')}
+              after={(
+                <Switch
+                  id="auto-translation"
+                  checked={Boolean(hasAutoTranslation)}
+                />
+              )}
+              dividerInset={RowDividerInset.IconCompact}
+              ripple
+              disabled={!canToggleAutoTranslation}
+              onClick={handleAutoTranslationChange}
+            />
+          )}
+        </Island>
+        <Island>
+          <Row
+            before={<RowIcon name="admin" />}
+            title={lang('ChannelAdministrators')}
+            subtitle={adminsCount}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickAdministrators}
-          >
-            <span className="title">{lang('ChannelAdministrators')}</span>
-            <span className="subtitle">{adminsCount}</span>
-          </ListItem>
-          <ListItem
-            icon="group"
-            multiline
+          />
+          <Row
+            before={<RowIcon name="group" />}
+            title={lang('ChannelSubscribers')}
+            titleDir="auto"
+            subtitle={formatInteger(chat.membersCount!)}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickSubscribers}
-          >
-            <span className="title" dir="auto">{lang('ChannelSubscribers')}</span>
-            <span className="subtitle" dir="auto">{formatInteger(chat.membersCount!)}</span>
-          </ListItem>
-          <ListItem
-            icon="delete-user"
-            multiline
+          />
+          <Row
+            before={<RowIcon name="delete-user" />}
+            title={lang('ChannelBlockedUsers')}
+            subtitle={removedUsersCount}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleRemovedUsersClick}
-          >
-            <span className="title">{lang('ChannelBlockedUsers')}</span>
-            <span className="subtitle">{removedUsersCount}</span>
-          </ListItem>
-        </div>
-        <div className="section">
-          <ListItem icon="delete" ripple destructive onClick={openDeleteDialog}>
-            {chat.isCreator ? lang('ChannelDelete') : lang('LeaveChannel')}
-          </ListItem>
-        </div>
+          />
+        </Island>
+        <Island>
+          <Row
+            before={<RowIcon name="delete" />}
+            title={chat.isOwner ? lang('ChannelDelete') : lang('ChannelLeave')}
+            dividerInset={RowDividerInset.IconRegular}
+            tone="destructive"
+            ripple
+            onClick={openDeleteDialog}
+          />
+        </Island>
       </div>
       <FloatingActionButton
         isShown={isProfileFieldsTouched}
         onClick={handleUpdateChannel}
         disabled={isLoading}
         ariaLabel={lang('Save')}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
       <ConfirmDialog
         isOpen={isDeleteDialogOpen}
         onClose={closeDeleteDialog}
-        text={chat.isCreator ? lang('ChannelDeleteAlert') : lang('ChannelLeaveAlert')}
-        confirmLabel={chat.isCreator ? lang('ChannelDelete') : lang('LeaveChannel')}
+        text={chat.isOwner ? lang('ChannelDeleteAlert') : lang('ChannelLeaveAlert')}
+        confirmLabel={chat.isOwner ? lang('ChannelDelete') : lang('ChannelLeave')}
         confirmHandler={handleDeleteChannel}
         confirmIsDestructive
       />
@@ -346,20 +374,27 @@ const ManageChannel: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId)!;
     const { management } = selectTabState(global);
     const { progress } = management;
     const { invites } = management.byChatId[chatId] || {};
-
+    const minLevelToToggleAutoTranslation = global.appConfig.channelAutoTranslationLevelMin;
+    const hasAutoTranslation = chat?.hasAutoTranslation;
+    const chatBoostLevel = chat?.level;
+    const canToggleAutoTranslation = chatBoostLevel && minLevelToToggleAutoTranslation
+      ? chatBoostLevel >= minLevelToToggleAutoTranslation : false;
     return {
       chat,
       chatFullInfo: selectChatFullInfo(global, chatId),
+      currentAvatarPhoto: selectPeerAvatarPhoto(global, chatId),
       progress,
       canChangeInfo: getHasAdminRight(chat, 'changeInfo'),
       canInvite: getHasAdminRight(chat, 'inviteUsers'),
       exportedInvites: invites,
       availableReactions: global.reactions.availableReactions,
+      hasAutoTranslation,
+      canToggleAutoTranslation,
     };
   },
   (global, { chatId }) => {

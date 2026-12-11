@@ -4,7 +4,12 @@ import type {
   GroupCallParticipant,
   VideoRotation,
   VideoState,
-} from '../../lib/secret-sauce';
+} from '../../lib/vibecalls';
+export type ApiPhoneCallConfig = {
+  shouldUseSctp: boolean;
+};
+
+export type ApiPhoneCallCustomParameters = ApiPhoneCallConfig;
 
 export interface ApiGroupCall {
   chatId?: string;
@@ -26,16 +31,11 @@ export interface ApiGroupCall {
   inviteHash?: string;
 
   nextOffset?: string;
+  localSource?: number;
+  localJoinAsId?: string;
   participants: Record<string, GroupCallParticipant>;
   connectionState: GroupCallConnectionState;
   isSpeakerDisabled?: boolean;
-}
-
-export interface PhoneCallAction {
-  isOutgoing: boolean;
-  isVideo?: boolean;
-  duration?: number;
-  reason?: 'missed' | 'disconnect' | 'hangup' | 'busy';
 }
 
 export interface ApiPhoneCall {
@@ -57,6 +57,9 @@ export interface ApiPhoneCall {
   needDebug?: boolean;
   reason?: 'missed' | 'disconnect' | 'hangup' | 'busy';
   duration?: number;
+  customParameters?: ApiPhoneCallCustomParameters;
+  // Set when this session requested or accepted the call and therefore drives its key exchange
+  isKeyExchangeOwner?: boolean;
 
   emojis?: string;
   gA?: number[];
@@ -73,3 +76,5 @@ export interface ApiPhoneCall {
   screencastState?: VideoState;
   isBatteryLow?: boolean;
 }
+
+export type ApiPhoneCallDiscardReason = 'missed' | 'disconnect' | 'hangup' | 'busy';

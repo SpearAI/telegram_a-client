@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ElementRef } from '../lib/teact/teact';
 import { useEffect, useLayoutEffect, useState } from '../lib/teact/teact';
 
 import { requestMutation } from '../lib/fasterdom/fasterdom';
@@ -6,7 +6,7 @@ import useFlag from './useFlag';
 import useLastCallback from './useLastCallback';
 
 export function useResize(
-  elementRef: RefObject<HTMLElement>,
+  elementRef: ElementRef<HTMLElement>,
   onResize: (width: number) => void,
   onReset: NoneToVoidFunction,
   initialWidth?: number,
@@ -30,13 +30,19 @@ export function useResize(
     });
   });
 
+  // Apply directly instead of via `requestMutation` to avoid a one-frame delay
+  // (layout effects already run in the mutation phase)
   useLayoutEffect(() => {
     if (!elementRef.current || !initialWidth) {
       return;
     }
 
-    setElementStyle(initialWidth);
-  }, [cssPropertyName, elementRef, initialWidth, setElementStyle]);
+    const widthPx = `${initialWidth}px`;
+    elementRef.current.style.width = widthPx;
+    if (cssPropertyName) {
+      elementRef.current.style.setProperty(cssPropertyName, widthPx);
+    }
+  }, [cssPropertyName, elementRef, initialWidth]);
 
   function handleMouseUp() {
     requestMutation(() => {

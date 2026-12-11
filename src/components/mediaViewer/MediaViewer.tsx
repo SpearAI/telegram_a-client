@@ -1,6 +1,6 @@
-import React, {
+import {
   beginHeavyAnimation,
-  memo, useEffect, useMemo, useRef,
+  memo, useEffect, useLayoutEffect, useMemo, useRef,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
@@ -12,15 +12,29 @@ import type {
   ApiPhoto,
   ApiSponsoredMessage,
 } from '../../api/types';
-import { type MediaViewerMedia, MediaViewerOrigin, type ThreadId } from '../../types';
+import {
+  type MediaViewerMedia,
+  MediaViewerOrigin,
+  type MediaViewerPageMedia,
+  type ThreadId,
+} from '../../types';
 
 import { ANIMATION_END_DELAY } from '../../config';
 import { requestMutation } from '../../lib/fasterdom/fasterdom';
 import {
-  getChatMediaMessageIds, getMessagePaidMedia, isChatAdmin, isUserId,
+  getMediaSearchType,
+  getMessagePaidMedia,
+  getSharedMediaKey,
+  getSharedMediaKeys,
+  isChatAdmin,
+  isRichMediaMessage,
+  parseSharedMediaKey,
+  type SharedMediaKey,
 } from '../../global/helpers';
+import { hasRichText } from '../../global/helpers/richMessage';
 import {
   selectChatMessage,
+  selectChatMessageOrEphemeral,
   selectChatMessages,
   selectChatScheduledMessages,
   selectCurrentChatMediaSearch,
@@ -34,28 +48,34 @@ import {
   selectScheduledMessage, selectSponsoredMessage,
   selectTabState,
 } from '../../global/selectors';
-import { stopCurrentAudio } from '../../util/audioPlayer';
-import captureEscKeyListener from '../../util/captureEscKeyListener';
+import { stopCurrentAudio } from '../../util/audioPlayback/playbackController';
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
+import { IS_MAC_OS } from '../../util/browser/windowEnvironment';
+import captureKeyboardListeners from '../../util/captureKeyboardListeners';
 import { disableDirectTextInput, enableDirectTextInput } from '../../util/directInputManager';
+import { isUserId } from '../../util/entities/ids';
 import { MEDIA_VIEWER_MEDIA_QUERY } from '../common/helpers/mediaDimensions';
 import { renderMessageText } from '../common/helpers/renderMessageText';
-import getViewableMedia, { getMediaViewerItem, type MediaViewerItem } from './helpers/getViewableMedia';
+import selectViewableMedia from './helpers/getViewableMedia';
+import { getMediaViewerItem, type MediaViewerItem, type ViewableMedia } from './helpers/getViewableMedia';
 import { animateClosing, animateOpening } from './helpers/ghostAnimation';
 
 import useAppLayout from '../../hooks/useAppLayout';
-import useElectronDrag from '../../hooks/useElectronDrag';
+import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
 import useFlag from '../../hooks/useFlag';
 import useForceUpdate from '../../hooks/useForceUpdate';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
-import { exitPictureInPictureIfNeeded, usePictureInPictureSignal } from '../../hooks/usePictureInPicture';
+import { exitPictureInPictureIfNeeded, PICTURE_IN_PICTURE_SIGNAL } from '../../hooks/usePictureInPicture';
+import usePrevious from '../../hooks/usePrevious';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import { dispatchPriorityPlaybackEvent } from '../../hooks/usePriorityPlaybackCheck';
+import useShowTransition from '../../hooks/useShowTransition';
 import { useMediaProps } from './hooks/useMediaProps';
 
 import ReportAvatarModal from '../common/ReportAvatarModal';
 import Button from '../ui/Button';
-import ShowTransition from '../ui/ShowTransition';
 import Transition from '../ui/Transition';
 import MediaViewerActions from './MediaViewerActions';
 import MediaViewerSlides from './MediaViewerSlides';
@@ -78,13 +98,17 @@ type StateProps = {
   chatMessages?: Record<number, ApiMessage>;
   sponsoredMessage?: ApiSponsoredMessage;
   standaloneMedia?: MediaViewerMedia[];
+  pageMedia?: MediaViewerPageMedia;
   mediaIndex?: number;
   isHidden?: boolean;
   withAnimation?: boolean;
   shouldSkipHistoryAnimations?: boolean;
+  shouldLandInMediaEditor?: boolean;
   withDynamicLoading?: boolean;
   isLoadingMoreMedia?: boolean;
   isSynced?: boolean;
+  currentItem?: MediaViewerItem;
+  viewableMedia?: ViewableMedia;
 };
 
 const ANIMATION_DURATION = 250;
@@ -105,13 +129,17 @@ const MediaViewer = ({
   chatMessages,
   sponsoredMessage,
   standaloneMedia,
+  pageMedia,
   mediaIndex,
   withAnimation,
   isHidden,
   shouldSkipHistoryAnimations,
+  shouldLandInMediaEditor,
   withDynamicLoading,
   isLoadingMoreMedia,
   isSynced,
+  currentItem,
+  viewableMedia,
 }: StateProps) => {
   const {
     openMediaViewer,
@@ -121,27 +149,36 @@ const MediaViewer = ({
     toggleChatInfo,
     searchChatMediaMessages,
     loadMoreProfilePhotos,
-    clickSponsoredMessage,
+    clickSponsored,
     openUrl,
   } = getActions();
 
-  const isOpen = Boolean(avatarOwner || message || standaloneMedia || sponsoredMessage);
+  const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeMediaViewer');
+  const dialogRef = useRef<HTMLDialogElement>();
+  const isOpen = Boolean(avatarOwner || message || standaloneMedia || pageMedia || sponsoredMessage);
+  const prevIsOpen = usePreviousDeprecated(isOpen);
+  const prevIsHidden = usePreviousDeprecated(isHidden);
   const { isMobile } = useAppLayout();
 
+  const { media, isSingle } = viewableMedia || {};
+
+  useEffect(() => {
+    if (origin === MediaViewerOrigin.Ephemeral && !currentItem) {
+      closeMediaViewer();
+    }
+  }, [closeMediaViewer, currentItem, origin]);
+
   /* Animation */
-  const animationKey = useRef<number>();
-  const senderId = message?.senderId || avatarOwner?.id || message?.chatId;
+  const animationKeyRef = useRef<number>();
+  const senderId = message?.senderId || avatarOwner?.id || message?.chatId
+    || (currentItem?.type === 'pageBlock' ? currentItem.pageMedia.pageUrl || 'pageBlock' : undefined);
   const prevSenderId = usePreviousDeprecated<string | undefined>(senderId);
   const headerAnimation = withAnimation ? 'slideFade' : 'none';
   const isGhostAnimation = Boolean(withAnimation && !shouldSkipHistoryAnimations);
 
   /* Controls */
   const [isReportAvatarModalOpen, openReportAvatarModal, closeReportAvatarModal] = useFlag();
-
-  const currentItem = getMediaViewerItem({
-    message, avatarOwner, standaloneMedia, profilePhotos, mediaIndex, sponsoredMessage,
-  });
-  const { media, isSingle } = getViewableMedia(currentItem) || {};
 
   const {
     isVideo,
@@ -150,7 +187,7 @@ const MediaViewer = ({
     bestData,
     dimensions,
     isGif,
-    isFromSharedMedia,
+    contentType,
   } = useMediaProps({
     media, isAvatar: Boolean(avatarOwner), origin, delay: isGhostAnimation && ANIMATION_DURATION,
   });
@@ -162,19 +199,16 @@ const MediaViewer = ({
     if (media === info.personalPhoto) return false;
     return true;
   })();
-  const isVisible = !isHidden && isOpen;
 
-  const messageMediaIds = useMemo(() => {
-    return withDynamicLoading
-      ? collectedMessageIds
-      : getChatMediaMessageIds(chatMessages || {}, collectedMessageIds || [], isFromSharedMedia);
-  }, [chatMessages, collectedMessageIds, isFromSharedMedia, withDynamicLoading]);
+  const mediaKeys = useMemo<SharedMediaKey[] | undefined>(() => (
+    getSharedMediaKeys(chatMessages || {}, collectedMessageIds || [], contentType || 'media')
+  ), [chatMessages, collectedMessageIds, contentType]);
 
-  if (isOpen && (!prevSenderId || prevSenderId !== senderId || animationKey.current === undefined)) {
-    animationKey.current = isSingle ? 0 : (messageId || mediaIndex);
+  if (isOpen && (!prevSenderId || prevSenderId !== senderId || animationKeyRef.current === undefined)) {
+    animationKeyRef.current = isSingle ? 0 : (messageId || mediaIndex);
   }
 
-  const [getIsPictureInPicture] = usePictureInPictureSignal();
+  const [getIsPictureInPicture] = PICTURE_IN_PICTURE_SIGNAL;
 
   useEffect(() => {
     if (!isOpen || getIsPictureInPicture()) {
@@ -191,10 +225,10 @@ const MediaViewer = ({
   }, [isOpen, getIsPictureInPicture]);
 
   useEffect(() => {
-    if (isVisible) {
+    if (!isHidden || !isOpen) {
       exitPictureInPictureIfNeeded();
     }
-  }, [isVisible]);
+  }, [isHidden, isOpen]);
 
   useEffect(() => {
     if (isMobile) {
@@ -203,10 +237,6 @@ const MediaViewer = ({
       });
     }
   }, [isMobile, isOpen]);
-
-  // eslint-disable-next-line no-null/no-null
-  const headerRef = useRef<HTMLDivElement>(null);
-  useElectronDrag(headerRef);
 
   const forceUpdate = useForceUpdate();
   useEffect(() => {
@@ -218,35 +248,147 @@ const MediaViewer = ({
     };
   }, [forceUpdate]);
 
-  const prevMessage = usePreviousDeprecated<ApiMessage | undefined>(message);
-  const prevIsHidden = usePreviousDeprecated<boolean | undefined>(isHidden);
-  const prevOrigin = usePreviousDeprecated(origin);
-  const prevItem = usePreviousDeprecated(currentItem);
-  const prevBestImageData = usePreviousDeprecated(bestImageData);
-  const textParts = message ? renderMessageText({ message, forcePlayback: true, isForMediaViewer: true }) : undefined;
-  const hasFooter = Boolean(textParts);
-  const shouldAnimateOpening = prevIsHidden && prevItem !== currentItem;
+  const prevMessage = usePrevious<ApiMessage | undefined>(message);
+  const prevOrigin = usePrevious(origin);
+  const prevItem = usePrevious(currentItem);
+  const itemImage = useMemo(() => currentItem && { bestImageData }, [currentItem, bestImageData]);
+  const prevBestImageData = usePrevious(itemImage)?.bestImageData;
+  // A rich message tile uses its block caption instead of the message text
+  const textMessage = currentItem?.type === 'message' && !isRichMediaMessage(currentItem.message)
+    ? currentItem.message : undefined;
+  const textParts = textMessage
+    ? renderMessageText({ message: textMessage, forcePlayback: true, isForMediaViewer: true })
+    : undefined;
+  const pageCaption = viewableMedia?.caption;
+  const hasPageCaption = Boolean(pageCaption && (
+    hasRichText(pageCaption.text) || hasRichText(pageCaption.credit)
+  ));
+  const hasFooter = Boolean(textParts || hasPageCaption);
+  const sourceId = currentItem?.type === 'pageBlock'
+    ? currentItem.pageMedia.sourceIds[currentItem.mediaIndex] : undefined;
+  const prevSourceId = usePrevious(sourceId);
+  const [
+    hasStartedOpeningAnimation,
+    markOpeningAnimationStarted,
+    resetOpeningAnimationStarted,
+  ] = useFlag();
+  const shouldStartOpening = Boolean(
+    isGhostAnimation && isOpen && !isHidden && !prevItem && (!prevIsOpen || prevIsHidden),
+  );
+  const shouldHideOpeningMedia = shouldStartOpening && !hasStartedOpeningAnimation;
 
-  useEffect(() => {
-    if (isGhostAnimation && isOpen && (shouldAnimateOpening || !prevItem)) {
-      beginHeavyAnimation(ANIMATION_DURATION + ANIMATION_END_DELAY);
-      animateOpening(hasFooter, origin!, bestImageData!, dimensions!, isVideo, message, mediaIndex);
+  useEffectWithPrevDeps(([wasOpen, wasHidden, prevDimensions]) => {
+    if (wasOpen === isOpen && wasHidden === isHidden) return undefined;
+
+    if (isGhostAnimation && isOpen && !isHidden && !prevItem) {
+      const animationDuration = ANIMATION_DURATION + ANIMATION_END_DELAY;
+      beginHeavyAnimation(animationDuration);
+      const hasQueuedOpeningAnimation = animateOpening(
+        hasFooter, origin!, bestImageData!, dimensions!, isVideo, message, mediaIndex, sourceId,
+      );
+      if (hasQueuedOpeningAnimation) {
+        requestMutation(() => {
+          markOpeningAnimationStarted();
+        });
+      } else {
+        markOpeningAnimationStarted();
+      }
     }
 
-    if (isGhostAnimation && !isOpen && prevItem) {
+    // When landing in the Media Editor, the ghost is created on the Edit click and the viewer is
+    // closed by the editor, so there is nothing to animate here
+    if (isGhostAnimation && !isOpen && prevItem && prevDimensions && !shouldLandInMediaEditor) {
       beginHeavyAnimation(ANIMATION_DURATION + ANIMATION_END_DELAY);
-      animateClosing(prevOrigin!, prevBestImageData!, prevMessage, prevItem?.mediaIndex);
+      animateClosing(
+        prevOrigin!, prevBestImageData!, prevDimensions, prevMessage, prevItem?.mediaIndex, prevSourceId,
+      );
     }
+
+    if (!isOpen || isHidden) {
+      resetOpeningAnimationStarted();
+    }
+
+    return undefined;
   }, [
-    bestImageData, dimensions, hasFooter, isGhostAnimation, isOpen, isVideo, message, origin,
-    prevBestImageData, prevItem, prevMessage, prevOrigin, shouldAnimateOpening, mediaIndex,
+    isOpen, isHidden, dimensions, bestImageData, hasFooter, isGhostAnimation, isVideo, message, origin,
+    prevBestImageData, prevItem, prevMessage, prevOrigin, mediaIndex, sourceId, prevSourceId,
+    shouldLandInMediaEditor,
   ]);
 
   const handleClose = useLastCallback(() => closeMediaViewer());
+  const handleEsc = useLastCallback((event: KeyboardEvent) => {
+    event.preventDefault();
 
-  const handleFooterClick = useLastCallback(() => {
+    if (isOpen) {
+      handleClose();
+    }
+  });
+
+  const shouldShowDialog = isOpen && !isHidden;
+  const { shouldRender: shouldRenderDialog } = useShowTransition<HTMLDialogElement>({
+    isOpen: shouldShowDialog,
+    ref: dialogRef,
+    noCloseTransition: shouldSkipHistoryAnimations || isHidden || shouldLandInMediaEditor,
+    closeDuration: ANIMATION_DURATION + ANIMATION_END_DELAY,
+    className: false,
+    withShouldRender: true,
+  });
+  const shouldKeepDialogOpen = shouldRenderDialog && !isHidden;
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (shouldKeepDialogOpen) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+      return;
+    }
+
+    if (dialog.open) {
+      dialog.close();
+    }
+  }, [shouldKeepDialogOpen]);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+
+    return () => {
+      if (dialog?.open) {
+        dialog.close();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !shouldKeepDialogOpen) {
+      return undefined;
+    }
+
+    const handleCancel = (event: Event) => {
+      event.preventDefault();
+      handleClose();
+    };
+
+    dialog.addEventListener('cancel', handleCancel);
+
+    return () => {
+      dialog.removeEventListener('cancel', handleCancel);
+    };
+  }, [handleClose, shouldKeepDialogOpen]);
+
+  useEffect(() => (
+    shouldKeepDialogOpen ? captureKeyboardListeners({ onEsc: handleEsc }) : undefined
+  ), [handleEsc, shouldKeepDialogOpen]);
+
+  const handleFooterClick = useLastCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target instanceof HTMLElement && e.target.closest('a')) return; // Prevent closing on timestamp click
+
     handleClose();
 
+    if (origin === MediaViewerOrigin.Ephemeral) return;
     if (!chatId || !messageId) return;
 
     if (isMobile) {
@@ -262,8 +404,8 @@ const MediaViewer = ({
   const handleSponsoredClick = useLastCallback((isFromMedia?: boolean) => {
     if (!sponsoredMessage || !chatId) return;
 
-    clickSponsoredMessage({ isMedia: isFromMedia, isFullscreen: true, chatId });
-    openUrl({ url: sponsoredMessage!.url });
+    clickSponsored({ isMedia: isFromMedia, isFullscreen: true, randomId: sponsoredMessage.randomId });
+    openUrl({ url: sponsoredMessage.url });
     closeMediaViewer();
   });
 
@@ -273,10 +415,6 @@ const MediaViewer = ({
       messageIds: [messageId!],
     });
   });
-
-  useEffect(() => (isOpen ? captureEscKeyListener(() => {
-    handleClose();
-  }) : undefined), [handleClose, isOpen]);
 
   useEffect(() => {
     if (isVideo && !isGif) {
@@ -294,12 +432,17 @@ const MediaViewer = ({
     }
 
     if (item.type === 'message' && withDynamicLoading) {
-      searchChatMediaMessages({ chatId, threadId, currentMediaMessageId: item.message.id });
+      searchChatMediaMessages({
+        chatId,
+        threadId,
+        currentMediaMessageId: item.message.id,
+        mediaType: contentType === 'gif' ? 'gif' : 'media',
+      });
     }
   });
 
   const getNextItem = useLastCallback((from: MediaViewerItem, direction: number): MediaViewerItem | undefined => {
-    if (direction === 0 || isSingle) return undefined;
+    if (direction === 0 || isSingle || origin === MediaViewerOrigin.Ephemeral) return undefined;
 
     if (from.type === 'standalone') {
       const { media: fromMedia, mediaIndex: fromMediaIndex } = from;
@@ -326,6 +469,16 @@ const MediaViewer = ({
       return undefined;
     }
 
+    if (from.type === 'pageBlock') {
+      const { pageMedia: fromPageMedia, mediaIndex: fromMediaIndex } = from;
+      const nextIndex = fromMediaIndex + direction;
+      if (nextIndex >= 0 && nextIndex < fromPageMedia.blocks.length) {
+        return { type: 'pageBlock', pageMedia: fromPageMedia, mediaIndex: nextIndex };
+      }
+
+      return undefined;
+    }
+
     if (from.type === 'sponsoredMessage') {
       const { message: fromSponsoredMessage, mediaIndex: fromSponsoredMessageIndex } = from;
       const nextIndex = fromSponsoredMessageIndex! + direction;
@@ -347,13 +500,15 @@ const MediaViewer = ({
       }
     }
 
-    const index = messageMediaIds?.indexOf(fromMessage.id);
-    if (index === undefined) return undefined;
-    const nextIndex = index + direction;
-    const nextMessageId = messageMediaIds![nextIndex];
+    const index = mediaKeys?.indexOf(getSharedMediaKey(fromMessage, fromMediaIndex));
+    if (index === undefined || index === -1) return undefined;
+    const nextKey = mediaKeys![index + direction];
+    if (nextKey === undefined) return undefined;
+
+    const { messageId: nextMessageId, mediaIndex: nextMediaIndex } = parseSharedMediaKey(nextKey);
     const nextMessage = chatMessages?.[nextMessageId];
     if (nextMessage) {
-      return { type: 'message', message: nextMessage };
+      return { type: 'message', message: nextMessage, mediaIndex: nextMediaIndex };
     }
 
     return undefined;
@@ -370,12 +525,14 @@ const MediaViewer = ({
         ? item.message.chatId : undefined;
     const itemMessageId = item.type === 'message' ? item.message.id : undefined;
     const itemStandaloneMedia = item.type === 'standalone' ? item.media : undefined;
+    const itemPageMedia = item.type === 'pageBlock' ? item.pageMedia : undefined;
 
     openMediaViewer({
       origin: origin!,
       chatId: itemChatId,
       messageId: itemMessageId,
       standaloneMedia: itemStandaloneMedia,
+      pageMedia: itemPageMedia,
       mediaIndex: item.mediaIndex,
       isAvatarView: item.type === 'avatar',
       withDynamicLoading,
@@ -386,19 +543,28 @@ const MediaViewer = ({
 
   const handleBeforeDelete = useLastCallback(() => {
     const mediaCount = profilePhotos?.photos.length
-      || standaloneMedia?.length || messageMediaIds?.length || 0;
+      || standaloneMedia?.length || pageMedia?.blocks.length || mediaKeys?.length || 0;
     if (mediaCount <= 1 || !currentItem) {
       handleClose();
       return;
     }
     // Before deleting, select previous media
-    const prevMedia = getNextItem(currentItem, -1);
+    let prevMedia = getNextItem(currentItem, -1);
+    // The whole message gets deleted, so skip its other tiles
+    while (prevMedia?.type === 'message' && currentItem.type === 'message'
+      && prevMedia.message.id === currentItem.message.id) {
+      prevMedia = getNextItem(prevMedia, -1);
+    }
     if (prevMedia) {
       openMediaViewerItem(prevMedia);
       return;
     }
 
-    if ((currentItem.type === 'avatar' && isUserId(currentItem.avatarOwner.id)) || currentItem.type === 'standalone') {
+    if (
+      (currentItem.type === 'avatar' && isUserId(currentItem.avatarOwner.id))
+      || currentItem.type === 'standalone'
+      || currentItem.type === 'pageBlock'
+    ) {
       // Keep current item, it'll update when indexes shift
       return;
     }
@@ -406,30 +572,25 @@ const MediaViewer = ({
     handleClose();
   });
 
-  const lang = useOldLang();
-
-  return (
-    <ShowTransition
-      id="MediaViewer"
-      isOpen={isOpen}
-      isHidden={isHidden}
-      shouldAnimateFirstRender
-      noCloseTransition={shouldSkipHistoryAnimations}
-    >
-      <div className="media-viewer-head" dir={lang.isRtl ? 'rtl' : undefined} ref={headerRef}>
+  const content = (
+    <>
+      <div
+        className="media-viewer-head"
+        dir={lang.isRtl ? 'rtl' : undefined}
+        data-tauri-drag-region={IS_TAURI && IS_MAC_OS ? true : undefined}
+      >
         {isMobile && (
           <Button
             className="media-viewer-close"
             round
             size="smaller"
             color="translucent-white"
-            ariaLabel={lang('Close')}
+            iconName="close"
+            ariaLabel={closeLabel}
             onClick={handleClose}
-          >
-            <i className="icon icon-close" />
-          </Button>
+          />
         )}
-        <Transition activeKey={animationKey.current!} name={headerAnimation}>
+        <Transition activeKey={animationKeyRef.current!} name={headerAnimation}>
           <SenderInfo
             key={media?.id}
             item={currentItem}
@@ -475,12 +636,34 @@ const MediaViewer = ({
         onFooterClick={handleFooterClick}
         handleSponsoredClick={handleSponsoredClick}
       />
-    </ShowTransition>
+    </>
+  );
+  const prevContent = usePreviousDeprecated(content);
+  const closingContentRef = useRef<React.ReactNode>();
+
+  if (prevIsOpen && !isOpen) {
+    closingContentRef.current = prevContent;
+  }
+
+  if (!isOpen && !shouldRenderDialog) {
+    return undefined;
+  }
+
+  return (
+    <dialog
+      id="MediaViewer"
+      data-testid="media-viewer"
+      ref={dialogRef}
+      aria-modal="true"
+      className={shouldHideOpeningMedia ? 'opening' : undefined}
+    >
+      {isOpen ? content : closingContentRef.current}
+    </dialog>
   );
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { mediaViewer, shouldSkipHistoryAnimations } = selectTabState(global);
     const {
       chatId,
@@ -490,9 +673,11 @@ export default memo(withGlobal(
       isHidden,
       withDynamicLoading,
       standaloneMedia,
+      pageMedia,
       mediaIndex,
       isAvatarView,
       isSponsoredMessage,
+      shouldLandInMediaEditor,
     } = mediaViewer;
     const withAnimation = selectPerformanceSettingsValue(global, 'mediaViewerAnimations');
 
@@ -500,34 +685,54 @@ export default memo(withGlobal(
     const isChatWithSelf = Boolean(chatId) && selectIsChatWithSelf(global, chatId);
 
     if (isAvatarView) {
-      const peer = selectPeer(global, chatId!);
+      const avatarOwner = selectPeer(global, chatId!);
       let canUpdateMedia = false;
-      if (peer) {
-        canUpdateMedia = isUserId(peer.id) ? peer.id === currentUserId : isChatAdmin(peer as ApiChat);
+      if (avatarOwner) {
+        canUpdateMedia = isUserId(avatarOwner.id)
+          ? avatarOwner.id === currentUserId : isChatAdmin(avatarOwner as ApiChat);
       }
 
       const profilePhotos = selectPeerPhotos(global, chatId!);
 
+      const currentItem = getMediaViewerItem({
+        avatarOwner, standaloneMedia, pageMedia, profilePhotos, mediaIndex,
+      });
+      const viewableMedia = selectViewableMedia(global, currentItem);
+
       return {
         profilePhotos,
         avatar: profilePhotos?.photos[mediaIndex!],
-        avatarOwner: peer,
+        avatarOwner,
         isLoadingMoreMedia: profilePhotos?.isLoading,
         isChatWithSelf,
         canUpdateMedia,
         withAnimation,
         origin,
         shouldSkipHistoryAnimations,
+        shouldLandInMediaEditor,
         isHidden,
         standaloneMedia,
+        pageMedia,
         mediaIndex,
         isSynced,
+        currentItem,
+        viewableMedia,
+        chatId,
+        threadId,
+        messageId,
+        message: undefined,
+        collectedMessageIds: undefined,
+        chatMessages: undefined,
+        sponsoredMessage: undefined,
+        withDynamicLoading,
       };
     }
 
     let message: ApiMessage | undefined;
     if (chatId && messageId) {
-      if (origin && [MediaViewerOrigin.ScheduledAlbum, MediaViewerOrigin.ScheduledInline].includes(origin)) {
+      if (origin === MediaViewerOrigin.Ephemeral) {
+        message = selectChatMessageOrEphemeral(global, chatId, messageId);
+      } else if (origin && [MediaViewerOrigin.ScheduledAlbum, MediaViewerOrigin.ScheduledInline].includes(origin)) {
         message = selectScheduledMessage(global, chatId, messageId);
       } else {
         message = selectChatMessage(global, chatId, messageId);
@@ -541,9 +746,14 @@ export default memo(withGlobal(
       }
     }
 
+    const currentItem = getMediaViewerItem({
+      message, standaloneMedia, pageMedia, mediaIndex, sponsoredMessage,
+    });
+    const viewableMedia = selectViewableMedia(global, currentItem);
+
     let chatMessages: Record<number, ApiMessage> | undefined;
 
-    if (chatId) {
+    if (chatId && origin !== MediaViewerOrigin.Ephemeral) {
       if (origin && [MediaViewerOrigin.ScheduledAlbum, MediaViewerOrigin.ScheduledInline].includes(origin)) {
         chatMessages = selectChatScheduledMessages(global, chatId);
       } else {
@@ -558,13 +768,16 @@ export default memo(withGlobal(
 
     if (chatId && threadId && messageId) {
       if (withDynamicLoading && (isOriginInline || isOriginAlbum)) {
-        const currentSearch = selectCurrentChatMediaSearch(global);
+        const isGif = viewableMedia && getMediaSearchType(viewableMedia.media) === 'gif';
+        const currentSearch = selectCurrentChatMediaSearch(global, isGif ? 'gif' : 'media');
         isLoadingMoreMedia = Boolean(currentSearch?.isLoading);
         const { foundIds } = (currentSearch?.currentSegment) || {};
         collectedMessageIds = foundIds;
       } else if (origin === MediaViewerOrigin.SharedMedia) {
         const currentSearch = selectCurrentSharedMediaSearch(global);
-        const { foundIds } = (currentSearch && currentSearch.resultsByType && currentSearch.resultsByType.media) || {};
+        const resultsByType = currentSearch?.resultsByType;
+        const contentType = viewableMedia && getMediaSearchType(viewableMedia?.media);
+        const { foundIds } = (contentType && resultsByType?.[contentType]) || {};
         collectedMessageIds = foundIds;
       } else if (isOriginInline || isOriginAlbum) {
         const outlyingList = selectOutlyingListByMessageId(global, chatId, threadId, messageId);
@@ -585,11 +798,19 @@ export default memo(withGlobal(
       withAnimation,
       isHidden,
       shouldSkipHistoryAnimations,
+      shouldLandInMediaEditor,
       withDynamicLoading,
       standaloneMedia,
+      pageMedia,
       mediaIndex,
       isLoadingMoreMedia,
       isSynced,
+      currentItem,
+      viewableMedia,
+      canUpdateMedia: undefined,
+      avatar: undefined,
+      avatarOwner: undefined,
+      profilePhotos: undefined,
     };
   },
 )(MediaViewer));

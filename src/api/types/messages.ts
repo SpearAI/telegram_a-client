@@ -1,23 +1,38 @@
-import type { WebPageMediaSize } from '../../global/types';
-import type { ThreadId } from '../../types';
-import type { ApiWebDocument } from './bots';
-import type { ApiGroupCall, PhoneCallAction } from './calls';
-import type { ApiChat, ApiPeerColor } from './chats';
+import type { ThreadId, ThreadReadState, WebPageMediaSize } from '../../types';
+import type { MediaEditDocument } from '../../types/mediaEditor';
 import type {
-  ApiInputStorePaymentPurpose,
+  ApiBotInlineMediaResult,
+  ApiBotInlineResult,
+  ApiWebDocument,
+} from './bots';
+import type { ApiChatAdminRights } from './chats';
+import type { ApiInstantViewPage, ApiRichText } from './instantView';
+import type { ApiMessageAction } from './messageActions';
+import type { ApiAttachment, ApiPeerNotifySettings, ApiRestrictionReason } from './misc';
+import type {
   ApiLabeledPrice,
-  ApiPremiumGiftCodeOption,
-  ApiStarGift,
 } from './payments';
+import type { ApiTypePeerColor } from './peers';
+import type { ApiRichMessage } from './richMessage';
+import type { ApiStarGiftRegular, ApiStarGiftUnique, ApiTypeCurrencyAmount } from './stars';
 import type {
   ApiMessageStoryData, ApiStory, ApiWebPageStickerData, ApiWebPageStoryData,
 } from './stories';
-import type { ApiUser } from './users';
+import type { ApiInlineQueryPeerType } from './users';
 
 export interface ApiDimensions {
   width: number;
   height: number;
 }
+
+export type ApiMessageReadMetric = {
+  messageId: number;
+  viewId: string;
+  timeInViewMs: number;
+  activeTimeInViewMs: number;
+  heightToViewportRatioPermille: number;
+  seenRangeRatioPermille: number;
+};
 
 export interface ApiPhotoSize extends ApiDimensions {
   type: 's' | 'm' | 'x' | 'y' | 'w';
@@ -25,7 +40,7 @@ export interface ApiPhotoSize extends ApiDimensions {
 
 export interface ApiVideoSize extends ApiDimensions {
   type: 'u' | 'v';
-  videoStartTs: number;
+  videoStartTs?: number;
   size: number;
 }
 
@@ -57,7 +72,6 @@ export interface ApiSticker {
   height?: number;
   thumbnail?: ApiThumbnail;
   previewPhotoSizes?: ApiPhotoSize[];
-  isPreloadedGlobally?: boolean;
   hasEffect?: boolean;
   isFree?: boolean;
   shouldUseTextColor?: boolean;
@@ -74,6 +88,7 @@ export interface ApiStickerSet {
   hasStaticThumb?: boolean;
   hasAnimatedThumb?: boolean;
   hasVideoThumb?: boolean;
+  thumbnail?: ApiThumbnail;
   thumbCustomEmojiId?: string;
   count: number;
   stickers?: ApiSticker[];
@@ -97,6 +112,12 @@ type ApiStickerSetInfoMissing = {
 
 export type ApiStickerSetInfo = ApiStickerSetInfoShortName | ApiStickerSetInfoId | ApiStickerSetInfoMissing;
 
+export interface StoryboardInfo {
+  storyboardFile: ApiDocument;
+  storyboardMapFile: ApiDocument;
+  frameSize: ApiDimensions;
+}
+
 export interface ApiVideo {
   mediaType: 'video';
   id: string;
@@ -114,8 +135,18 @@ export interface ApiVideo {
   previewPhotoSizes?: ApiPhotoSize[];
   blobUrl?: string;
   previewBlobUrl?: string;
+  editPreview?: {
+    blobUrl: string;
+    mimeType: string;
+    document: MediaEditDocument;
+  };
   size: number;
   noSound?: boolean;
+  waveform?: number[];
+  timestamp?: number;
+  altVideos?: ApiVideo[];
+  storyboardInfo?: StoryboardInfo;
+  cover?: ApiPhoto;
 }
 
 export interface ApiAudio {
@@ -149,7 +180,7 @@ export interface ApiDocument {
   previewPhotoSizes?: ApiPhotoSize[];
   previewBlobUrl?: string;
   innerMediaType?: 'photo' | 'video';
-  mediaSize?: ApiDimensions;
+  mediaSize?: ApiDimensions & { fromDocumentAttribute?: boolean; fromPreload?: true };
 }
 
 export interface ApiContact {
@@ -174,6 +205,9 @@ export type ApiPaidMedia = {
 export interface ApiPollAnswer {
   text: ApiFormattedText;
   option: string;
+  media?: MediaContent;
+  addedByPeerId?: string;
+  date?: number;
 }
 
 export interface ApiPollResult {
@@ -181,166 +215,55 @@ export interface ApiPollResult {
   isCorrect?: true;
   option: string;
   votersCount: number;
+  recentVoterIds?: string[];
 }
 
 export interface ApiPoll {
-  mediaType: 'poll';
   id: string;
-  summary: {
-    closed?: true;
-    isPublic?: true;
-    multipleChoice?: true;
-    quiz?: true;
-    question: ApiFormattedText;
-    answers: ApiPollAnswer[];
-    closePeriod?: number;
-    closeDate?: number;
-  };
-  results: {
-    isMin?: true;
-    results?: ApiPollResult[];
-    totalVoters?: number;
-    recentVoterIds?: string[];
-    solution?: string;
-    solutionEntities?: ApiMessageEntity[];
-  };
+  hash: string;
+  isClosed?: true;
+  isPublic?: true;
+  isMultipleChoice?: true;
+  isQuiz?: true;
+  canAddAnswers?: true;
+  isRevoteDisabled?: true;
+  shouldShuffleAnswers?: true;
+  shouldHideResultsUntilClose?: true;
+  isCreator?: true;
+  isRestrictedToSubscribers?: true;
+  allowedCountryCodes?: string[];
+  question: ApiFormattedText;
+  answers: ApiPollAnswer[];
+  closePeriod?: number;
+  closeDate?: number;
 }
 
-/* Used for Invoice UI */
-export type ApiInputInvoiceMessage = {
-  type: 'message';
-  chatId: string;
-  messageId: number;
-  isExtendedMedia?: boolean;
-};
+export interface ApiPollResults {
+  isMin?: true;
+  resultByOption?: Record<string, ApiPollResult>;
+  totalVoters?: number;
+  recentVoterIds?: string[];
+  solution?: string;
+  solutionEntities?: ApiMessageEntity[];
+  solutionMedia?: MediaContent;
+}
 
-export type ApiInputInvoiceSlug = {
-  type: 'slug';
-  slug: string;
-};
-
-export type ApiInputInvoiceGiveaway = {
-  type: 'giveaway';
-  chatId: string;
-  additionalChannelIds?: string[];
-  isOnlyForNewSubscribers?: boolean;
-  areWinnersVisible?: boolean;
-  prizeDescription?: string;
-  countries?: string[];
-  untilDate: number;
-  currency: string;
-  amount: number;
-  option: ApiPremiumGiftCodeOption;
-};
-
-export type ApiInputInvoiceGiftCode = {
-  type: 'giftcode';
-  userIds: string[];
-  boostChannelId?: string;
-  currency: string;
-  amount: number;
-  option: ApiPremiumGiftCodeOption;
-  message?: ApiFormattedText;
-};
-
-export type ApiInputInvoiceStars = {
-  type: 'stars';
-  stars: number;
-  currency: string;
-  amount: number;
-};
-
-export type ApiInputInvoiceStarsGift = {
-  type: 'starsgift';
-  userId: string;
-  stars: number;
-  currency: string;
-  amount: number;
-};
-
-export type ApiInputInvoiceStarGift = {
-  type: 'stargift';
-  shouldHideName?: boolean;
-  userId: string;
-  giftId: string;
-  message?: ApiFormattedText;
-};
-
-export type ApiInputInvoiceStarsGiveaway = {
-  type: 'starsgiveaway';
-  chatId: string;
-  additionalChannelIds?: string[];
-  isOnlyForNewSubscribers?: boolean;
-  areWinnersVisible?: boolean;
-  prizeDescription?: string;
-  countries?: string[];
-  untilDate: number;
-  currency: string;
-  amount: number;
-  stars: number;
-  users: number;
-};
-
-export type ApiInputInvoiceChatInviteSubscription = {
-  type: 'chatInviteSubscription';
-  hash: string;
-};
-
-export type ApiInputInvoice = ApiInputInvoiceMessage | ApiInputInvoiceSlug | ApiInputInvoiceGiveaway
-| ApiInputInvoiceGiftCode | ApiInputInvoiceStars | ApiInputInvoiceStarsGift
-| ApiInputInvoiceStarsGiveaway | ApiInputInvoiceStarGift | ApiInputInvoiceChatInviteSubscription;
-
-/* Used for Invoice request */
-export type ApiRequestInputInvoiceMessage = {
-  type: 'message';
-  chat: ApiChat;
-  messageId: number;
-};
-
-export type ApiRequestInputInvoiceSlug = {
-  type: 'slug';
-  slug: string;
-};
-
-export type ApiRequestInputInvoiceGiveaway = {
-  type: 'giveaway';
-  purpose: ApiInputStorePaymentPurpose;
-  option: ApiPremiumGiftCodeOption;
-};
-
-export type ApiRequestInputInvoiceStars = {
-  type: 'stars';
-  purpose: ApiInputStorePaymentPurpose;
-};
-
-export type ApiRequestInputInvoiceStarsGiveaway = {
-  type: 'starsgiveaway';
-  purpose: ApiInputStorePaymentPurpose;
-};
-
-export type ApiRequestInputInvoiceStarGift = {
-  type: 'stargift';
-  shouldHideName?: boolean;
-  user: ApiUser;
-  giftId: string;
-  message?: ApiFormattedText;
-};
-
-export type ApiRequestInputInvoiceChatInviteSubscription = {
-  type: 'chatInviteSubscription';
-  hash: string;
-};
-
-export type ApiRequestInputInvoice = ApiRequestInputInvoiceMessage | ApiRequestInputInvoiceSlug
-| ApiRequestInputInvoiceGiveaway | ApiRequestInputInvoiceStars | ApiRequestInputInvoiceStarsGiveaway
-| ApiRequestInputInvoiceChatInviteSubscription | ApiRequestInputInvoiceStarGift;
+export interface ApiMessagePoll {
+  mediaType: 'poll';
+  summary: ApiPoll;
+  results: ApiPollResults;
+  attachedMedia?: MediaContent;
+}
 
 export interface ApiInvoice {
   prices: ApiLabeledPrice[];
   totalAmount: number;
+  // Set for an invoice in Stars or TON. TON is counted in nanotons, which `totalAmount` cannot hold exactly.
+  totalPrice?: ApiTypeCurrencyAmount;
   currency: string;
   isTest?: boolean;
   isRecurring?: boolean;
+  subscriptionPeriod?: number;
   termsUrl?: string;
   maxTipAmount?: number;
   suggestedTipAmounts?: number[];
@@ -385,12 +308,12 @@ export interface ApiGeoPoint {
   accuracyRadius?: number;
 }
 
-interface ApiGeo {
+export interface ApiGeo {
   mediaType: 'geo';
   geo: ApiGeoPoint;
 }
 
-interface ApiVenue {
+export interface ApiVenue {
   mediaType: 'venue';
   geo: ApiGeoPoint;
   title: string;
@@ -400,7 +323,7 @@ interface ApiVenue {
   venueType: string;
 }
 
-interface ApiGeoLive {
+export interface ApiGeoLive {
   mediaType: 'geoLive';
   geo: ApiGeoPoint;
   heading?: number;
@@ -418,6 +341,12 @@ export type ApiGame = {
   id: string;
   accessHash: string;
   document?: ApiDocument;
+};
+
+export type ApiDice = {
+  mediaType: 'dice';
+  value: number;
+  emoticon: string;
 };
 
 export type ApiGiveaway = {
@@ -449,71 +378,78 @@ export type ApiGiveawayResults = {
 };
 
 export type ApiNewPoll = {
-  summary: ApiPoll['summary'];
-  quiz?: {
-    correctAnswers: string[];
-    solution?: string;
-    solutionEntities?: ApiMessageEntity[];
-  };
+  summary: ApiPoll;
+  correctAnswers?: number[];
+  solution?: string;
+  solutionEntities?: ApiMessageEntity[];
+  attachedMedia?: ApiAttachment;
+  solutionMedia?: ApiAttachment;
 };
 
-export interface ApiMessageActionStarGift {
-  isNameHidden: boolean;
-  isSaved: boolean;
-  isConverted?: boolean;
-  gift: ApiStarGift;
-  message?: ApiFormattedText;
-  starsToConvert: number;
-}
-
-export interface ApiAction {
-  mediaType: 'action';
-  text: string;
-  targetUserIds?: string[];
-  targetChatId?: string;
-  type:
-  | 'historyClear'
-  | 'contactSignUp'
-  | 'chatCreate'
-  | 'topicCreate'
-  | 'suggestProfilePhoto'
-  | 'joinedChannel'
-  | 'chatBoost'
-  | 'receipt'
-  | 'giftStars'
-  | 'giftPremium'
-  | 'giftCode'
-  | 'prizeStars'
-  | 'starGift'
-  | 'other';
-  photo?: ApiPhoto;
-  amount?: number;
-  stars?: number;
-  transactionId?: string;
-  currency?: string;
-  giftCryptoInfo?: {
-    currency: string;
-    amount: number;
-  };
-  starGift?: ApiMessageActionStarGift;
-  translationValues: string[];
-  call?: Partial<ApiGroupCall>;
-  phoneCall?: PhoneCallAction;
-  score?: number;
-  months?: number;
-  topicEmojiIconId?: string;
-  isTopicAction?: boolean;
-  slug?: string;
-  isGiveaway?: boolean;
-  isUnclaimed?: boolean;
-  pluralValue?: number;
-  message?: ApiFormattedText;
-}
-
-export interface ApiWebPage {
-  mediaType: 'webpage';
+export interface ApiTodoItem {
   id: number;
+  title: ApiFormattedText;
+}
+
+export interface ApiTodoList {
+  title: ApiFormattedText;
+  items: ApiTodoItem[];
+  othersCanAppend?: boolean;
+  othersCanComplete?: boolean;
+}
+
+export interface ApiTodoCompletion {
+  itemId: number;
+  completedBy: string;
+  completedAt: number;
+}
+
+export interface ApiMediaTodo {
+  mediaType: 'todo';
+  todo: ApiTodoList;
+  completions?: ApiTodoCompletion[];
+}
+
+export interface ApiWidget {
+  mediaType: 'widget';
+  width: number;
+  height: number;
+  html?: string;
+  isCopy?: true;
+  canQuery?: true;
+  canBackgroundQuery?: true;
+  chatData?: string;
+  publicData?: string;
+  publicDataHash?: string;
+  widgetId?: string;
+}
+
+export type ApiNewMediaTodo = {
+  todo: ApiTodoList;
+};
+
+export interface ApiWebPagePending {
+  mediaType: 'webpage';
+  webpageType: 'pending';
+  id: string;
+  url?: string;
+  isSafe?: true;
+}
+
+export interface ApiWebPageEmpty {
+  mediaType: 'webpage';
+  webpageType: 'empty';
+  id: string;
+  url?: string;
+  isSafe?: true;
+}
+
+export interface ApiWebPageFull {
+  mediaType: 'webpage';
+  webpageType: 'full';
+  id: string;
   url: string;
+  hash: number;
   displayUrl: string;
   type?: string;
   siteName?: string;
@@ -525,12 +461,32 @@ export interface ApiWebPage {
   document?: ApiDocument;
   video?: ApiVideo;
   story?: ApiWebPageStoryData;
+  gift?: ApiStarGiftUnique;
+  auction?: ApiWebPageAuctionData;
   stickers?: ApiWebPageStickerData;
-  mediaSize?: WebPageMediaSize;
+  cachedPage?: ApiInstantViewPage;
+  cachedPageAudioById?: Record<string, ApiAudio>;
+  aiComposeToneEmojiId?: string;
   hasLargeMedia?: boolean;
 }
 
-export type ApiReplyInfo = ApiMessageReplyInfo | ApiStoryReplyInfo;
+export type ApiWebPageAuctionData = {
+  gift: ApiStarGiftRegular;
+  endDate: number;
+};
+
+export type ApiWebPage = ApiWebPagePending | ApiWebPageEmpty | ApiWebPageFull;
+
+/**
+ * Wrapper with message-specific fields
+ */
+export interface ApiMessageWebPage {
+  id: string;
+  isSafe?: true;
+  mediaSize?: WebPageMediaSize;
+}
+
+export type ApiReplyInfo = ApiMessageReplyInfo | ApiEphemeralReplyInfo | ApiStoryReplyInfo;
 
 export interface ApiMessageReplyInfo {
   type: 'message';
@@ -538,10 +494,22 @@ export interface ApiMessageReplyInfo {
   replyToPeerId?: string;
   replyFrom?: ApiMessageForwardInfo;
   replyMedia?: MediaContent;
+  // A snapshot of the replied link preview, kept apart from the shared pages so it never replaces a fresher one
+  replyWebPage?: ApiWebPage;
   replyToTopId?: number;
   isForumTopic?: true;
   isQuote?: true;
+  todoItemId?: number;
+  pollOption?: string;
+  replyOptionText?: ApiFormattedText;
   quoteText?: ApiFormattedText;
+  quoteRich?: ApiRichText[];
+  quoteOffset?: number;
+}
+
+export interface ApiEphemeralReplyInfo {
+  type: 'ephemeral';
+  replyToMsgId: number;
 }
 
 export interface ApiStoryReplyInfo {
@@ -555,7 +523,24 @@ export interface ApiInputMessageReplyInfo {
   replyToMsgId: number;
   replyToTopId?: number;
   replyToPeerId?: string;
+  monoforumPeerId?: string;
   quoteText?: ApiFormattedText;
+  quoteRich?: ApiRichText[];
+  quoteOffset?: number;
+  todoItemId?: number;
+  pollOption?: string;
+}
+
+export interface ApiInputEphemeralReplyInfo {
+  type: 'ephemeral';
+  replyToMsgId: number;
+}
+
+export interface ApiSuggestedPost {
+  isAccepted?: true;
+  isRejected?: true;
+  price?: ApiTypeCurrencyAmount;
+  scheduleDate?: number;
 }
 
 export interface ApiInputStoryReplyInfo {
@@ -564,7 +549,15 @@ export interface ApiInputStoryReplyInfo {
   storyId: number;
 }
 
-export type ApiInputReplyInfo = ApiInputMessageReplyInfo | ApiInputStoryReplyInfo;
+export interface ApiInputSuggestedPostInfo {
+  price?: ApiTypeCurrencyAmount;
+  scheduleDate?: number;
+  isAccepted?: true;
+  isRejected?: true;
+}
+
+export type ApiInputDraftReplyInfo = ApiInputMessageReplyInfo | ApiInputEphemeralReplyInfo;
+export type ApiInputReplyInfo = ApiInputDraftReplyInfo | ApiInputStoryReplyInfo;
 
 export interface ApiMessageForwardInfo {
   date: number;
@@ -593,7 +586,9 @@ export type ApiMessageEntityDefault = {
   type: Exclude<
   `${ApiMessageEntityTypes}`,
   `${ApiMessageEntityTypes.Pre}` | `${ApiMessageEntityTypes.TextUrl}` | `${ApiMessageEntityTypes.MentionName}` |
-  `${ApiMessageEntityTypes.CustomEmoji}` | `${ApiMessageEntityTypes.Blockquote}`
+  `${ApiMessageEntityTypes.Blockquote}` | `${ApiMessageEntityTypes.CustomEmoji}` |
+  `${ApiMessageEntityTypes.Timestamp}` | `${ApiMessageEntityTypes.FormattedDate}` |
+  `${ApiMessageEntityTypes.DiffInsert}` | `${ApiMessageEntityTypes.DiffReplace}` | `${ApiMessageEntityTypes.DiffDelete}`
   >;
   offset: number;
   length: number;
@@ -634,8 +629,49 @@ export type ApiMessageEntityCustomEmoji = {
   documentId: string;
 };
 
+export type ApiMessageEntityFormattedDate = {
+  type: ApiMessageEntityTypes.FormattedDate;
+  offset: number;
+  length: number;
+  date: number;
+  relative?: true;
+  shortTime?: true;
+  longTime?: true;
+  shortDate?: true;
+  longDate?: true;
+  dayOfWeek?: true;
+};
+
+// Local entities
+export type ApiMessageEntityTimestamp = {
+  type: ApiMessageEntityTypes.Timestamp;
+  offset: number;
+  length: number;
+  timestamp: number;
+};
+
+export type ApiMessageEntityDiffInsert = {
+  type: ApiMessageEntityTypes.DiffInsert;
+  offset: number;
+  length: number;
+};
+
+export type ApiMessageEntityDiffReplace = {
+  type: ApiMessageEntityTypes.DiffReplace;
+  offset: number;
+  length: number;
+  oldText: string;
+};
+
+export type ApiMessageEntityDiffDelete = {
+  type: ApiMessageEntityTypes.DiffDelete;
+  offset: number;
+  length: number;
+};
+
 export type ApiMessageEntity = ApiMessageEntityDefault | ApiMessageEntityPre | ApiMessageEntityTextUrl |
-ApiMessageEntityMentionName | ApiMessageEntityCustomEmoji | ApiMessageEntityBlockquote;
+  ApiMessageEntityMentionName | ApiMessageEntityCustomEmoji | ApiMessageEntityBlockquote | ApiMessageEntityTimestamp |
+  ApiMessageEntityFormattedDate | ApiMessageEntityDiffInsert | ApiMessageEntityDiffReplace | ApiMessageEntityDiffDelete;
 
 export enum ApiMessageEntityTypes {
   Bold = 'MessageEntityBold',
@@ -656,7 +692,13 @@ export enum ApiMessageEntityTypes {
   Underline = 'MessageEntityUnderline',
   Spoiler = 'MessageEntitySpoiler',
   CustomEmoji = 'MessageEntityCustomEmoji',
+  Timestamp = 'MessageEntityTimestamp',
+  FormattedDate = 'MessageEntityFormattedDate',
   Unknown = 'MessageEntityUnknown',
+  DiffInsert = 'MessageEntityDiffInsert',
+  DiffReplace = 'MessageEntityDiffReplace',
+  DiffDelete = 'MessageEntityDiffDelete',
+  TonAddress = 'MessageEntityTonAddress',
 }
 
 export interface ApiFormattedText {
@@ -664,17 +706,78 @@ export interface ApiFormattedText {
   entities?: ApiMessageEntity[];
 }
 
+export interface ApiFormattedTextWithEmojiOnlyCount extends ApiFormattedText {
+  emojiOnlyCount?: number;
+}
+
+export type ApiInputAiComposeTone = {
+  type: 'default';
+  tone: string;
+} | {
+  type: 'id';
+  id: string;
+  accessHash: string;
+} | {
+  type: 'slug';
+  slug: string;
+} | {
+  type: 'singleUse';
+  customPrompt: string;
+};
+
+export type ApiSavedAiComposeTone = Exclude<ApiInputAiComposeTone, { type: 'singleUse' }>;
+
+export type ApiAiComposeStyle = {
+  tone?: ApiSavedAiComposeTone;
+  translateToLang?: string;
+  isEmojify?: true;
+  shouldProofread?: true;
+};
+
+export interface ApiAiComposeToneExample {
+  from: ApiFormattedText;
+  to: ApiFormattedText;
+}
+
+export interface ApiAiComposeTone {
+  id: string;
+  accessHash: string;
+  slug: string;
+  title: string;
+  isCreator?: true;
+  emojiId?: string;
+  prompt?: string;
+  installsCount?: number;
+  authorId?: string;
+  exampleEnglish?: ApiAiComposeToneExample;
+}
+
+export interface ApiAiComposeToneDefault {
+  tone: string;
+  emojiId: string;
+  title: string;
+}
+
+export type ApiAiComposeToneType = ApiAiComposeTone | ApiAiComposeToneDefault;
+
+export interface ApiComposedMessageWithAI {
+  resultText: ApiFormattedText;
+  diffText?: ApiFormattedText;
+}
+
 export type MediaContent = {
-  text?: ApiFormattedText;
+  text?: ApiFormattedTextWithEmojiOnlyCount;
+  richMessage?: ApiRichMessage;
   photo?: ApiPhoto;
   video?: ApiVideo;
-  altVideos?: ApiVideo[];
   document?: ApiDocument;
   sticker?: ApiSticker;
   contact?: ApiContact;
   pollId?: string;
-  action?: ApiAction;
-  webPage?: ApiWebPage;
+  todo?: ApiMediaTodo;
+  widget?: ApiWidget;
+  action?: ApiMessageAction;
+  webPage?: ApiMessageWebPage;
   audio?: ApiAudio;
   voice?: ApiVoice;
   invoice?: ApiMediaInvoice;
@@ -684,8 +787,7 @@ export type MediaContent = {
   giveaway?: ApiGiveaway;
   giveawayResults?: ApiGiveawayResults;
   paidMedia?: ApiPaidMedia;
-  isExpiredVoice?: boolean;
-  isExpiredRoundVideo?: boolean;
+  dice?: ApiDice;
   ttlSeconds?: number;
 };
 export type MediaContainer = {
@@ -693,20 +795,38 @@ export type MediaContainer = {
 };
 
 export type StatefulMediaContent = {
-  poll?: ApiPoll;
+  poll?: ApiMessagePoll;
   story?: ApiStory;
+  webPage?: ApiWebPage;
 };
+
+export type SizeTarget =
+  'micro'
+  | 'pictogram'
+  | 'inline'
+  | 'preview'
+  | 'full'
+  | 'download';
 
 export type BoughtPaidMedia = Pick<MediaContent, 'photo' | 'video'>;
 
 export interface ApiMessage {
   id: number;
+  ephemeralBotId?: string;
+  ephemeralId?: number;
+  ephemeralReceiverId?: string;
+  anchorMsgId?: number;
+  ephemeralRandomId?: string;
+  ephemeralTopMsgId?: number;
+  isEphemeral?: true;
   chatId: string;
   content: MediaContent;
   date: number;
   isOutgoing: boolean;
+  ttlPeriod?: number;
   senderId?: string;
   replyInfo?: ApiReplyInfo;
+  suggestedPostInfo?: ApiInputSuggestedPostInfo;
   sendingState?: 'messageSendingStatePending' | 'messageSendingStateFailed';
   forwardInfo?: ApiMessageForwardInfo;
   isDeleting?: boolean;
@@ -725,10 +845,13 @@ export interface ApiMessage {
   keyboardPlaceholder?: string;
   isKeyboardSingleUse?: boolean;
   isKeyboardSelective?: boolean;
+  isKeyboardFullHeight?: boolean;
   viaBotId?: string;
   viaBusinessBotId?: string;
+  guestChatViaId?: string;
   postAuthorTitle?: string;
   isScheduled?: boolean;
+  scheduleRepeatPeriod?: number;
   shouldHideKeyboardButtons?: boolean;
   isHideKeyboardSelective?: boolean;
   isFromScheduled?: boolean;
@@ -739,7 +862,6 @@ export interface ApiMessage {
   isForwardingAllowed?: boolean;
   transcriptionId?: string;
   isTranscriptionError?: boolean;
-  emojiOnlyCount?: number;
   reactors?: {
     nextOffset?: string;
     count: number;
@@ -753,6 +875,21 @@ export interface ApiMessage {
   factCheck?: ApiFactCheck;
   effectId?: string;
   isInvertedMedia?: true;
+  isVideoProcessingPending?: true;
+  areReactionsPossible?: true;
+  reportDeliveryUntilDate?: number;
+  paidMessageStars?: number;
+  restrictionReasons?: ApiRestrictionReason[];
+  summaryLanguageCode?: string;
+  fromRank?: string;
+
+  isTypingDraft?: boolean; // Local field
+  typingDraft?: {
+    canStop?: true;
+    shouldKeepOnStop?: true;
+  }; // Local field
+  shouldSkipTypingAnimation?: true; // Local field
+  wasTypingDraft?: boolean; // Local field
 }
 
 export interface ApiReactions {
@@ -774,7 +911,7 @@ export interface ApiPeerReaction {
 
 export interface ApiMessageReactor {
   isTop?: true;
-  isMe?: true;
+  isMy?: true;
   count: number;
   isAnonymous?: true;
   peerId?: string;
@@ -786,6 +923,7 @@ export interface ApiReactionCount {
   reaction: ApiReactionWithPaid;
   localAmount?: number;
   localIsPrivate?: boolean;
+  localPeerId?: string;
   localPreviousChosenOrder?: number;
 }
 
@@ -801,6 +939,7 @@ export interface ApiAvailableReaction {
   title: string;
   isInactive?: boolean;
   isPremium?: boolean;
+  isLocalCache?: true;
 }
 
 export interface ApiAvailableEffect {
@@ -849,11 +988,26 @@ export type ApiSavedReactionTag = {
   count: number;
 };
 
-interface ApiBaseThreadInfo {
+export type ApiPaidReactionPrivacyType = ApiPaidReactionPrivacyDefault |
+  ApiPaidReactionPrivacyAnonymous | PaidReactionPrivacyPeer;
+
+export type ApiPaidReactionPrivacyDefault = {
+  type: 'default';
+};
+
+export type ApiPaidReactionPrivacyAnonymous = {
+  type: 'anonymous';
+};
+
+export type PaidReactionPrivacyPeer = {
+  type: 'peer';
+  peerId: string;
+};
+
+export interface ApiBaseThreadInfo {
   chatId: string;
-  messagesCount: number;
+  messagesCount?: number;
   lastMessageId?: number;
-  lastReadInboxMessageId?: number;
   recentReplierIds?: string[];
 }
 
@@ -862,6 +1016,7 @@ export interface ApiCommentsInfo extends ApiBaseThreadInfo {
   threadId?: never;
   originChannelId: string;
   originMessageId: number;
+  hasUnread?: boolean;
 }
 
 export interface ApiMessageThreadInfo extends ApiBaseThreadInfo {
@@ -904,99 +1059,85 @@ export type ApiSponsoredMessage = {
   url: string;
   photo?: ApiPhoto;
   content: MediaContent;
-  peerColor?: ApiPeerColor;
+  peerColor?: ApiTypePeerColor;
 };
 
 // KeyboardButtons
 
-interface ApiKeyboardButtonSimple {
-  type: 'unsupported' | 'buy' | 'command' | 'requestPhone' | 'game';
+export interface ApiKeyboardButtonStyle {
+  type?: 'primary' | 'success' | 'destructive';
+  iconId?: string;
+}
+
+export type ApiRequestPeerType = {
+  type: 'user';
+  isBot?: boolean;
+  isPremium?: boolean;
+} | {
+  type: 'group';
+  isCreator?: boolean;
+  isBotParticipant?: boolean;
+  hasUsername?: boolean;
+  isForum?: boolean;
+  userAdminRights?: ApiChatAdminRights;
+  botAdminRights?: ApiChatAdminRights;
+} | {
+  type: 'channel';
+  isCreator?: boolean;
+  hasUsername?: boolean;
+  userAdminRights?: ApiChatAdminRights;
+  botAdminRights?: ApiChatAdminRights;
+};
+
+export type ApiReplyButtonAction =
+  { type: 'command' | 'requestPhone' | 'unsupported' }
+  | { type: 'requestPoll'; isQuiz?: boolean }
+  | { type: 'requestPeer'; buttonId: number; maxQuantity: number; peerType: ApiRequestPeerType }
+  | { type: 'simpleWebView'; url: string };
+
+export type ApiInlineButtonAction =
+  { type: 'buy' | 'game' | 'disabled' | 'unsupported' }
+  | { type: 'url'; url: string }
+  | { type: 'webView'; url: string }
+  | { type: 'callback'; data: string; requiresPassword?: boolean }
+  | { type: 'switchBotInline'; query: string; isSamePeer?: boolean; peerTypes?: ApiInlineQueryPeerType[] }
+  | { type: 'userProfile'; userId: string }
+  | { type: 'urlAuth'; url: string; buttonId: number; forwardText?: string }
+  | { type: 'copy'; copyText: string };
+
+export type ApiLocalButtonAction =
+  { type: 'suggestedMessage'; buttonType: 'approve' | 'decline' | 'suggestChanges'; disabled?: boolean }
+  | { type: 'openThread' }
+  | { type: 'giftOffer'; buttonType: 'accept' | 'reject' }
+  | { type: 'giftOnchainOffer'; buttonType: 'review' | 'withdraw' }
+  | { type: 'noForwardsRequest'; buttonType: 'accept' | 'reject' };
+
+export type ApiKeyboardButton = {
   text: string;
-}
+  style?: ApiKeyboardButtonStyle;
+  action: ApiReplyButtonAction | ApiInlineButtonAction | ApiLocalButtonAction;
+};
 
-interface ApiKeyboardButtonReceipt {
-  type: 'receipt';
-  receiptMessageId: number;
-}
-
-interface ApiKeyboardButtonUrl {
-  type: 'url';
-  text: string;
-  url: string;
-}
-
-interface ApiKeyboardButtonSimpleWebView {
-  type: 'simpleWebView';
-  text: string;
-  url: string;
-}
-
-interface ApiKeyboardButtonWebView {
-  type: 'webView';
-  text: string;
-  url: string;
-}
-
-interface ApiKeyboardButtonCallback {
-  type: 'callback';
-  text: string;
-  data: string;
-}
-
-interface ApiKeyboardButtonRequestPoll {
-  type: 'requestPoll';
-  text: string;
-  isQuiz?: boolean;
-}
-
-interface ApiKeyboardButtonSwitchBotInline {
-  type: 'switchBotInline';
-  text: string;
-  query: string;
-  isSamePeer?: boolean;
-}
-
-interface ApiKeyboardButtonUserProfile {
-  type: 'userProfile';
-  text: string;
-  userId: string;
-}
-
-interface ApiKeyboardButtonUrlAuth {
-  type: 'urlAuth';
-  text: string;
-  url: string;
-  buttonId: number;
-}
-
-interface ApiKeyboardButtonCopy {
-  type: 'copy';
-  text: string;
-  copyText: string;
-}
-
-export type ApiKeyboardButton = (
-  ApiKeyboardButtonSimple
-  | ApiKeyboardButtonReceipt
-  | ApiKeyboardButtonUrl
-  | ApiKeyboardButtonCallback
-  | ApiKeyboardButtonRequestPoll
-  | ApiKeyboardButtonSwitchBotInline
-  | ApiKeyboardButtonUserProfile
-  | ApiKeyboardButtonWebView
-  | ApiKeyboardButtonSimpleWebView
-  | ApiKeyboardButtonUrlAuth
-  | ApiKeyboardButtonCopy
-);
+export type KeyboardButtonSuggestedMessage = ApiKeyboardButton & {
+  action: Extract<ApiLocalButtonAction, { type: 'suggestedMessage' }>;
+};
+export type KeyboardButtonGiftOffer = ApiKeyboardButton & {
+  action: Extract<ApiLocalButtonAction, { type: 'giftOffer' }>;
+};
+export type KeyboardButtonGiftOnchainOffer = ApiKeyboardButton & {
+  action: Extract<ApiLocalButtonAction, { type: 'giftOnchainOffer' }>;
+};
+export type KeyboardButtonNoForwardsRequest = ApiKeyboardButton & {
+  action: Extract<ApiLocalButtonAction, { type: 'noForwardsRequest' }>;
+};
 
 export type ApiKeyboardButtons = ApiKeyboardButton[][];
 export type ApiReplyKeyboard = {
   keyboardPlaceholder?: string;
   isKeyboardSingleUse?: boolean;
   isKeyboardSelective?: boolean;
-} & {
-  [K in 'inlineButtons' | 'keyboardButtons']?: ApiKeyboardButtons;
-};
+  isKeyboardFullHeight?: boolean;
+} & Partial<Record<'inlineButtons' | 'keyboardButtons', ApiKeyboardButtons>>;
 
 export type ApiTranscription = {
   text: string;
@@ -1004,14 +1145,20 @@ export type ApiTranscription = {
   transcriptionId: string;
 };
 
-export type ApiMessageSearchType = 'text' | 'media' | 'documents' | 'links' | 'audio' | 'voice' | 'profilePhoto';
-export type ApiGlobalMessageSearchType = 'text' | 'channels' | 'media' | 'documents' | 'links' | 'audio' | 'voice';
+export type ApiMessageSearchType = 'text' | 'media' | 'documents' | 'links' | 'audio' | 'voice' | 'gif'
+  | 'polls' | 'profilePhoto';
+export type ApiGlobalMessageSearchType = 'text' |
+  'channels' | 'media' | 'documents' | 'links' | 'audio' | 'voice' | 'publicPosts';
+export type ApiMessageSearchContext = 'all' | 'users' | 'groups' | 'channels';
 
 export type ApiReportReason = 'spam' | 'violence' | 'pornography' | 'childAbuse'
-| 'copyright' | 'geoIrrelevant' | 'fake' | 'illegalDrugs' | 'personalDetails' | 'other';
+  | 'copyright' | 'geoIrrelevant' | 'fake' | 'illegalDrugs' | 'personalDetails' | 'other';
 
 export type ApiSendMessageAction = {
-  type: 'cancel' | 'typing' | 'recordAudio' | 'chooseSticker' | 'playingGame';
+  type: 'cancel' | 'typing' | 'recordAudio' | 'recordRound' | 'chooseSticker' | 'playingGame';
+} | {
+  type: 'stopDraft';
+  randomId: string;
 };
 
 export type ApiThemeParameters = {
@@ -1070,12 +1217,62 @@ export type ApiSponsoredMessageReportResult = {
   }[];
 };
 
-export type ApiClickSponsoredMessage = {
-  chat: ApiChat;
-  random: string;
-  isMedia?: boolean;
-  isFullscreen?: boolean;
+export type ApiPreparedInlineMessage = {
+  queryId: string;
+  result: ApiBotInlineResult | ApiBotInlineMediaResult;
+  peerTypes: ApiInlineQueryPeerType[];
+  cacheTime: number;
 };
+
+export type ApiSearchPostsFlood = {
+  query?: string;
+  queryIsFree?: boolean;
+  totalDaily: number;
+  remains: number;
+  waitTill?: number;
+  starsAmount: number;
+};
+
+export type LinkContextMessage = {
+  type: 'message';
+  threadId?: ThreadId;
+  chatId: string;
+  messageId: number;
+};
+
+export type LinkContextInner = {
+  type: 'inner';
+};
+
+export type LinkContext = LinkContextMessage | LinkContextInner;
+
+export interface ApiTopic {
+  id: number;
+  isClosed?: boolean;
+  isPinned?: boolean;
+  isHidden?: boolean;
+  isOwner?: boolean;
+  isMin?: boolean;
+  date: number;
+  title: string;
+  iconColor: number;
+  iconEmojiId?: string;
+  fromId: string;
+  notifySettings: ApiPeerNotifySettings;
+  isTitleMissing?: boolean;
+}
+
+export interface ApiTopicWithState {
+  topic: ApiTopic;
+  readState?: ThreadReadState;
+  lastMessageId?: number;
+}
+
+export interface ApiChatTopicsState {
+  chatId: string;
+  topics: ApiTopicWithState[];
+  deletedTopicIds: number[];
+}
 
 export const MAIN_THREAD_ID = -1;
 

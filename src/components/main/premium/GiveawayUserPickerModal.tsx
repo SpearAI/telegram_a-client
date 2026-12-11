@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
@@ -6,23 +6,23 @@ import { getActions, getGlobal, withGlobal } from '../../../global';
 import type { ApiChatMember } from '../../../api/types';
 
 import {
-  filterUsersByName,
   isUserBot,
   sortUserIds,
 } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { selectChatFullInfo } from '../../../global/selectors';
 import { unique } from '../../../util/iteratees';
 import sortChatIds from '../../common/helpers/sortChatIds';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import PeerPicker from '../../common/pickers/PeerPicker';
 import PickerModal from '../../common/pickers/PickerModal';
 
 type OwnProps = {
   isOpen?: boolean;
-  // eslint-disable-next-line react/no-unused-prop-types
+
   giveawayChatId?: string;
   selectionLimit: number;
   initialSelectedIds: string[];
@@ -45,7 +45,7 @@ const GiveawayUserPickerModal = ({
   onClose,
 }: OwnProps & StateProps) => {
   const { showNotification } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds);
@@ -74,9 +74,10 @@ const GiveawayUserPickerModal = ({
 
   const displayedMemberIds = useMemo(() => {
     const usersById = getGlobal().users.byId;
-    const filteredContactIds = memberIds ? filterUsersByName(memberIds, usersById, searchQuery) : [];
+    const filteredUserIds = memberIds
+      ? filterPeersByQuery({ ids: memberIds, query: searchQuery, type: 'user' }) : [];
 
-    return sortChatIds(unique(filteredContactIds).filter((userId) => {
+    return sortChatIds(unique(filteredUserIds).filter((userId) => {
       const user = usersById[userId];
       if (!user) {
         return true;
@@ -89,7 +90,16 @@ const GiveawayUserPickerModal = ({
   const handleSelectedMemberIdsChange = useLastCallback((newSelectedIds: string[]) => {
     if (newSelectedIds.length > selectionLimit) {
       showNotification({
-        message: lang('BoostingSelectUpToWarningUsers', selectionLimit),
+        message: {
+          key: 'GiveawayUserSelectionLimit',
+          variables: { count: selectionLimit },
+          options: {
+            pluralValue: selectionLimit,
+            withNodes: true,
+            withMarkdown: true,
+            renderTextFilters: ['br', 'links'],
+          },
+        },
       });
       return;
     }
@@ -107,13 +117,13 @@ const GiveawayUserPickerModal = ({
       onClose={onClose}
       title={lang('BoostingAwardSpecificUsers')}
       hasCloseButton
-      shouldAdaptToSearch
       withFixedHeight
       confirmButtonText={lang('Save')}
       onConfirm={handleModalConfirm}
       onEnter={handleModalConfirm}
     >
       <PeerPicker
+        withIslands
         itemIds={displayedMemberIds}
         selectedIds={selectedIds}
         filterValue={searchQuery}
@@ -130,10 +140,13 @@ const GiveawayUserPickerModal = ({
   );
 };
 
-export default memo(withGlobal<OwnProps>((global, { giveawayChatId }): StateProps => {
+export default memo(withGlobal<OwnProps>((global, { giveawayChatId }): Complete<StateProps> => {
   const chatFullInfo = giveawayChatId ? selectChatFullInfo(global, giveawayChatId) : undefined;
   if (!chatFullInfo) {
-    return {};
+    return {
+      members: undefined,
+      adminMembersById: undefined,
+    };
   }
 
   return {

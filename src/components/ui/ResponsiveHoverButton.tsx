@@ -1,9 +1,8 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { useRef } from '../../lib/teact/teact';
+import { useRef } from '../../lib/teact/teact';
 
 import type { OwnProps as ButtonProps } from './Button';
 
-import { IS_TOUCH_ENV } from '../../util/windowEnvironment';
+import { IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
 
 import useLastCallback from '../../hooks/useLastCallback';
 
@@ -11,6 +10,9 @@ import Button from './Button';
 
 type OwnProps = {
   onActivate: (e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => void;
+  noClickActivation?: boolean;
+  onMouseEnter?: NoneToVoidFunction;
+  onMouseLeave?: NoneToVoidFunction;
 } & Omit<ButtonProps, (
   'onClick' | 'onMouseDown' |
   'onMouseEnter' | 'onMouseLeave' |
@@ -21,11 +23,14 @@ const BUTTON_ACTIVATE_DELAY = 200;
 let openTimeout: number | undefined;
 let isFirstTimeActivation = true;
 
-const ResponsiveHoverButton: FC<OwnProps> = ({ onActivate, ...buttonProps }) => {
-  const isMouseInside = useRef(false);
+const ResponsiveHoverButton = ({
+  onActivate, noClickActivation, onMouseEnter, onMouseLeave, ...buttonProps
+}: OwnProps) => {
+  const isMouseInsideRef = useRef(false);
 
   const handleMouseEnter = useLastCallback((e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
-    isMouseInside.current = true;
+    isMouseInsideRef.current = true;
+    onMouseEnter?.();
 
     // This is used to counter additional delay caused by asynchronous module loading
     if (isFirstTimeActivation) {
@@ -39,28 +44,28 @@ const ResponsiveHoverButton: FC<OwnProps> = ({ onActivate, ...buttonProps }) => 
       openTimeout = undefined;
     }
     openTimeout = window.setTimeout(() => {
-      if (isMouseInside.current) {
+      if (isMouseInsideRef.current) {
         onActivate(e);
       }
     }, BUTTON_ACTIVATE_DELAY);
   });
 
   const handleMouseLeave = useLastCallback(() => {
-    isMouseInside.current = false;
+    isMouseInsideRef.current = false;
+    onMouseLeave?.();
   });
 
   const handleClick = useLastCallback((e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
-    isMouseInside.current = true;
+    isMouseInsideRef.current = true;
     onActivate(e);
   });
 
   return (
     <Button
-      // eslint-disable-next-line react/jsx-props-no-spreading
       {...buttonProps}
       onMouseEnter={!IS_TOUCH_ENV ? handleMouseEnter : undefined}
       onMouseLeave={!IS_TOUCH_ENV ? handleMouseLeave : undefined}
-      onClick={!IS_TOUCH_ENV ? onActivate : handleClick}
+      onClick={!IS_TOUCH_ENV ? (noClickActivation ? undefined : onActivate) : handleClick}
     />
   );
 };

@@ -1,36 +1,55 @@
-import type { ApiUsername } from '../../../api/types';
-import type {
-  ApiPrivacySettings,
-} from '../../../types';
+import type { ApiError, ApiPrivacySettings, ApiUsername } from '../../../api/types';
+import type { ThemeKey } from '../../../types';
 import type { ActionReturnType } from '../../types';
 import {
+  LeftColumnContent,
   ProfileEditProgress,
+  SettingsScreens,
   UPLOADING_WALLPAPER_SLUG,
 } from '../../../types';
 
-import { APP_CONFIG_REFETCH_INTERVAL, COUNTRIES_WITH_12H_TIME_FORMAT } from '../../../config';
+import {
+  APP_CONFIG_REFETCH_INTERVAL,
+  COUNTRIES_WITH_12H_TIME_FORMAT,
+  LANG_PACK,
+  MUTE_INDEFINITE_TIMESTAMP,
+  UNMUTE_TIMESTAMP,
+} from '../../../config';
+import { signalUnknownPasskey, toCredentialCreationOptions } from '../../../util/browser/passkeys';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { buildCollectionByKey } from '../../../util/iteratees';
-import { requestPermission, subscribe, unsubscribe } from '../../../util/notifications';
-import { setTimeFormat } from '../../../util/oldLangProvider';
+import { changeLanguage, getTranslationFn } from '../../../util/localization';
+import { requestPermission, subscribe } from '../../../util/notifications';
+import {
+  reconcilePushNotifications, suspendPushForPasscode, unregisterPushAccount,
+} from '../../../util/pushNotifications';
 import requestActionTimeout from '../../../util/requestActionTimeout';
 import { getServerTime } from '../../../util/serverTime';
+import { runSettingsAction } from '../../../util/settingsActions';
+import { resolveSettingsLink } from '../../../util/settingsLinks';
+import { getChatThemeEntry, RESET_WALLPAPER_SETTINGS } from '../../../util/wallpaper';
 import { callApi } from '../../../api/gramjs';
 import { buildApiInputPrivacyRules } from '../../helpers';
-import { addActionHandler, getGlobal, setGlobal } from '../../index';
+import { addActionHandler, getGlobal, getPromiseActions, setGlobal } from '../../index';
 import {
   addBlockedUser, addNotifyExceptions, deletePeerPhoto,
-  removeBlockedUser, replaceSettings, updateChat,
-  updateNotifySettings, updateUser, updateUserFullInfo,
+  removeBlockedUser, replacePersonalChannelIds, replaceSettings, updateChat,
+  updateNotifyDefaults, updateSharedSettings, updateThemeSettings, updateUser, updateUserFullInfo,
 } from '../../reducers';
 import { updateTabState } from '../../reducers/tabs';
 import {
-  selectChat, selectTabState, selectUser,
+  selectChat, selectCurrentMessageList, selectIsCurrentUserFrozen,
+  selectLanguageCode,
+  selectTabState, selectUser,
 } from '../../selectors';
+import { selectSharedSettings } from '../../selectors/sharedState';
+
+let languageSelectionRequestId = 0;
+let languageModalRequestId = 0;
 
 addActionHandler('updateProfile', async (global, actions, payload): Promise<void> => {
   const {
-    photo, firstName, lastName, bio: about, username,
+    photo, firstName, lastName, bio: about, username, personalChannelId,
     tabId = getCurrentTabId(),
   } = payload;
 
@@ -47,7 +66,7 @@ addActionHandler('updateProfile', async (global, actions, payload): Promise<void
   setGlobal(global);
 
   if (photo) {
-    await callApi('uploadProfilePhoto', photo);
+    await callApi('uploadProfilePhoto', { photo });
   }
 
   if (firstName || lastName || about) {
@@ -86,6 +105,23 @@ addActionHandler('updateProfile', async (global, actions, payload): Promise<void
     }
   }
 
+  let isPersonalChannelUpdated = false;
+  if (personalChannelId !== undefined) {
+    global = getGlobal();
+    const personalChannel = personalChannelId ? selectChat(global, personalChannelId)! : undefined;
+    const result = await callApi('updatePersonalChannel', personalChannel);
+    if (result) {
+      global = getGlobal();
+      global = updateUserFullInfo(global, currentUserId, {
+        personalChannelId: personalChannelId || undefined,
+        personalChannelMessageId: undefined,
+      });
+      setGlobal(global);
+
+      isPersonalChannelUpdated = true;
+    }
+  }
+
   global = getGlobal();
   global = updateTabState(global, {
     profileEdit: {
@@ -94,9 +130,29 @@ addActionHandler('updateProfile', async (global, actions, payload): Promise<void
   }, tabId);
   setGlobal(global);
 
-  if (photo) {
-    actions.loadFullUser({ userId: currentUserId, withPhotos: true });
+  if (photo || isPersonalChannelUpdated) {
+    actions.loadFullUser({ userId: currentUserId, withPhotos: photo ? true : undefined });
   }
+});
+
+addActionHandler('loadPersonalChannels', async (global): Promise<void> => {
+  const personalChannelIds = await callApi('fetchAdminedPersonalChannelIds');
+  if (!personalChannelIds) return;
+
+  global = getGlobal();
+  global = replacePersonalChannelIds(global, personalChannelIds);
+  setGlobal(global);
+});
+
+addActionHandler('updateBirthday', async (global, actions, payload): Promise<void> => {
+  const { birthday } = payload;
+  const { currentUserId } = global;
+  if (!currentUserId) return;
+
+  const result = await callApi('updateBirthday', birthday);
+  if (!result) return;
+
+  actions.loadFullUser({ userId: currentUserId });
 });
 
 addActionHandler('updateProfilePhoto', async (global, actions, payload): Promise<void> => {
@@ -133,7 +189,7 @@ addActionHandler('deleteProfilePhoto', async (global, actions, payload): Promise
 });
 
 addActionHandler('checkUsername', async (global, actions, payload): Promise<void> => {
-  const { username, tabId = getCurrentTabId() } = payload!;
+  const { username, tabId = getCurrentTabId() } = payload;
 
   let tabState = selectTabState(global, tabId);
   // No need to check the username if profile update is already in progress
@@ -151,7 +207,7 @@ addActionHandler('checkUsername', async (global, actions, payload): Promise<void
   }, tabId);
   setGlobal(global);
 
-  const { result, error } = (await callApi('checkUsername', username))!;
+  const { result, error } = (await callApi('checkUsername', username));
 
   global = getGlobal();
   tabState = selectTabState(global, tabId);
@@ -181,6 +237,49 @@ addActionHandler('loadWallpapers', async (global): Promise<void> => {
     },
   };
   setGlobal(global);
+});
+
+addActionHandler('loadChatThemes', async (global): Promise<void> => {
+  const result = await callApi('fetchChatThemes');
+  if (!result) {
+    return;
+  }
+
+  global = getGlobal();
+  global = {
+    ...global,
+    settings: {
+      ...global.settings,
+      chatThemes: result.chatThemes,
+    },
+  };
+  CHAT_THEME_KEYS.forEach((theme) => {
+    const emoticon = selectSharedSettings(global).themes[theme]?.chatThemeEmoticon;
+    const chatTheme = result.chatThemes.find((entry) => entry.emoticon === emoticon);
+    global = updateThemeSettings(global, theme, {
+      chatThemeEmoticon: chatTheme?.emoticon,
+      serverThemeSettings: chatTheme && getChatThemeEntry(chatTheme.settings, theme === 'dark'),
+    });
+  });
+  setGlobal(global);
+});
+
+const CHAT_THEME_KEYS: ThemeKey[] = ['light', 'dark'];
+
+addActionHandler('applyChatTheme', (global, actions, { emoticon, tabId = getCurrentTabId() }): ActionReturnType => {
+  const chatTheme = global.settings.chatThemes?.find((theme) => theme.emoticon === emoticon);
+  if (emoticon && !chatTheme) return global;
+
+  CHAT_THEME_KEYS.forEach((theme) => {
+    global = updateThemeSettings(global, theme, {
+      ...RESET_WALLPAPER_SETTINGS,
+      chatThemeEmoticon: emoticon,
+      serverThemeSettings: chatTheme && getChatThemeEntry(chatTheme.settings, theme === 'dark'),
+    });
+  });
+  return updateTabState(global, {
+    globalThemePreviewChatId: selectCurrentMessageList(global, tabId)?.chatId,
+  }, tabId);
 });
 
 addActionHandler('uploadWallpaper', async (global, actions, payload): Promise<void> => {
@@ -221,7 +320,7 @@ addActionHandler('uploadWallpaper', async (global, actions, payload): Promise<vo
   }
 
   const firstWallpaper = global.settings.loadedWallpapers[0];
-  if (!firstWallpaper || firstWallpaper.slug !== UPLOADING_WALLPAPER_SLUG) {
+  if (!firstWallpaper || firstWallpaper.slug !== UPLOADING_WALLPAPER_SLUG || !wallpaper.document) {
     return;
   }
 
@@ -309,26 +408,40 @@ addActionHandler('loadNotificationExceptions', async (global): Promise<void> => 
 });
 
 addActionHandler('loadNotificationSettings', async (global): Promise<void> => {
-  const result = await callApi('fetchNotificationSettings');
-  if (!result) {
-    return;
-  }
+  const [signUpNotification, notifyDefaults] = await Promise.all([
+    callApi('fetchContactSignUpSetting'),
+    callApi('fetchNotifyDefaultSettings'),
+  ]);
+
+  if (!notifyDefaults) return;
 
   global = getGlobal();
-  global = replaceSettings(global, result);
+  global = replaceSettings(global, {
+    hasContactJoinedNotifications: signUpNotification,
+  });
+  global = {
+    ...global,
+    settings: {
+      ...global.settings,
+      notifyDefaults,
+    },
+  };
   setGlobal(global);
 });
 
 addActionHandler('updateNotificationSettings', async (global, actions, payload): Promise<void> => {
-  const { peerType, isSilent, shouldShowPreviews } = payload!;
+  const { peerType, isMuted, shouldShowPreviews } = payload;
 
-  const result = await callApi('updateNotificationSettings', peerType, { isSilent, shouldShowPreviews });
+  const result = await callApi('updateNotificationSettings', peerType, { isMuted, shouldShowPreviews });
   if (!result) {
     return;
   }
 
   global = getGlobal();
-  global = updateNotifySettings(global, peerType, isSilent, shouldShowPreviews);
+  global = updateNotifyDefaults(global, peerType, {
+    mutedUntil: isMuted ? MUTE_INDEFINITE_TIMESTAMP : UNMUTE_TIMESTAMP,
+    shouldShowPreviews,
+  });
   setGlobal(global);
 });
 
@@ -341,7 +454,13 @@ addActionHandler('updateWebNotificationSettings', async (global, actions, payloa
     await subscribe();
   }
   if (oldSettings.hasPushNotifications && !hasPushNotifications) {
-    await unsubscribe();
+    await unregisterPushAccount();
+  }
+  if (oldSettings.shouldShowPushPreviewsWhenLocked !== global.settings.byKey.shouldShowPushPreviewsWhenLocked) {
+    if (global.passcode.hasPasscode && !global.settings.byKey.shouldShowPushPreviewsWhenLocked) {
+      await suspendPushForPasscode(true);
+    }
+    await reconcilePushNotifications();
   }
   if (!oldSettings.hasWebNotifications && hasWebNotifications) {
     const isGranted = await requestPermission();
@@ -373,17 +492,77 @@ addActionHandler('loadLanguages', async (global): Promise<void> => {
   }
 
   global = getGlobal();
-  global = {
-    ...global,
-    settings: {
-      ...global.settings,
-      languages: result,
-    },
-  };
+  global = updateSharedSettings(global, { languages: result });
   setGlobal(global);
 });
 
-addActionHandler('loadPrivacySettings', async (global): Promise<void> => {
+addActionHandler('openLanguageModal', async (global, actions, payload): Promise<void> => {
+  const { langCode, tabId = getCurrentTabId() } = payload;
+  const requestId = ++languageModalRequestId;
+  const modal = { langCode, isLoading: true, requestId };
+  global = updateTabState(global, { languageModal: modal }, tabId);
+  setGlobal(global);
+
+  let language;
+  let error: 'unsupported' | 'failed' | undefined;
+  try {
+    language = await callApi('fetchLanguage', { langPack: LANG_PACK, langCode });
+    if (!language) error = 'failed';
+  } catch (err) {
+    error = ['LANG_CODE_NOT_SUPPORTED', 'LANG_CODE_INVALID'].includes((err as ApiError).message)
+      ? 'unsupported' : 'failed';
+  }
+
+  global = getGlobal();
+  if (selectTabState(global, tabId).languageModal?.requestId !== requestId) return;
+  global = updateTabState(global, { languageModal: { requestId, langCode, language, error } }, tabId);
+  setGlobal(global);
+});
+
+addActionHandler('applyLanguage', async (global, actions, payload): Promise<void> => {
+  const { language, tabId = getCurrentTabId() } = payload;
+  if (language.stringsCount === 0) return;
+  const requestId = ++languageSelectionRequestId;
+
+  const modal = selectTabState(global, tabId).languageModal;
+  const applyingModal = modal?.language?.langCode === language.langCode
+    ? { ...modal, isApplying: true } : undefined;
+  if (applyingModal) {
+    global = updateTabState(global, { languageModal: applyingModal }, tabId);
+    setGlobal(global);
+  }
+
+  const hasChanged = await changeLanguage(language);
+  global = getGlobal();
+  if (hasChanged && getTranslationFn().rawCode === language.langCode) {
+    const settings = selectSharedSettings(global);
+    const appliedLanguage = getTranslationFn().languageInfo!;
+    global = updateSharedSettings(global, {
+      language: language.langCode,
+      customLanguages: !language.isOfficial
+        ? [appliedLanguage, ...settings.customLanguages?.filter(({ langCode }) => langCode !== language.langCode) || []]
+        : settings.customLanguages,
+    });
+  } else if (requestId === languageSelectionRequestId) {
+    actions.showNotification({ message: { key: 'LanguageLoadFailed' }, tabId });
+  }
+
+  if (applyingModal && selectTabState(global, tabId).languageModal?.requestId === applyingModal.requestId) {
+    global = updateTabState(global, {
+      languageModal: hasChanged ? undefined : { ...applyingModal, isApplying: undefined },
+    }, tabId);
+  }
+  setGlobal(global);
+});
+
+addActionHandler('loadPrivacySettings', async (global, actions, payload): Promise<void> => {
+  const { skipIfCached } = payload;
+  if (skipIfCached && Object.keys(global.settings.privacy).length > 0) {
+    return;
+  }
+
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const result = await Promise.all([
     callApi('fetchPrivacySettings', 'phoneNumber'),
     callApi('fetchPrivacySettings', 'addByPhone'),
@@ -396,6 +575,9 @@ addActionHandler('loadPrivacySettings', async (global): Promise<void> => {
     callApi('fetchPrivacySettings', 'voiceMessages'),
     callApi('fetchPrivacySettings', 'bio'),
     callApi('fetchPrivacySettings', 'birthday'),
+    callApi('fetchPrivacySettings', 'gifts'),
+    callApi('fetchPrivacySettings', 'noPaidMessages'),
+    callApi('fetchPrivacySettings', 'savedMusic'),
   ]);
 
   if (result.some((e) => e === undefined)) {
@@ -414,6 +596,9 @@ addActionHandler('loadPrivacySettings', async (global): Promise<void> => {
     voiceMessagesSettings,
     bioSettings,
     birthdaySettings,
+    giftsSettings,
+    noPaidMessagesSettings,
+    savedMusicSettings,
   ] = result as {
     rules: ApiPrivacySettings;
   }[];
@@ -436,6 +621,9 @@ addActionHandler('loadPrivacySettings', async (global): Promise<void> => {
         voiceMessages: voiceMessagesSettings.rules,
         bio: bioSettings.rules,
         birthday: birthdaySettings.rules,
+        gifts: giftsSettings.rules,
+        noPaidMessages: noPaidMessagesSettings.rules,
+        savedMusic: savedMusicSettings.rules,
       },
     },
   };
@@ -443,7 +631,7 @@ addActionHandler('loadPrivacySettings', async (global): Promise<void> => {
 });
 
 addActionHandler('setPrivacyVisibility', async (global, actions, payload): Promise<void> => {
-  const { privacyKey, visibility, onSuccess } = payload!;
+  const { privacyKey, visibility, onSuccess } = payload;
 
   if (!global.settings.privacy[privacyKey]) {
     const result = await callApi('fetchPrivacySettings', privacyKey);
@@ -477,6 +665,7 @@ addActionHandler('setPrivacyVisibility', async (global, actions, payload): Promi
     visibility,
     allowedIds: [...settings.allowUserIds, ...settings.allowChatIds],
     blockedIds: [...settings.blockUserIds, ...settings.blockChatIds],
+    botsPrivacy: settings.botsPrivacy,
   });
 
   const result = await callApi('setPrivacySettings', privacyKey, rules);
@@ -502,8 +691,8 @@ addActionHandler('setPrivacyVisibility', async (global, actions, payload): Promi
 
 addActionHandler('setPrivacySettings', async (global, actions, payload): Promise<void> => {
   const {
-    privacyKey, isAllowList, updatedIds, isPremiumAllowed,
-  } = payload!;
+    privacyKey, isAllowList, updatedIds, isPremiumAllowed, botsPrivacy,
+  } = payload;
   const {
     privacy: { [privacyKey]: settings },
   } = global.settings;
@@ -512,12 +701,28 @@ addActionHandler('setPrivacySettings', async (global, actions, payload): Promise
     return;
   }
 
+  if (privacyKey === 'noPaidMessages') {
+    global = getGlobal();
+    const idsForUpdate = [
+      ...updatedIds.filter((id) => !settings.allowUserIds.includes(id)),
+      ...settings.allowUserIds.filter((id) => !updatedIds.includes(id)),
+    ];
+
+    idsForUpdate.forEach((userId) => {
+      global = updateUserFullInfo(global, userId, {
+        settings: undefined,
+      });
+    });
+    setGlobal(global);
+  }
+
   const rules = buildApiInputPrivacyRules(global, {
     visibility: settings.visibility,
     isUnspecified: settings.isUnspecified,
     shouldAllowPremium: isPremiumAllowed,
     allowedIds: isAllowList ? updatedIds : [...settings.allowUserIds, ...settings.allowChatIds],
     blockedIds: !isAllowList ? updatedIds : [...settings.blockUserIds, ...settings.blockChatIds],
+    botsPrivacy,
   });
 
   const result = await callApi('setPrivacySettings', privacyKey, rules);
@@ -541,10 +746,12 @@ addActionHandler('setPrivacySettings', async (global, actions, payload): Promise
 
 addActionHandler('updateIsOnline', (global, actions, payload): ActionReturnType => {
   if (global.connectionState !== 'connectionStateReady') return;
-  callApi('updateIsOnline', payload);
+  callApi('updateIsOnline', payload.isOnline);
 });
 
 addActionHandler('loadContentSettings', async (global): Promise<void> => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const result = await callApi('fetchContentSettings');
   if (!result) return;
 
@@ -554,20 +761,20 @@ addActionHandler('loadContentSettings', async (global): Promise<void> => {
 });
 
 addActionHandler('updateContentSettings', async (global, actions, payload): Promise<void> => {
-  global = replaceSettings(global, { isSensitiveEnabled: payload });
+  global = replaceSettings(global, { isSensitiveEnabled: payload.isSensitiveEnabled });
   setGlobal(global);
 
-  const result = await callApi('updateContentSettings', payload);
+  const result = await callApi('updateContentSettings', payload.isSensitiveEnabled);
   if (!result) {
     global = getGlobal();
-    global = replaceSettings(global, { isSensitiveEnabled: !payload });
+    global = replaceSettings(global, { isSensitiveEnabled: !payload.isSensitiveEnabled });
     setGlobal(global);
   }
 });
 
 addActionHandler('loadCountryList', async (global, actions, payload): Promise<void> => {
   let { langCode } = payload;
-  if (!langCode) langCode = global.settings.byKey.language;
+  if (!langCode) langCode = selectLanguageCode(global);
 
   const countryList = await callApi('fetchCountryList', { langCode });
   if (!countryList) return;
@@ -580,31 +787,28 @@ addActionHandler('loadCountryList', async (global, actions, payload): Promise<vo
   setGlobal(global);
 });
 
-addActionHandler('ensureTimeFormat', async (global, actions, payload): Promise<void> => {
-  const { tabId = getCurrentTabId() } = payload || {};
-  if (global.authNearestCountry) {
+addActionHandler('ensureTimeFormat', async (global, actions): Promise<void> => {
+  if (global.auth.nearestCountry) {
     const timeFormat = COUNTRIES_WITH_12H_TIME_FORMAT
-      .has(global.authNearestCountry.toUpperCase()) ? '12h' : '24h';
-    actions.setSettingOption({ timeFormat, tabId });
-    setTimeFormat(timeFormat);
+      .has(global.auth.nearestCountry.toUpperCase()) ? '12h' : '24h';
+    actions.setSharedSettingOption({ timeFormat });
   }
 
-  if (global.settings.byKey.wasTimeFormatSetManually) {
+  if (selectSharedSettings(global).wasTimeFormatSetManually) {
     return;
   }
 
   const nearestCountryCode = await callApi('fetchNearestCountry');
   if (nearestCountryCode) {
     const timeFormat = COUNTRIES_WITH_12H_TIME_FORMAT.has(nearestCountryCode.toUpperCase()) ? '12h' : '24h';
-    actions.setSettingOption({ timeFormat, tabId });
-    setTimeFormat(timeFormat);
+    actions.setSharedSettingOption({ timeFormat });
   }
 });
 
 addActionHandler('loadAppConfig', async (global, actions, payload): Promise<void> => {
   const hash = payload?.hash;
 
-  const appConfig = await callApi('fetchAppConfig', hash);
+  const appConfig = await callApi('fetchAppConfig', { hash });
   if (!appConfig) return;
 
   requestActionTimeout({
@@ -616,6 +820,7 @@ addActionHandler('loadAppConfig', async (global, actions, payload): Promise<void
   global = {
     ...global,
     appConfig,
+    isAppConfigLoaded: true,
   };
   setGlobal(global);
 });
@@ -638,18 +843,54 @@ addActionHandler('loadConfig', async (global): Promise<void> => {
   setGlobal(global);
 });
 
-addActionHandler('loadPeerColors', async (global): Promise<void> => {
-  const hash = global.peerColors?.generalHash;
-  const result = await callApi('fetchPeerColors', hash);
-  if (!result) return;
+addActionHandler('loadPromoData', async (global): Promise<void> => {
+  const promoData = await callApi('fetchPromoData');
 
   global = getGlobal();
+  const timeout = (promoData?.expires || 0) - getServerTime();
+  if (timeout > 0) {
+    requestActionTimeout({
+      action: 'loadPromoData',
+      payload: undefined,
+    }, timeout * 1000);
+  }
+
+  global = {
+    ...global,
+    promoData,
+  };
+  setGlobal(global);
+});
+
+addActionHandler('dismissSuggestion', async (global, actions, payload): Promise<void> => {
+  const { suggestion } = payload;
+  await callApi('dismissSuggestion', suggestion);
+
+  actions.loadPromoData();
+});
+
+addActionHandler('loadPeerColors', async (global): Promise<void> => {
+  const generalHash = global.peerColors?.generalHash;
+  const profileHash = global.peerColors?.profileHash;
+  const [generalResult, profileResult] = await Promise.all([
+    callApi('fetchPeerColors', generalHash),
+    callApi('fetchPeerProfileColors', profileHash),
+  ]);
+
+  if (!generalResult && !profileResult) return;
+
+  global = getGlobal();
+
+  const currentPeerColors = global.peerColors! || {};
+
   global = {
     ...global,
     peerColors: {
-      ...global.peerColors,
-      general: result.colors,
-      generalHash: result.hash,
+      ...currentPeerColors,
+      general: generalResult?.colors || currentPeerColors.general,
+      generalHash: generalResult?.hash || currentPeerColors.generalHash,
+      profile: profileResult?.colors || currentPeerColors.profile,
+      profileHash: profileResult?.hash || currentPeerColors.profileHash,
     },
   };
   setGlobal(global);
@@ -671,6 +912,21 @@ addActionHandler('loadTimezones', async (global): Promise<void> => {
   setGlobal(global);
 });
 
+addActionHandler('loadShareThemeBackdrops', async (global): Promise<void> => {
+  const result = await callApi('fetchShareThemeBackdrops', global.shareThemeBackdrops?.hash);
+  if (!result) return;
+
+  global = getGlobal();
+  global = {
+    ...global,
+    shareThemeBackdrops: {
+      list: result.backdrops,
+      hash: result.hash,
+    },
+  };
+  setGlobal(global);
+});
+
 addActionHandler('loadGlobalPrivacySettings', async (global): Promise<void> => {
   const globalSettings = await callApi('fetchGlobalPrivacySettings');
   if (!globalSettings) {
@@ -682,20 +938,61 @@ addActionHandler('loadGlobalPrivacySettings', async (global): Promise<void> => {
   setGlobal(global);
 });
 
+addActionHandler('loadDefaultHistoryTtl', async (global): Promise<void> => {
+  const defaultHistoryTtl = await callApi('fetchDefaultHistoryTtl');
+  if (defaultHistoryTtl === undefined) return;
+
+  global = getGlobal();
+  global = replaceSettings(global, { defaultHistoryTtl });
+  setGlobal(global);
+});
+
+addActionHandler('setDefaultHistoryTtl', async (global, _actions, payload): Promise<void> => {
+  const { period } = payload;
+  const result = await callApi('setDefaultHistoryTtl', { period });
+  if (!result) return;
+
+  global = getGlobal();
+  global = replaceSettings(global, { defaultHistoryTtl: period });
+  setGlobal(global);
+});
+
 addActionHandler('updateGlobalPrivacySettings', async (global, actions, payload): Promise<void> => {
   const shouldArchiveAndMuteNewNonContact = payload.shouldArchiveAndMuteNewNonContact
     ?? Boolean(global.settings.byKey.shouldArchiveAndMuteNewNonContact);
   const shouldHideReadMarks = payload.shouldHideReadMarks ?? Boolean(global.settings.byKey.shouldHideReadMarks);
   const shouldNewNonContactPeersRequirePremium = payload.shouldNewNonContactPeersRequirePremium
     ?? Boolean(global.settings.byKey.shouldNewNonContactPeersRequirePremium);
+    // eslint-disable-next-line no-null/no-null
+  const nonContactPeersPaidStars = payload.nonContactPeersPaidStars === null ? undefined
+    : payload.nonContactPeersPaidStars || global.settings.byKey.nonContactPeersPaidStars;
+  const shouldDisplayGiftsButton = payload.shouldDisplayGiftsButton
+    ?? Boolean(global.settings.byKey.shouldDisplayGiftsButton);
+  const disallowedGifts = payload.disallowedGifts
+    ?? global.settings.byKey.disallowedGifts;
 
-  global = replaceSettings(global, { shouldArchiveAndMuteNewNonContact, shouldHideReadMarks });
+  // eslint-disable-next-line no-null/no-null
+  const shouldUpdateUsersSettings = (payload.nonContactPeersPaidStars === null)
+    || payload.nonContactPeersPaidStars;
+
+  global = getGlobal();
+  global = replaceSettings(global, {
+    shouldArchiveAndMuteNewNonContact,
+    shouldHideReadMarks,
+    shouldNewNonContactPeersRequirePremium,
+    nonContactPeersPaidStars,
+    shouldDisplayGiftsButton,
+    disallowedGifts,
+  });
   setGlobal(global);
 
   const result = await callApi('updateGlobalPrivacySettings', {
     shouldArchiveAndMuteNewNonContact,
     shouldHideReadMarks,
     shouldNewNonContactPeersRequirePremium,
+    nonContactPeersPaidStars,
+    shouldDisplayGiftsButton,
+    disallowedGifts,
   });
 
   global = getGlobal();
@@ -707,7 +1004,21 @@ addActionHandler('updateGlobalPrivacySettings', async (global, actions, payload)
     shouldNewNonContactPeersRequirePremium: !result
       ? !shouldNewNonContactPeersRequirePremium
       : result.shouldNewNonContactPeersRequirePremium,
+    nonContactPeersPaidStars: !result
+      ? undefined
+      : result.nonContactPeersPaidStars,
+    shouldDisplayGiftsButton: !result ? !shouldDisplayGiftsButton : result.shouldDisplayGiftsButton,
+    disallowedGifts: !result ? disallowedGifts : result.disallowedGifts,
   });
+
+  if (shouldUpdateUsersSettings) {
+    Object.keys(global.users.fullInfoById).forEach((userId) => {
+      global = updateUserFullInfo(global, userId, {
+        settings: undefined,
+      });
+    });
+  }
+
   setGlobal(global);
 });
 
@@ -818,4 +1129,131 @@ addActionHandler('sortChatUsernames', async (global, actions, payload): Promise<
     global = updateChat(global, chatId, { usernames: prevUsernames });
     setGlobal(global);
   }
+});
+
+addActionHandler('loadPasskeys', async (global): Promise<void> => {
+  const result = await callApi('fetchPasskeys');
+  if (!result) {
+    global = getGlobal();
+    global = {
+      ...global,
+      settings: {
+        ...global.settings,
+        passkeys: undefined,
+      },
+    };
+    setGlobal(global);
+    return;
+  }
+
+  global = getGlobal();
+  global = {
+    ...global,
+    settings: {
+      ...global.settings,
+      passkeys: result.passkeys,
+    },
+  };
+  setGlobal(global);
+});
+
+addActionHandler('startPasskeyRegistration', async (global, actions, payload): Promise<void> => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const preparedOptions = await callApi('initPasskeyRegistration');
+  if (!preparedOptions) return;
+
+  const options = toCredentialCreationOptions(preparedOptions);
+  const credential = await navigator.credentials.create(options).catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === 'NotAllowedError') {
+      actions.showNotification({
+        message: {
+          key: 'PasskeyCreateError',
+        },
+        tabId,
+      });
+      return undefined;
+    }
+    throw e;
+  });
+  if (!credential) return;
+  const publicKeyCredential = credential as PublicKeyCredential;
+
+  const result = await callApi('registerPasskey', publicKeyCredential.toJSON() as RegistrationResponseJSON);
+  if (!result) return;
+
+  await getPromiseActions().loadPasskeys();
+  actions.openSettingsScreen({ screen: SettingsScreens.Passkeys, tabId });
+});
+
+addActionHandler('deletePasskey', async (global, actions, payload): Promise<void> => {
+  const { id } = payload;
+
+  const passkeys = global.settings.passkeys;
+  if (passkeys?.length) {
+    const filteredPasskeys = passkeys.filter((passkey) => passkey.id !== id);
+    global = {
+      ...global,
+      settings: {
+        ...global.settings,
+        passkeys: filteredPasskeys,
+      },
+    };
+    setGlobal(global);
+  }
+
+  const isDeleted = await callApi('deletePasskey', { id });
+  if (isDeleted) signalUnknownPasskey(id);
+
+  actions.loadPasskeys();
+});
+
+addActionHandler('loadNestedSettingsData', async (global): Promise<void> => {
+  const {
+    loadPasswordInfo, loadAuthorizations, loadBlockedUsers, loadWebAuthorizations, loadPasskeys, loadDefaultHistoryTtl,
+    loadGlobalPrivacySettings,
+  } = getPromiseActions();
+
+  const requests = [loadPasswordInfo(), loadAuthorizations()];
+  if (!selectIsCurrentUserFrozen(global)) {
+    requests.push(
+      loadBlockedUsers(), loadWebAuthorizations(), loadPasskeys(), loadDefaultHistoryTtl(),
+      loadGlobalPrivacySettings(),
+    );
+  }
+
+  await Promise.all(requests);
+});
+
+addActionHandler('openSettingsLink', async (global, actions, payload): Promise<void> => {
+  const { path, tabId = getCurrentTabId() } = payload;
+
+  const target = resolveSettingsLink(global, path);
+  if (target?.action) {
+    runSettingsAction(target.action, tabId);
+    return;
+  }
+
+  const openedScreen = target ? target.screen : selectTabState(global, tabId).leftColumn.settingsScreen;
+  if (target) {
+    actions.openSettingsScreen({ screen: target.screen, highlight: target.highlight, tabId });
+  } else {
+    actions.openLeftColumnContent({ contentKey: LeftColumnContent.Settings, tabId });
+  }
+
+  await getPromiseActions().loadNestedSettingsData();
+
+  global = getGlobal();
+  const { contentKey, settingsScreen } = selectTabState(global, tabId).leftColumn;
+  if (contentKey !== LeftColumnContent.Settings || settingsScreen !== openedScreen) return;
+
+  const loadedTarget = resolveSettingsLink(global, path);
+  if (loadedTarget?.action) {
+    runSettingsAction(loadedTarget.action, tabId);
+    return;
+  }
+
+  if (!loadedTarget || loadedTarget.screen === openedScreen) return;
+
+  actions.openSettingsScreen({ screen: loadedTarget.screen, highlight: loadedTarget.highlight, tabId });
 });

@@ -1,6 +1,5 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useEffect, useMemo,
+import {
+  memo, useMemo,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
@@ -10,9 +9,10 @@ import { selectChat, selectTabState } from '../../../global/selectors';
 import { selectChatGroupCall } from '../../../global/selectors/calls';
 import buildClassName from '../../../util/buildClassName';
 
-import useCurrentOrPrev from '../../../hooks/useCurrentOrPrev';
-import useOldLang from '../../../hooks/useOldLang';
-import useShowTransitionDeprecated from '../../../hooks/useShowTransitionDeprecated';
+import useFrozenProps from '../../../hooks/useFrozenProps';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
+import useHeaderPane, { type PaneState } from '../../middle/hooks/useHeaderPane';
 
 import AvatarList from '../../common/AvatarList';
 import Button from '../../ui/Button';
@@ -21,8 +21,8 @@ import './GroupCallTopPane.scss';
 
 type OwnProps = {
   chatId: string;
-  hasPinnedOffset: boolean;
   className?: string;
+  onPaneStateChange?: (state: PaneState) => void;
 };
 
 type StateProps = {
@@ -32,25 +32,18 @@ type StateProps = {
 
 const PREVIEW_AVATARS_COUNT = 3;
 
-const GroupCallTopPane: FC<OwnProps & StateProps> = ({
+const GroupCallTopPane = ({
   chatId,
   isActive,
   className,
   groupCall,
-  hasPinnedOffset,
-}) => {
+  onPaneStateChange,
+}: OwnProps & StateProps) => {
   const {
     requestMasterAndJoinGroupCall,
-    subscribeToGroupCallUpdates,
   } = getActions();
 
-  const lang = useOldLang();
-
-  const handleJoinGroupCall = useCallback(() => {
-    requestMasterAndJoinGroupCall({
-      chatId,
-    });
-  }, [requestMasterAndJoinGroupCall, chatId]);
+  const lang = useLang();
 
   const participants = groupCall?.participants;
 
@@ -69,46 +62,48 @@ const GroupCallTopPane: FC<OwnProps & StateProps> = ({
       .filter(Boolean);
   }, [participants]);
 
-  useEffect(() => {
-    if (!groupCall?.id) return undefined;
-    if (!isActive && groupCall.isLoaded) return undefined;
-
-    subscribeToGroupCallUpdates({
-      id: groupCall.id,
-      subscribed: true,
-    });
-
-    return () => {
-      subscribeToGroupCallUpdates({
-        id: groupCall.id,
-        subscribed: false,
-      });
-    };
-  }, [groupCall?.id, groupCall?.isLoaded, isActive, subscribeToGroupCallUpdates]);
+  const isRendering = Boolean(groupCall && isActive);
 
   const {
-    shouldRender,
-    transitionClassNames,
-  } = useShowTransitionDeprecated(Boolean(groupCall && isActive));
+    chatId: renderingChatId,
+    participantsCount: renderingParticipantCount,
+    fetchedParticipants: renderingFetchedParticipants,
+  } = useFrozenProps({
+    chatId,
+    participantsCount: groupCall?.participantsCount,
+    fetchedParticipants,
+  }, !isRendering);
 
-  const renderingParticipantCount = useCurrentOrPrev(groupCall?.participantsCount, true);
-  const renderingFetchedParticipants = useCurrentOrPrev(fetchedParticipants, true);
+  const handleJoinGroupCall = useLastCallback(() => {
+    requestMasterAndJoinGroupCall({
+      chatId: renderingChatId,
+    });
+  });
+
+  const { ref, shouldRender } = useHeaderPane({
+    isOpen: isRendering,
+    measureKey: chatId,
+    onStateChange: onPaneStateChange,
+  });
 
   if (!shouldRender) return undefined;
 
   return (
     <div
+      ref={ref}
       className={buildClassName(
         'GroupCallTopPane',
-        hasPinnedOffset && 'has-pinned-offset',
         className,
-        transitionClassNames,
       )}
       onClick={handleJoinGroupCall}
     >
       <div className="info">
         <span className="title">{lang('VoipGroupVoiceChat')}</span>
-        <span className="participants">{lang('Participants', renderingParticipantCount ?? 0, 'i')}</span>
+        <span className="participants">
+          {lang('Participants', {
+            count: lang.number(renderingParticipantCount ?? 0),
+          }, { pluralValue: renderingParticipantCount ?? 0 })}
+        </span>
       </div>
       {Boolean(renderingFetchedParticipants?.length) && (
         <AvatarList size="small" peers={renderingFetchedParticipants} className="avatars" />
@@ -121,7 +116,7 @@ const GroupCallTopPane: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId)!;
     const groupCall = selectChatGroupCall(global, chatId);
     const activeGroupCallId = selectTabState(global).isMasterTab ? global.groupCalls.activeGroupCallId : undefined;

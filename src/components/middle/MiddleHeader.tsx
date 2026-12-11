@@ -1,85 +1,62 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useEffect, useLayoutEffect, useRef,
+import {
+  memo, useRef,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import type {
-  ApiChat, ApiMessage, ApiPeer, ApiSticker, ApiTypingStatus,
+  ApiChat, ApiSticker, ApiTypingStatus,
 } from '../../api/types';
-import type { GlobalState, MessageListType } from '../../global/types';
+import type { GlobalState } from '../../global/types';
 import type { Signal } from '../../util/signals';
 import { MAIN_THREAD_ID } from '../../api/types';
-import { StoryViewerOrigin, type ThreadId } from '../../types';
+import { type MessageListType, StoryViewerOrigin, type ThreadId } from '../../types';
 
 import {
   EDITABLE_INPUT_CSS_SELECTOR,
-  MAX_SCREEN_WIDTH_FOR_EXPAND_PINNED_MESSAGES,
   MIN_SCREEN_WIDTH_FOR_STATIC_LEFT_COLUMN,
-  MIN_SCREEN_WIDTH_FOR_STATIC_RIGHT_COLUMN,
-  MOBILE_SCREEN_MAX_WIDTH,
-  SAFE_SCREEN_WIDTH_FOR_CHAT_INFO,
-  SAFE_SCREEN_WIDTH_FOR_STATIC_RIGHT_COLUMN,
 } from '../../config';
-import { requestMutation } from '../../lib/fasterdom/fasterdom';
 import {
-  getChatTitle,
   getIsSavedDialog,
-  getSenderTitle,
-  isChatChannel,
-  isChatSuperGroup,
-  isUserId,
 } from '../../global/helpers';
 import {
-  selectAllowedMessageActionsSlow,
   selectChat,
-  selectChatMessage,
-  selectChatMessages,
   selectCurrentMiddleSearch,
-  selectForwardedSender,
-  selectIsChatBotNotStarted,
-  selectIsChatWithBot,
+  selectCustomEmoji,
   selectIsChatWithSelf,
   selectIsInSelectMode,
   selectIsRightColumnShown,
-  selectIsUserBlocked,
+  selectPeer,
   selectPinnedIds,
   selectScheduledIds,
   selectTabState,
-  selectThreadInfo,
-  selectThreadParam,
 } from '../../global/selectors';
+import {
+  selectThreadLocalStateParam, selectThreadMessagesCount,
+} from '../../global/selectors/threads';
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
+import { IS_MAC_OS } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
-import cycleRestrict from '../../util/cycleRestrict';
-import { getMessageKey } from '../../util/keys/messageKey';
+import { isUserId } from '../../util/entities/ids';
+import { Bundles } from '../../util/moduleLoader';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useConnectionStatus from '../../hooks/useConnectionStatus';
-import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
-import useDerivedState from '../../hooks/useDerivedState';
-import useElectronDrag from '../../hooks/useElectronDrag';
-import useEnsureMessage from '../../hooks/useEnsureMessage';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useLongPress from '../../hooks/useLongPress';
-import useOldLang from '../../hooks/useOldLang';
+import useModuleLoader from '../../hooks/useModuleLoader';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
-import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 import useWindowSize from '../../hooks/window/useWindowSize';
 
-import GroupCallTopPane from '../calls/group/GroupCallTopPane';
 import GroupChatInfo from '../common/GroupChatInfo';
 import PrivateChatInfo from '../common/PrivateChatInfo';
 import UnreadCounter from '../common/UnreadCounter';
 import Button from '../ui/Button';
 import Transition from '../ui/Transition';
-import AudioPlayer from './AudioPlayer';
-import ChatReportPanel from './ChatReportPanel';
 import HeaderActions from './HeaderActions';
-import HeaderPinnedMessage from './HeaderPinnedMessage';
 
 import './MiddleHeader.scss';
 
-const ANIMATION_DURATION = 350;
 const BACK_BUTTON_INACTIVE_TIME = 450;
 const EMOJI_STATUS_SIZE = 22;
 const SEARCH_LONGTAP_THRESHOLD = 500;
@@ -89,7 +66,6 @@ type OwnProps = {
   threadId: ThreadId;
   messageListType: MessageListType;
   isComments?: boolean;
-  isReady?: boolean;
   isMobile?: boolean;
   getCurrentPinnedIndex: Signal<number>;
   getLoadingPinnedId: Signal<number | undefined>;
@@ -98,107 +74,74 @@ type OwnProps = {
 
 type StateProps = {
   chat?: ApiChat;
-  pinnedMessageIds?: number[] | number;
-  messagesById?: Record<number, ApiMessage>;
-  canUnpin?: boolean;
   isSavedDialog?: boolean;
-  topMessageSender?: ApiPeer;
-  typingStatus?: ApiTypingStatus;
+  typingStatusByPeerId?: Record<string, ApiTypingStatus>;
   isSelectModeActive?: boolean;
   isLeftColumnShown?: boolean;
   isRightColumnShown?: boolean;
-  audioMessage?: ApiMessage;
   messagesCount?: number;
   isChatWithSelf?: boolean;
-  hasButtonInHeader?: boolean;
   shouldSkipHistoryAnimations?: boolean;
   currentTransitionKey: number;
   connectionState?: GlobalState['connectionState'];
   isSyncing?: boolean;
-  isSynced?: boolean;
   isFetchingDifference?: boolean;
   emojiStatusSticker?: ApiSticker;
-  isMiddleSearchOpen?: boolean;
+  emojiStatusSlug?: string;
+  isMiddleSearchActive?: boolean;
 };
 
-const MiddleHeader: FC<OwnProps & StateProps> = ({
+const MiddleHeader = ({
   chatId,
   threadId,
   messageListType,
-  isReady,
   isMobile,
-  pinnedMessageIds,
-  messagesById,
-  canUnpin,
-  topMessageSender,
-  typingStatus,
+  typingStatusByPeerId,
   isSelectModeActive,
   isLeftColumnShown,
-  isRightColumnShown,
-  audioMessage,
   chat,
   messagesCount,
   isComments,
   isChatWithSelf,
-  hasButtonInHeader,
   shouldSkipHistoryAnimations,
   currentTransitionKey,
   connectionState,
   isSyncing,
-  isSynced,
   isFetchingDifference,
   getCurrentPinnedIndex,
   getLoadingPinnedId,
   emojiStatusSticker,
+  emojiStatusSlug,
   isSavedDialog,
-  isMiddleSearchOpen,
+  isMiddleSearchActive,
   onFocusPinnedMessage,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     openThreadWithInfo,
-    pinMessage,
-    focusMessage,
     openChat,
     openPreviousChat,
-    loadPinnedMessages,
     toggleLeftColumn,
     exitMessageSelectMode,
     openPremiumModal,
-    openThread,
     openStickerSet,
     updateMiddleSearch,
+    openUniqueGiftBySlug,
   } = getActions();
 
-  const lang = useOldLang();
-  const isBackButtonActive = useRef(true);
+  const lang = useLang();
+
+  const isBackButtonActiveRef = useRef(true);
   const { isTablet } = useAppLayout();
 
-  const currentPinnedIndex = useDerivedState(getCurrentPinnedIndex);
-  const pinnedMessageId = Array.isArray(pinnedMessageIds) ? pinnedMessageIds[currentPinnedIndex] : pinnedMessageIds;
-  const pinnedMessage = messagesById && pinnedMessageId ? messagesById[pinnedMessageId] : undefined;
-  const pinnedMessagesCount = Array.isArray(pinnedMessageIds)
-    ? pinnedMessageIds.length : (pinnedMessageIds ? 1 : undefined);
-  const chatTitleLength = chat && getChatTitle(lang, chat).length;
-  const topMessageTitle = topMessageSender ? getSenderTitle(lang, topMessageSender) : undefined;
-  const { settings } = chat || {};
-  const isForum = chat?.isForum;
-
-  useEffect(() => {
-    if (isSynced && isReady && (threadId === MAIN_THREAD_ID || isForum)) {
-      loadPinnedMessages({ chatId, threadId });
-    }
-  }, [chatId, threadId, isSynced, isReady, isForum]);
-
-  useEnsureMessage(chatId, pinnedMessageId, pinnedMessage);
-
   const { width: windowWidth } = useWindowSize();
+
+  // The header fades only under a rendered search capsule, as `MiddleSearch.async` mounts it after its bundle loads
+  const isMiddleSearchLoaded = Boolean(useModuleLoader(Bundles.Extra, 'MiddleSearch', true, true));
 
   const isLeftColumnHideable = windowWidth <= MIN_SCREEN_WIDTH_FOR_STATIC_LEFT_COLUMN;
   const shouldShowCloseButton = isTablet && isLeftColumnShown;
 
-  // eslint-disable-next-line no-null/no-null
-  const componentRef = useRef<HTMLDivElement>(null);
-  const shouldAnimateTools = useRef<boolean>(true);
+  const componentRef = useRef<HTMLDivElement>();
 
   const handleOpenSearch = useLastCallback(() => {
     updateMiddleSearch({ chatId, threadId, update: {} });
@@ -207,7 +150,8 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
   const handleOpenChat = useLastCallback((event: React.MouseEvent | React.TouchEvent) => {
     if ((event.target as Element).closest('.title > .custom-emoji')) return;
 
-    openThreadWithInfo({ chatId, threadId });
+    // Force close My Profile if clicked on Saved Messages header
+    openThreadWithInfo({ chatId, threadId, isOwnProfile: false });
   });
 
   const {
@@ -222,48 +166,35 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
     threshold: SEARCH_LONGTAP_THRESHOLD,
   });
 
-  const handleUnpinMessage = useLastCallback((messageId: number) => {
-    pinMessage({ messageId, isUnpin: true });
-  });
-
-  const handlePinnedMessageClick = useLastCallback((e: React.MouseEvent<HTMLElement, MouseEvent>): void => {
-    const messageId = e.shiftKey && Array.isArray(pinnedMessageIds)
-      ? pinnedMessageIds[cycleRestrict(pinnedMessageIds.length, pinnedMessageIds.indexOf(pinnedMessageId!) - 2)]
-      : pinnedMessageId!;
-
-    if (!getLoadingPinnedId()) {
-      focusMessage({
-        chatId, threadId, messageId, noForumTopicPanel: true,
-      });
-      onFocusPinnedMessage(messageId);
-    }
-  });
-
-  const handleAllPinnedClick = useLastCallback(() => {
-    openThread({ chatId, threadId, type: 'pinned' });
-  });
-
   const setBackButtonActive = useLastCallback(() => {
     setTimeout(() => {
-      isBackButtonActive.current = true;
+      isBackButtonActiveRef.current = true;
     }, BACK_BUTTON_INACTIVE_TIME);
   });
 
   const handleUserStatusClick = useLastCallback(() => {
+    if (emojiStatusSlug) {
+      openUniqueGiftBySlug({ slug: emojiStatusSlug });
+      return;
+    }
     openPremiumModal({ fromUserId: chatId });
   });
 
   const handleChannelStatusClick = useLastCallback(() => {
+    if (emojiStatusSlug) {
+      openUniqueGiftBySlug({ slug: emojiStatusSlug });
+      return;
+    }
     openStickerSet({
       stickerSetInfo: emojiStatusSticker!.stickerSetInfo,
     });
   });
 
-  const handleBackClick = useLastCallback((e: React.MouseEvent<HTMLElement, MouseEvent>) => {
-    if (!isBackButtonActive.current) return;
+  const navigateBack = useLastCallback(() => {
+    if (!isBackButtonActiveRef.current) return;
 
     // Workaround for missing UI when quickly clicking the Back button
-    isBackButtonActive.current = false;
+    isBackButtonActiveRef.current = false;
     if (isMobile) {
       const messageInput = document.querySelector<HTMLDivElement>(EDITABLE_INPUT_CSS_SELECTOR);
       messageInput?.blur();
@@ -277,7 +208,6 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
 
     if (messageListType === 'thread' && currentTransitionKey === 0) {
       if (!isTablet || shouldShowCloseButton) {
-        e.stopPropagation(); // Stop propagation to prevent chat re-opening on tablets
         openChat({ id: undefined }, { forceOnHeavyAnimation: true });
       } else {
         toggleLeftColumn();
@@ -292,83 +222,60 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
     setBackButtonActive();
   });
 
-  const canToolsCollideWithChatInfo = (
-    windowWidth >= MIN_SCREEN_WIDTH_FOR_STATIC_LEFT_COLUMN
-    && windowWidth < SAFE_SCREEN_WIDTH_FOR_CHAT_INFO
-  ) || (
-    windowWidth > MOBILE_SCREEN_MAX_WIDTH
-    && windowWidth < MIN_SCREEN_WIDTH_FOR_STATIC_LEFT_COLUMN
-    && (!chatTitleLength || chatTitleLength > 30)
-  );
-  const shouldUseStackedToolsClass = canToolsCollideWithChatInfo || (
-    windowWidth > MIN_SCREEN_WIDTH_FOR_STATIC_RIGHT_COLUMN
-    && windowWidth < SAFE_SCREEN_WIDTH_FOR_STATIC_RIGHT_COLUMN
-  );
+  const handleBackClick = useLastCallback((e: React.MouseEvent<HTMLElement, MouseEvent>) => {
+    if (
+      isBackButtonActiveRef.current
+      && messageListType === 'thread'
+      && currentTransitionKey === 0
+      && (!isTablet || shouldShowCloseButton)
+    ) {
+      e.stopPropagation(); // Stop propagation to prevent chat re-opening on tablets
+    }
 
-  const hasChatSettings = Boolean(settings?.canAddContact || settings?.canBlockContact || settings?.canReportSpam);
-  const {
-    shouldRender: shouldShowChatReportPanel,
-    transitionClassNames: chatReportPanelClassNames,
-  } = useShowTransitionDeprecated(hasChatSettings);
-  const renderingChatSettings = useCurrentOrPrev(hasChatSettings ? settings : undefined, true);
-
-  const {
-    shouldRender: shouldRenderAudioPlayer,
-    transitionClassNames: audioPlayerClassNames,
-  } = useShowTransitionDeprecated(Boolean(audioMessage));
-
-  const renderingAudioMessage = useCurrentOrPrev(audioMessage, true);
-
-  const {
-    shouldRender: shouldRenderPinnedMessage,
-    transitionClassNames: pinnedMessageClassNames,
-  } = useShowTransitionDeprecated(Boolean(pinnedMessage) && !isMiddleSearchOpen, undefined, true);
-
-  const renderingPinnedMessage = useCurrentOrPrev(pinnedMessage, true);
-  const renderingPinnedMessagesCount = useCurrentOrPrev(pinnedMessagesCount, true);
-  const renderingCanUnpin = useCurrentOrPrev(canUnpin, true);
-  const renderingPinnedMessageTitle = useCurrentOrPrev(topMessageTitle);
+    navigateBack();
+  });
 
   const prevTransitionKey = usePreviousDeprecated(currentTransitionKey);
+
   const cleanupExceptionKey = (
     prevTransitionKey !== undefined && prevTransitionKey < currentTransitionKey ? prevTransitionKey : undefined
   );
 
-  const canRevealTools = (shouldRenderPinnedMessage && renderingPinnedMessage)
-    || (shouldRenderAudioPlayer && renderingAudioMessage);
+  const { connectionStatusText } = useConnectionStatus(
+    lang, connectionState, isSyncing || isFetchingDifference, true,
+  );
 
-  // Logic for transition to and from custom display of AudioPlayer/PinnedMessage on smaller screens
-  useLayoutEffect(() => {
-    const componentEl = componentRef.current;
-    if (!componentEl) {
-      return;
+  function renderInfoTitle() {
+    if (messagesCount === undefined) {
+      return lang('Loading');
     }
 
-    if (!shouldUseStackedToolsClass || !canRevealTools) {
-      componentEl.classList.remove('tools-stacked', 'animated');
-      shouldAnimateTools.current = true;
-      return;
-    }
-
-    if (isRightColumnShown || canToolsCollideWithChatInfo) {
-      if (shouldAnimateTools.current) {
-        componentEl.classList.add('tools-stacked', 'animated');
-        shouldAnimateTools.current = false;
+    if (messageListType === 'thread') {
+      if (!messagesCount) {
+        return lang(isComments ? 'CommentsTitle' : 'RepliesTitle');
       }
 
-      // Remove animation class to prevent it messing up the show transitions
-      setTimeout(() => {
-        requestMutation(() => {
-          componentEl.classList.remove('animated');
-        });
-      }, ANIMATION_DURATION);
-    } else {
-      componentEl.classList.remove('tools-stacked');
-      shouldAnimateTools.current = true;
+      return lang(
+        isComments ? 'Comments' : 'Replies',
+        { count: messagesCount },
+        { pluralValue: messagesCount },
+      );
     }
-  }, [shouldUseStackedToolsClass, canRevealTools, canToolsCollideWithChatInfo, isRightColumnShown]);
 
-  const { connectionStatusText } = useConnectionStatus(lang, connectionState, isSyncing || isFetchingDifference, true);
+    if (messageListType === 'pinned') {
+      return lang('PinnedMessagesCount', { count: messagesCount }, { pluralValue: messagesCount });
+    }
+
+    if (messageListType === 'scheduled') {
+      if (isChatWithSelf) {
+        return lang('Reminders');
+      }
+
+      return lang('Messages', { count: messagesCount }, { pluralValue: messagesCount });
+    }
+
+    return undefined;
+  }
 
   function renderInfo() {
     if (messageListType === 'thread') {
@@ -379,48 +286,44 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
 
     return (
       <>
-        {renderBackButton()}
-        <h3>
-          {messagesCount !== undefined ? (
-            messageListType === 'thread' ? (
-              (messagesCount
-                ? lang(isComments ? 'Comments' : 'Replies', messagesCount, 'i')
-                : lang(isComments ? 'CommentsTitle' : 'RepliesTitle')))
-              : messageListType === 'pinned' ? (lang('PinnedMessagesCount', messagesCount, 'i'))
-                : messageListType === 'scheduled' ? (
-                  isChatWithSelf ? lang('Reminders') : lang('messages', messagesCount, 'i')
-                ) : undefined
-          ) : lang('Loading')}
-        </h3>
+        {renderBackButton(currentTransitionKey === 0)}
+        <h3>{renderInfoTitle()}</h3>
       </>
     );
   }
 
   function renderChatInfo() {
-    // TODO Implement count
-    const savedMessagesStatus = isSavedDialog ? lang('SavedMessages') : undefined;
+    const savedMessagesStatus = isSavedDialog
+      ? (messagesCount !== undefined
+        ? lang('Messages', { count: messagesCount }, { pluralValue: messagesCount })
+        : lang('SavedMessages'))
+      : undefined;
 
     const realChatId = isSavedDialog ? String(threadId) : chatId;
+
+    const displayChatId = chat?.isMonoforum ? chat.linkedMonoforumId! : realChatId;
     return (
       <>
         {(isLeftColumnHideable || currentTransitionKey > 0) && renderBackButton(shouldShowCloseButton, !isSavedDialog)}
         <div
           className="chat-info-wrapper"
+          data-testid="chat-header-info"
           onMouseDown={handleLongPressMouseDown}
           onMouseUp={handleLongPressMouseUp}
           onMouseLeave={handleLongPressMouseLeave}
           onTouchStart={handleLongPressTouchStart}
           onTouchEnd={handleLongPressTouchEnd}
         >
-          {isUserId(realChatId) ? (
+          {isUserId(displayChatId) ? (
             <PrivateChatInfo
-              key={realChatId}
-              userId={realChatId}
-              typingStatus={typingStatus}
+              key={displayChatId}
+              userId={displayChatId}
+              threadId={!isSavedDialog ? threadId : undefined}
+              typingStatusByPeerId={typingStatusByPeerId}
               status={connectionStatusText || savedMessagesStatus}
               withDots={Boolean(connectionStatusText)}
-              withFullInfo
-              withMediaViewer
+              withFullInfo={threadId === MAIN_THREAD_ID}
+              withMediaViewer={threadId === MAIN_THREAD_ID}
               withStory={!isChatWithSelf}
               withUpdatingStatus
               isSavedDialog={isSavedDialog}
@@ -431,10 +334,11 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
             />
           ) : (
             <GroupChatInfo
-              key={realChatId}
-              chatId={realChatId}
+              key={displayChatId}
+              chatId={displayChatId}
               threadId={!isSavedDialog ? threadId : undefined}
-              typingStatus={typingStatus}
+              typingStatusByPeerId={typingStatusByPeerId}
+              withMonoforumStatus={chat?.isMonoforum}
               status={connectionStatusText || savedMessagesStatus}
               withDots={Boolean(connectionStatusText)}
               withMediaViewer={threadId === MAIN_THREAD_ID}
@@ -445,6 +349,7 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
               storyViewerOrigin={StoryViewerOrigin.MiddleHeaderAvatar}
               emojiStatusSize={EMOJI_STATUS_SIZE}
               onEmojiStatusClick={handleChannelStatusClick}
+              forceRoundAvatar
               noRtl
             />
           )}
@@ -461,6 +366,8 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
           size="smaller"
           color="translucent"
           onClick={handleBackClick}
+          onFileHoverOpen={navigateBack}
+          testId="chat-back"
           ariaLabel={lang(asClose ? 'Close' : 'Back')}
         >
           <div className={buildClassName('animated-close-icon', !asClose && 'state-back')} />
@@ -470,14 +377,12 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
     );
   }
 
-  const isAudioPlayerRendered = Boolean(shouldRenderAudioPlayer && renderingAudioMessage);
-  const isPinnedMessagesFullWidth = isAudioPlayerRendered
-    || (!isMobile && hasButtonInHeader && windowWidth < MAX_SCREEN_WIDTH_FOR_EXPAND_PINNED_MESSAGES);
-
-  useElectronDrag(componentRef);
-
   return (
-    <div className="MiddleHeader" ref={componentRef}>
+    <div
+      className={buildClassName('MiddleHeader', isMiddleSearchActive && isMiddleSearchLoaded && 'search-active')}
+      ref={componentRef}
+      data-tauri-drag-region={IS_TAURI && IS_MAC_OS ? true : undefined}
+    >
       <Transition
         name={shouldSkipHistoryAnimations ? 'none' : 'slideFade'}
         activeKey={currentTransitionKey}
@@ -486,56 +391,12 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
       >
         {renderInfo()}
       </Transition>
-
-      {threadId === MAIN_THREAD_ID && !chat?.isForum && (
-        <GroupCallTopPane
-          hasPinnedOffset={
-            (shouldRenderPinnedMessage && Boolean(renderingPinnedMessage))
-            || (shouldRenderAudioPlayer && Boolean(renderingAudioMessage))
-          }
-          chatId={chatId}
-        />
-      )}
-
-      {shouldRenderPinnedMessage && renderingPinnedMessage && (
-        <HeaderPinnedMessage
-          key={chatId}
-          message={renderingPinnedMessage}
-          count={renderingPinnedMessagesCount || 0}
-          index={currentPinnedIndex}
-          customTitle={renderingPinnedMessageTitle}
-          className={pinnedMessageClassNames}
-          onUnpinMessage={renderingCanUnpin ? handleUnpinMessage : undefined}
-          onClick={handlePinnedMessageClick}
-          onAllPinnedClick={handleAllPinnedClick}
-          getLoadingPinnedId={getLoadingPinnedId}
-          isFullWidth={isPinnedMessagesFullWidth}
-        />
-      )}
-
-      {shouldShowChatReportPanel && (
-        <ChatReportPanel
-          key={chatId}
-          chatId={chatId}
-          settings={renderingChatSettings}
-          className={chatReportPanelClassNames}
-        />
-      )}
-
       <div className="header-tools">
-        {isAudioPlayerRendered && (
-          <AudioPlayer
-            key={getMessageKey(renderingAudioMessage!)}
-            message={renderingAudioMessage!}
-            className={audioPlayerClassNames}
-          />
-        )}
         <HeaderActions
           chatId={chatId}
           threadId={threadId}
           messageListType={messageListType}
           isMobile={isMobile}
-          canExpandActions={!isAudioPlayerRendered}
         />
       </div>
     </div>
@@ -545,16 +406,14 @@ const MiddleHeader: FC<OwnProps & StateProps> = ({
 export default memo(withGlobal<OwnProps>(
   (global, {
     chatId, threadId, messageListType, isMobile,
-  }): StateProps => {
+  }): Complete<StateProps> => {
     const {
-      isLeftColumnShown, shouldSkipHistoryAnimations, audioPlayer, messageLists,
+      isLeftColumnShown, shouldSkipHistoryAnimations, messageLists,
     } = selectTabState(global);
     const chat = selectChat(global, chatId);
+    const peer = selectPeer(global, chatId);
 
-    const { chatId: audioChatId, messageId: audioMessageId } = audioPlayer;
-    const audioMessage = audioChatId && audioMessageId
-      ? selectChatMessage(global, audioChatId, audioMessageId)
-      : undefined;
+    const isSavedDialog = getIsSavedDialog(chatId, threadId, global.currentUserId);
 
     let messagesCount: number | undefined;
     if (messageListType === 'pinned') {
@@ -564,32 +423,20 @@ export default memo(withGlobal<OwnProps>(
       const scheduledIds = selectScheduledIds(global, chatId, threadId);
       messagesCount = scheduledIds?.length;
     } else if (messageListType === 'thread' && threadId !== MAIN_THREAD_ID) {
-      const threadInfo = selectThreadInfo(global, chatId, threadId);
-      messagesCount = threadInfo?.messagesCount || 0;
+      messagesCount = selectThreadMessagesCount(global, chatId, threadId);
     }
 
-    const isMainThread = messageListType === 'thread' && threadId === MAIN_THREAD_ID;
-    const isChatWithBot = chat && selectIsChatWithBot(global, chat);
-    const canRestartBot = Boolean(isChatWithBot && selectIsUserBlocked(global, chatId));
-    const canStartBot = isChatWithBot && !canRestartBot && Boolean(selectIsChatBotNotStarted(global, chatId));
-    const canSubscribe = Boolean(
-      chat && (isMainThread || chat.isForum) && (isChatChannel(chat) || isChatSuperGroup(chat)) && chat.isNotJoined,
-    );
-    const shouldSendJoinRequest = Boolean(chat?.isNotJoined && chat.isJoinRequest);
-    const typingStatus = selectThreadParam(global, chatId, threadId, 'typingStatus');
+    const typingStatusByPeerId = selectThreadLocalStateParam(global, chatId, threadId, 'typingStatusByPeerId');
 
-    const emojiStatus = chat?.emojiStatus;
-    const emojiStatusSticker = emojiStatus && global.customEmojis.byId[emojiStatus.documentId];
+    const emojiStatus = peer?.emojiStatus;
+    const emojiStatusSticker = emojiStatus && selectCustomEmoji(global, emojiStatus.documentId);
+    const emojiStatusSlug = emojiStatus?.type === 'collectible' ? emojiStatus.slug : undefined;
 
-    const isSavedDialog = getIsSavedDialog(chatId, threadId, global.currentUserId);
-    const isMiddleSearchOpen = Boolean(selectCurrentMiddleSearch(global));
-
-    const state: StateProps = {
-      typingStatus,
+    return {
+      typingStatusByPeerId,
       isLeftColumnShown,
       isRightColumnShown: selectIsRightColumnShown(global, isMobile),
       isSelectModeActive: selectIsInSelectMode(global),
-      audioMessage,
       chat,
       messagesCount,
       isChatWithSelf: selectIsChatWithSelf(global, chatId),
@@ -597,52 +444,11 @@ export default memo(withGlobal<OwnProps>(
       currentTransitionKey: Math.max(0, messageLists.length - 1),
       connectionState: global.connectionState,
       isSyncing: global.isSyncing,
-      isSynced: global.isSynced,
       isFetchingDifference: global.isFetchingDifference,
       emojiStatusSticker,
-      hasButtonInHeader: canStartBot || canRestartBot || canSubscribe || shouldSendJoinRequest,
+      emojiStatusSlug,
       isSavedDialog,
-      isMiddleSearchOpen,
+      isMiddleSearchActive: Boolean(selectCurrentMiddleSearch(global)),
     };
-
-    const messagesById = selectChatMessages(global, chatId);
-    if (messageListType !== 'thread' || !messagesById) {
-      return state;
-    }
-
-    if (threadId !== MAIN_THREAD_ID && !isSavedDialog && !chat?.isForum) {
-      const pinnedMessageId = Number(threadId);
-      const message = pinnedMessageId ? selectChatMessage(global, chatId, pinnedMessageId) : undefined;
-      const topMessageSender = message ? selectForwardedSender(global, message) : undefined;
-
-      return {
-        ...state,
-        pinnedMessageIds: pinnedMessageId,
-        messagesById,
-        canUnpin: false,
-        topMessageSender,
-      };
-    }
-
-    const pinnedMessageIds = !isSavedDialog ? selectPinnedIds(global, chatId, threadId) : undefined;
-    if (pinnedMessageIds?.length) {
-      const firstPinnedMessage = messagesById[pinnedMessageIds[0]];
-      const {
-        canUnpin = false,
-      } = (
-        firstPinnedMessage
-        && pinnedMessageIds.length === 1
-        && selectAllowedMessageActionsSlow(global, firstPinnedMessage, threadId)
-      ) || {};
-
-      return {
-        ...state,
-        pinnedMessageIds,
-        messagesById,
-        canUnpin,
-      };
-    }
-
-    return state;
   },
 )(MiddleHeader));

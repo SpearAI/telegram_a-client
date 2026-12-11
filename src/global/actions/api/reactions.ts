@@ -1,11 +1,17 @@
-import type { ApiError, ApiReaction, ApiReactionEmoji } from '../../../api/types';
 import type { ActionReturnType } from '../../types';
-import { ApiMediaFormat } from '../../../api/types';
+import {
+  type ApiError,
+  ApiMediaFormat,
+  type ApiMessage,
+  type ApiReaction,
+  type ApiReactionEmoji,
+  MAIN_THREAD_ID,
+} from '../../../api/types';
 
 import { GENERAL_REFETCH_INTERVAL } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import {
-  buildCollectionByCallback, buildCollectionByKey, omit, partition, unique,
+  buildCollectionByCallback, buildCollectionByKey, omit, omitUndefined, partition,
 } from '../../../util/iteratees';
 import { getMessageKey } from '../../../util/keys/messageKey';
 import * as mediaLoader from '../../../util/mediaLoader';
@@ -15,27 +21,43 @@ import {
   addPaidReaction,
   getDocumentMediaHash,
   getReactionKey,
+  getStickerHashById,
   getUserReactions,
+  isChatAdmin,
   isMessageLocal,
   isSameReaction,
+  isUserRightBanned,
 } from '../../helpers';
-import { addActionHandler, getGlobal, setGlobal } from '../../index';
+import { addActionHandler, getGlobal, getPromiseActions, setGlobal } from '../../index';
 import {
-  addChatMessagesById, updateChat, updateChatMessage,
+  replaceChatMessages,
+  updateChatMessage,
+  updateUnreadCounters,
 } from '../../reducers';
-import { addMessageReaction, subtractXForEmojiInteraction, updateUnreadReactions } from '../../reducers/reactions';
+import {
+  addMessageReaction,
+  pauseReactionPolling,
+  removePeerReactions,
+  removeUnreadReactions,
+  subtractXForEmojiInteraction,
+} from '../../reducers/reactions';
 import { updateTabState } from '../../reducers/tabs';
+import { updateThreadReadState } from '../../reducers/threads';
 import {
   selectChat,
+  selectChatFullInfo,
   selectChatMessage,
-  selectCurrentChat,
+  selectChatMessages,
   selectDefaultReaction,
   selectIsChatWithSelf,
+  selectIsCurrentUserFrozen,
   selectMaxUserReactions,
   selectMessageIdsByGroupId,
+  selectPeer,
   selectPerformanceSettingsValue,
   selectTabState,
 } from '../../selectors';
+import { selectThreadReadState } from '../../selectors/threads';
 
 const INTERACTION_RANDOM_OFFSET = 40;
 
@@ -50,10 +72,10 @@ addActionHandler('loadAvailableReactions', async (global): Promise<void> => {
   // Preload animations
   result.forEach((availableReaction) => {
     if (availableReaction.aroundAnimation) {
-      mediaLoader.fetch(`sticker${availableReaction.aroundAnimation.id}`, ApiMediaFormat.BlobUrl);
+      mediaLoader.fetch(getStickerHashById(availableReaction.aroundAnimation.id!), ApiMediaFormat.BlobUrl);
     }
     if (availableReaction.centerIcon) {
-      mediaLoader.fetch(`sticker${availableReaction.centerIcon.id}`, ApiMediaFormat.BlobUrl);
+      mediaLoader.fetch(getStickerHashById(availableReaction.centerIcon.id!), ApiMediaFormat.BlobUrl);
     }
     if (availableReaction.appearAnimation) {
       mediaLoader.fetch(`sticker${availableReaction.appearAnimation.id}`, ApiMediaFormat.BlobUrl);
@@ -86,7 +108,7 @@ addActionHandler('loadAvailableEffects', async (global): Promise<void> => {
   }
 
   const { effects, emojis, stickers } = result;
-  const reactions:ApiReactionEmoji[] = [];
+  const reactions: ApiReactionEmoji[] = [];
 
   const effectById = buildCollectionByKey(effects, 'id');
 
@@ -122,13 +144,13 @@ addActionHandler('loadAvailableEffects', async (global): Promise<void> => {
 addActionHandler('interactWithAnimatedEmoji', (global, actions, payload): ActionReturnType => {
   const {
     emoji, x, y, startSize, isReversed, tabId = getCurrentTabId(),
-  } = payload!;
+  } = payload;
 
   const activeEmojiInteraction = {
     id: interactionLocalId++,
     animatedEffect: emoji,
     x: subtractXForEmojiInteraction(global, x) + Math.random()
-      * INTERACTION_RANDOM_OFFSET - INTERACTION_RANDOM_OFFSET / 2,
+    * INTERACTION_RANDOM_OFFSET - INTERACTION_RANDOM_OFFSET / 2,
     y: y + Math.random() * INTERACTION_RANDOM_OFFSET - INTERACTION_RANDOM_OFFSET / 2,
     startSize,
     isReversed,
@@ -142,7 +164,7 @@ addActionHandler('interactWithAnimatedEmoji', (global, actions, payload): Action
 addActionHandler('sendEmojiInteraction', (global, actions, payload): ActionReturnType => {
   const {
     messageId, chatId, emoji, interactions,
-  } = payload!;
+  } = payload;
   if (global.connectionState !== 'connectionStateReady') return;
 
   const chat = selectChat(global, chatId);
@@ -189,6 +211,13 @@ addActionHandler('toggleReaction', async (global, actions, payload): Promise<voi
   let message = selectChatMessage(global, chatId, messageId);
 
   if (!chat || !message) {
+    return;
+  }
+
+  const canSendReactions = isChatAdmin(chat)
+    || !isUserRightBanned(chat, 'sendReactions', selectChatFullInfo(global, chatId));
+
+  if (!canSendReactions) {
     return;
   }
 
@@ -246,8 +275,13 @@ addActionHandler('toggleReaction', async (global, actions, payload): Promise<voi
 
 addActionHandler('addLocalPaidReaction', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, messageId, count, isPrivate, tabId = getCurrentTabId(),
+    chatId, messageId, count, shouldIgnoreDefaultPrivacy = false, tabId = getCurrentTabId(),
   } = payload;
+  const defaultPrivacy = global.settings.paidReactionPrivacy;
+  const isPrivate = !shouldIgnoreDefaultPrivacy ? defaultPrivacy?.type === 'anonymous' : payload.isPrivate;
+  const peerId = !shouldIgnoreDefaultPrivacy
+    ? (defaultPrivacy?.type === 'peer' ? defaultPrivacy.peerId : undefined) : payload.peerId;
+
   const chat = selectChat(global, chatId);
   const message = selectChatMessage(global, chatId, messageId);
 
@@ -255,11 +289,10 @@ addActionHandler('addLocalPaidReaction', (global, actions, payload): ActionRetur
     return;
   }
 
-  const currentReactions = message.reactions?.results || [];
-  const newReactions = addPaidReaction(currentReactions, count, isPrivate);
+  const newReactions = addPaidReaction(message.reactions?.results || [], count, isPrivate, peerId);
   global = updateChatMessage(global, message.chatId, message.id, {
     reactions: {
-      ...currentReactions,
+      ...message.reactions,
       results: newReactions,
     },
   });
@@ -301,6 +334,7 @@ addActionHandler('sendPaidReaction', async (global, actions, payload): Promise<v
       messageId,
       count,
       isPrivate: paidReaction?.localIsPrivate,
+      peerId: paidReaction?.localPeerId,
     });
   } catch (error) {
     if ((error as ApiError).message === 'BALANCE_TOO_LOW') {
@@ -385,6 +419,8 @@ addActionHandler('stopActiveEmojiInteraction', (global, actions, payload): Actio
 });
 
 addActionHandler('loadReactors', async (global, actions, payload): Promise<void> => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const { chatId, messageId, reaction } = payload;
   const chat = selectChat(global, chatId);
   const message = selectChatMessage(global, chatId, messageId);
@@ -412,6 +448,8 @@ addActionHandler('loadReactors', async (global, actions, payload): Promise<void>
 });
 
 addActionHandler('loadMessageReactions', (global, actions, payload): ActionReturnType => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const { ids, chatId } = payload;
 
   const chat = selectChat(global, chatId);
@@ -456,111 +494,92 @@ addActionHandler('sendWatchingEmojiInteraction', (global, actions, payload): Act
   }, tabId);
 });
 
-addActionHandler('fetchUnreadReactions', async (global, actions, payload): Promise<void> => {
-  const { chatId, offsetId } = payload;
+addActionHandler('loadUnreadReactions', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, offsetId } = payload;
   const chat = selectChat(global, chatId);
   if (!chat) return;
 
-  const result = await callApi('fetchUnreadReactions', { chat, offsetId, addOffset: offsetId ? -1 : undefined });
+  const result = await callApi('fetchUnreadReactions', {
+    chat,
+    threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined,
+    offsetId,
+  });
 
-  // Server side bug, when server returns unread reactions count > 0 for deleted messages
-  if (!result || !result.messages.length) {
-    global = getGlobal();
-    global = updateUnreadReactions(global, chatId, {
-      unreadReactionsCount: 0,
-    });
+  if (!result) return;
 
-    setGlobal(global);
-    return;
-  }
-
-  const { messages } = result;
-
-  const byId = buildCollectionByKey(messages, 'id');
-  const ids = Object.keys(byId).map(Number);
+  const { messages, topics, totalCount } = result;
 
   global = getGlobal();
-  global = addChatMessagesById(global, chat.id, byId);
-  global = updateUnreadReactions(global, chatId, {
-    unreadReactions: unique([...(chat.unreadReactions || []), ...ids]).sort((a, b) => b - a),
+  global = updateUnreadCounters({
+    global,
+    chatId,
+    threadId,
+    messages,
+    topics,
+    totalCount,
+    unreadCountKey: 'unreadReactionsCount',
   });
 
   setGlobal(global);
 });
 
 addActionHandler('animateUnreadReaction', (global, actions, payload): ActionReturnType => {
-  const { messageIds, tabId = getCurrentTabId() } = payload;
+  const { chatId, messageIds, tabId = getCurrentTabId() } = payload;
 
-  const chat = selectCurrentChat(global, tabId);
-  if (!chat) return undefined;
-
-  if (!chat.unreadReactionsCount) {
-    return updateUnreadReactions(global, chat.id, {
-      unreadReactions: [],
-    });
-  }
-
-  const unreadReactionsCount = Math.max(chat.unreadReactionsCount - messageIds.length, 0);
-  const unreadReactions = (chat.unreadReactions || []).filter((id) => !messageIds.includes(id));
-
-  global = updateUnreadReactions(global, chat.id, {
-    unreadReactions,
-    unreadReactionsCount,
-  });
+  global = removeUnreadReactions({ global, chatId, ids: messageIds });
 
   setGlobal(global);
 
-  actions.markMessagesRead({ messageIds, shouldFetchUnreadReactions: true, tabId });
+  actions.markMessagesRead({ chatId, messageIds });
 
   if (!selectPerformanceSettingsValue(global, 'reactionEffects')) return undefined;
 
   global = getGlobal();
 
   messageIds.forEach((id) => {
-    const message = selectChatMessage(global, chat.id, id);
+    const message = selectChatMessage(global, chatId, id);
     if (!message) return;
 
     const { reaction, isOwn, isUnread } = message.reactions?.recentReactions?.[0] ?? {};
     if (reaction && isUnread && !isOwn) {
       const messageKey = getMessageKey(message);
-      actions.startActiveReaction({ containerId: messageKey, reaction, tabId: getCurrentTabId() });
+      actions.startActiveReaction({ containerId: messageKey, reaction, tabId });
     }
   });
 
   return undefined;
 });
 
-addActionHandler('focusNextReaction', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
-  const chat = selectCurrentChat(global, tabId);
+addActionHandler('focusNextReaction', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, tabId = getCurrentTabId() } = payload || {};
+  let readState = selectThreadReadState(global, chatId, threadId);
 
-  if (!chat?.unreadReactions) {
-    if (chat?.unreadReactionsCount) {
-      return updateChat(global, chat.id, {
-        unreadReactionsCount: 0,
-      });
-    }
-    return undefined;
+  if (!readState?.unreadReactions?.length) {
+    await getPromiseActions().loadUnreadReactions({ chatId, threadId });
+
+    global = getGlobal();
+    readState = selectThreadReadState(global, chatId, threadId);
+    if (!readState?.unreadReactions?.length) return;
   }
 
   actions.focusMessage({
-    chatId: chat.id, messageId: chat.unreadReactions[0], tabId, scrollTargetPosition: 'end',
+    chatId, threadId, messageId: readState.unreadReactions[0], tabId, scrollTargetPosition: 'end',
   });
-  actions.markMessagesRead({ messageIds: [chat.unreadReactions[0]], tabId });
-  return undefined;
+  actions.markMessagesRead({ chatId, messageIds: [readState.unreadReactions[0]] });
 });
 
 addActionHandler('readAllReactions', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
-  const chat = selectCurrentChat(global, tabId);
+  const { chatId, threadId = MAIN_THREAD_ID } = payload;
+  const chat = selectChat(global, chatId);
   if (!chat) return undefined;
 
-  callApi('readAllReactions', { chat });
+  callApi('readAllReactions', { chat, threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined });
 
-  return updateUnreadReactions(global, chat.id, {
-    unreadReactionsCount: undefined,
+  global = updateThreadReadState(global, chatId, threadId, {
+    unreadReactionsCount: 0,
     unreadReactions: undefined,
   });
+  return global;
 });
 
 addActionHandler('loadTopReactions', async (global): Promise<void> => {
@@ -669,6 +688,79 @@ addActionHandler('loadSavedReactionTags', async (global): Promise<void> => {
     },
   };
   setGlobal(global);
+});
+
+addActionHandler('deleteParticipantReaction', async (global, actions, payload): Promise<void> => {
+  const {
+    chatId, messageId, peerId, notificationPluralValue, tabId = getCurrentTabId(),
+  } = payload;
+  const chat = selectChat(global, chatId);
+  const peer = selectPeer(global, peerId);
+  if (!chat || !peer) return;
+
+  const result = await callApi('deleteParticipantReaction', { chat, messageId, peer });
+  if (!result) return;
+
+  global = getGlobal();
+  global = pauseReactionPolling(global, chatId);
+  const message = selectChatMessage(global, chatId, messageId);
+  if (message) {
+    const update = removePeerReactions(message, peerId);
+    if (update) {
+      global = updateChatMessage(global, chatId, messageId, update);
+    }
+  }
+  setGlobal(global);
+
+  if (notificationPluralValue !== undefined) {
+    actions.showNotification({
+      message: { key: 'ReactionDeleted', options: { pluralValue: notificationPluralValue } },
+      tabId,
+    });
+  }
+});
+
+addActionHandler('deleteParticipantReactions', async (global, actions, payload): Promise<void> => {
+  const {
+    chatId, peerId, shouldUseNotificationPluralLang, tabId = getCurrentTabId(),
+  } = payload;
+  const chat = selectChat(global, chatId);
+  const peer = selectPeer(global, peerId);
+  if (!chat || !peer) return;
+
+  const result = await callApi('deleteParticipantReactions', { chat, peer });
+  if (!result) return;
+
+  global = getGlobal();
+  global = pauseReactionPolling(global, chatId);
+  const byId = selectChatMessages(global, chatId);
+  if (byId) {
+    let newById: Record<number, ApiMessage> | undefined;
+    Object.values(byId).forEach((message) => {
+      const update = removePeerReactions(message, peerId);
+      if (!update) return;
+      if (!newById) newById = { ...byId };
+      newById[message.id] = omitUndefined({ ...message, ...update });
+    });
+    if (newById) {
+      global = replaceChatMessages(global, chatId, newById);
+    }
+  }
+  setGlobal(global);
+
+  actions.showNotification({
+    message: { key: 'ReactionDeleted', options: { pluralValue: shouldUseNotificationPluralLang ? 2 : 1 } },
+    tabId,
+  });
+});
+
+addActionHandler('reportMessageReaction', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId, peerId } = payload;
+  const chat = selectChat(global, chatId);
+  const peer = selectPeer(global, peerId);
+  if (!chat || !peer) return;
+
+  void callApi('reportMessageReaction', { chat, messageId, reactorPeer: peer });
 });
 
 addActionHandler('editSavedReactionTag', async (global, actions, payload): Promise<void> => {

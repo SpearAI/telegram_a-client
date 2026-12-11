@@ -1,5 +1,4 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo } from '../../../../lib/teact/teact';
+import { memo } from '../../../../lib/teact/teact';
 
 import type { ApiAvailableReaction, ApiReaction } from '../../../../api/types';
 
@@ -25,14 +24,14 @@ type OwnProps = {
   onToggleReaction: (reaction: ApiReaction) => void;
 };
 
-const ReactionSelectorReaction: FC<OwnProps> = ({
+const ReactionSelectorReaction = ({
   reaction,
   isReady,
   noAppearAnimation,
   chosen,
   isLocked,
   onToggleReaction,
-}) => {
+}: OwnProps) => {
   const mediaAppearData = useMedia(`sticker${reaction.appearAnimation?.id}`, !isReady || noAppearAnimation);
   const mediaData = useMedia(`document${reaction.selectAnimation?.id}`, !isReady || noAppearAnimation);
   const staticIconData = useMedia(`document${reaction.staticIcon?.id}`, !noAppearAnimation);
@@ -48,6 +47,7 @@ const ReactionSelectorReaction: FC<OwnProps> = ({
   return (
     <div
       className={buildClassName(styles.root, chosen && styles.chosen)}
+      data-testid="reaction-option"
       onClick={handleClick}
       onMouseEnter={isReady && !isFirstPlay ? activate : undefined}
     >
@@ -83,7 +83,7 @@ const ReactionSelectorReaction: FC<OwnProps> = ({
         />
       )}
       {isLocked && (
-        <Icon className={styles.lock} name="lock-badge" />
+        <Icon className={styles.lock} name="lock-filled" />
       )}
     </div>
   );

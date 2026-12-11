@@ -1,8 +1,8 @@
 import { getGlobal } from '../../global';
 
-import type { ApiChatFolder } from '../../api/types';
 import type { IconName } from '../../types/icons';
 import type { Dispatch, StateReducer } from '../useReducer';
+import { type ApiChatFolder } from '../../api/types';
 
 import { selectChat } from '../../global/selectors';
 import { omit, pick } from '../../util/iteratees';
@@ -25,8 +25,8 @@ const EXCLUDE_FILTER_FIELDS: Array<keyof FolderExcludeFilters> = [
 ];
 
 export function selectChatFilters(state: FoldersState, mode: 'included' | 'excluded', selectTemp?: boolean) {
-  let selectedChatIds: string[] = [];
-  let selectedChatTypes: FolderChatType['key'][] = [];
+  let selectedChatIds: string[];
+  let selectedChatTypes: FolderChatType['key'][];
 
   if (mode === 'included') {
     const {
@@ -109,22 +109,22 @@ export type FoldersState = {
   error?: string;
   folderId?: number;
   chatFilter: string;
-  folder: Omit<ApiChatFolder, 'id' | 'description' | 'emoticon'>;
+  folder: Omit<ApiChatFolder, 'id' | 'description'>;
   includeFilters?: FolderIncludeFilters;
   excludeFilters?: FolderExcludeFilters;
 };
 export type FoldersActions = (
   'setTitle' | 'saveFilters' | 'editFolder' | 'reset' | 'setChatFilter' | 'setIsLoading' | 'setError' |
   'editIncludeFilters' | 'editExcludeFilters' | 'setIncludeFilters' | 'setExcludeFilters' | 'setIsTouched' |
-  'setFolderId' | 'setIsChatlist'
-  );
+  'setFolderId' | 'setIsChatlist' | 'setColor' | 'setEmoticon'
+);
 export type FolderEditDispatch = Dispatch<FoldersState, FoldersActions>;
 
 const INITIAL_STATE: FoldersState = {
   mode: 'create',
   chatFilter: '',
   folder: {
-    title: '',
+    title: { text: '' },
     includedChatIds: [],
     excludedChatIds: [],
   },
@@ -133,14 +133,16 @@ const INITIAL_STATE: FoldersState = {
 const foldersReducer: StateReducer<FoldersState, FoldersActions> = (
   state,
   action,
-) => {
+): FoldersState => {
   switch (action.type) {
     case 'setTitle':
       return {
         ...state,
         folder: {
           ...state.folder,
-          title: action.payload,
+          title: typeof action.payload === 'string'
+            ? { ...state.folder.title, text: action.payload }
+            : { ...state.folder.title, ...action.payload },
         },
         isTouched: true,
       };
@@ -184,7 +186,7 @@ const foldersReducer: StateReducer<FoldersState, FoldersActions> = (
           ...state,
           folder: {
             ...omit(state.folder, INCLUDE_FILTER_FIELDS),
-            title: state.folder.title ? state.folder.title : getSuggestedFolderName(state.includeFilters),
+            title: state.folder.title ? state.folder.title : { text: getSuggestedFolderName(state.includeFilters) },
             ...state.includeFilters,
           },
           includeFilters: undefined,
@@ -206,7 +208,7 @@ const foldersReducer: StateReducer<FoldersState, FoldersActions> = (
         return state;
       }
     case 'editFolder': {
-      const { id: folderId, description, ...folder } = action.payload;
+      const { id: folderId, ...folder } = action.payload;
 
       return {
         mode: 'edit',
@@ -248,6 +250,25 @@ const foldersReducer: StateReducer<FoldersState, FoldersActions> = (
           isChatList: action.payload,
         },
       };
+    case 'setColor':
+      return {
+        ...state,
+        folder: {
+          ...state.folder,
+          color: action.payload,
+        },
+        isTouched: true,
+      };
+    case 'setEmoticon': {
+      return {
+        ...state,
+        folder: {
+          ...state.folder,
+          emoticon: action.payload,
+        },
+        isTouched: true,
+      };
+    }
     case 'reset':
       return INITIAL_STATE;
     default:

@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useLayoutEffect, useRef, useState,
 } from '../../lib/teact/teact';
 import { addExtraClass, removeExtraClass } from '../../lib/teact/teact-dom';
@@ -10,7 +10,7 @@ import buildClassName from '../../util/buildClassName';
 import calcTextLineHeightAndCount from '../../util/element/calcTextLineHeightAndCount';
 
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 import usePrevDuringAnimation from '../../hooks/usePrevDuringAnimation';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 
@@ -33,15 +33,11 @@ const LINES_TO_SHOW = 3;
 function StoryCaption({
   story, isExpanded, className, onExpand, onFold,
 }: OwnProps) {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const contentRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const textRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const showMoreButtonRef = useRef<HTMLDivElement>(null);
+  const lang = useLang();
+  const ref = useRef<HTMLDivElement>();
+  const contentRef = useRef<HTMLDivElement>();
+  const textRef = useRef<HTMLDivElement>();
+  const showMoreButtonRef = useRef<HTMLDivElement>();
   const renderingStory = useCurrentOrPrev(story, true);
 
   const caption = renderingStory?.content.text;
@@ -69,21 +65,22 @@ function StoryCaption({
     canExpand, undefined, true, 'slow', true,
   );
 
+  // Setup gradient to clip caption before button
   useLayoutEffect(() => {
     requestMeasure(() => {
-      if (!showMoreButtonRef.current) {
+      const container = contentRef.current;
+      const button = showMoreButtonRef.current;
+      if (!container || !button) {
         return;
       }
-
-      const button = showMoreButtonRef.current;
 
       const { offsetWidth } = button;
 
       requestMutation(() => {
-        button.style.setProperty('--expand-button-width', `${offsetWidth}px`);
+        container.style.setProperty('--expand-button-width', `${offsetWidth}px`);
       });
     });
-  }, []);
+  }, [shouldRenderShowMore, lang]);
 
   useLayoutEffect(() => {
     requestForcedReflow(() => {
@@ -140,7 +137,7 @@ function StoryCaption({
               className={styles.forwardInfo}
             />
           )}
-          {renderingStory && (
+          {renderingStory && caption && (
             <div ref={textRef} className={styles.captionText}>
               <MessageText
                 messageOrStory={renderingStory}
@@ -157,7 +154,7 @@ function StoryCaption({
           className={buildClassName(styles.captionShowMore, transitionClassNames)}
           onClick={onExpand}
         >
-          {lang('Story.CaptionShowMore')}
+          {lang('ShowMore')}
         </div>
       )}
     </div>

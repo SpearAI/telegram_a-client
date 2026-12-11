@@ -1,29 +1,28 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo } from '../../../../lib/teact/teact';
+import { memo } from '../../../../lib/teact/teact';
+import { getActions } from '../../../../global';
 
 import { SettingsScreens } from '../../../../types';
 
-import { LOCAL_TGS_URLS } from '../../../common/helpers/animatedAssets';
+import { LOCAL_TGS_PREVIEW_URLS, LOCAL_TGS_URLS } from '../../../common/helpers/animatedAssets';
 import renderText from '../../../common/helpers/renderText';
 
 import useHistoryBack from '../../../../hooks/useHistoryBack';
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
 
 import AnimatedIconWithPreview from '../../../common/AnimatedIconWithPreview';
-import ListItem from '../../../ui/ListItem';
-
-import lockPreviewUrl from '../../../../assets/lock.png';
+import Island from '../../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../../gili/layout/Row';
 
 type OwnProps = {
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
-const SettingsTwoFaEnabled: FC<OwnProps> = ({
-  isActive, onReset, onScreenSelect,
-}) => {
-  const lang = useOldLang();
+const SettingsTwoFaEnabled = ({
+  isActive, onReset,
+}: OwnProps) => {
+  const { openSettingsScreen } = getActions();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -35,7 +34,7 @@ const SettingsTwoFaEnabled: FC<OwnProps> = ({
       <div className="settings-content-header no-border">
         <AnimatedIconWithPreview
           tgsUrl={LOCAL_TGS_URLS.Lock}
-          previewUrl={lockPreviewUrl}
+          previewUrl={LOCAL_TGS_PREVIEW_URLS.Lock}
           size={160}
           className="settings-content-icon"
         />
@@ -45,29 +44,26 @@ const SettingsTwoFaEnabled: FC<OwnProps> = ({
         </p>
       </div>
 
-      <div className="settings-item pt-0">
-        <ListItem
-          icon="edit"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.TwoFaChangePasswordCurrent)}
-        >
-          {lang('ChangePassword')}
-        </ListItem>
-        <ListItem
-          icon="password-off"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.TwoFaTurnOff)}
-        >
-          {lang('TurnPasswordOff')}
-        </ListItem>
-        <ListItem
-          icon="email"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.TwoFaRecoveryEmailCurrentPassword)}
-        >
-          {lang('SetRecoveryEmail')}
-        </ListItem>
-      </div>
+      <Island>
+        <Row
+          before={<RowIcon name="edit" />}
+          title={lang('ChangePassword')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaChangePasswordCurrent })}
+        />
+        <Row
+          before={<RowIcon name="lock-crossed" />}
+          title={lang('TurnPasswordOff')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaTurnOff })}
+        />
+        <Row
+          before={<RowIcon name="email" />}
+          title={lang('SetRecoveryEmail')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaRecoveryEmailCurrentPassword })}
+        />
+      </Island>
     </div>
   );
 };

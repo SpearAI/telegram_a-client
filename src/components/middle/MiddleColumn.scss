@@ -1,30 +1,44 @@
+@use '../../styles/mixins';
+
 #MiddleColumn {
-  display: flex;
-  justify-content: center;
-  height: 100%;
+  --app-slide-transition: var(--slide-transition);
+
   position: relative;
   z-index: 1;
-  min-width: 0;
 
-  @media (max-width: 600px) {
-    overflow: hidden;
+  display: flex;
+  justify-content: center;
+
+  min-width: 0;
+  height: 100%;
+
+  color: var(--color-text);
+
+  opacity: 0;
+
+  transition: opacity 0.3s ease;
+
+  &.ui-ready {
+    opacity: 1;
   }
 
   .messages-layout {
-    --slide-transition: 450ms cubic-bezier(0.25, 1, 0.5, 1);
+    --slide-transition: var(--top-stack-transition);
 
+    position: relative;
+
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     align-items: center;
+
     width: 100%;
     height: 100%;
-    position: relative;
-    overflow: hidden;
 
     > .Transition {
+      overflow: hidden;
       width: 100%;
       height: 100%;
-      overflow: hidden;
 
       > .Transition_slide {
         display: flex;
@@ -39,21 +53,12 @@
       transform: scaleX(1) translateX(0);
       transition: transform var(--select-transition), border-bottom-right-radius var(--select-transition);
 
-      &::before {
-        transform: scaleX(-1) translateX(0);
-        transition: transform var(--select-transition);
-      }
-
       body.no-message-composer-animations & {
-        &,
-        &::before {
-          transition: none !important;
-        }
+        transition: none !important;
       }
     }
 
-    .message-input-wrapper,
-    &::before {
+    .message-input-wrapper {
       opacity: 1;
       transition: opacity var(--select-transition);
 
@@ -63,13 +68,23 @@
     }
 
     > .Button {
-      opacity: 1;
-      transform: scale(1);
-      transition:
+      --composer-button-transition:
+        border-radius 0.15s,
         opacity var(--select-transition),
+        filter var(--select-transition),
         transform var(--select-transition),
-        background-color 0.15s,
-        color 0.15s;
+        background-color var(--message-color-transition-duration, 0.15s),
+        color var(--message-color-transition-duration, 0.15s);
+
+      transform: scale(1);
+      opacity: 1;
+      transition: var(--composer-button-transition);
+
+      // The paid "Send Stars" pill animates its width (see `main-button.paid` in `Composer.scss`)
+      &.main-button {
+        /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
+        transition: var(--composer-button-transition), width 0.25s ease-out;
+      }
 
       body.no-message-composer-animations & {
         transition: none !important;
@@ -87,91 +102,152 @@
       }
 
       .composer-wrapper {
-        transform: scaleX(var(--composer-hidden-scale, 1)) translateX(var(--composer-translate-x, 0));
         border-bottom-right-radius: var(--border-radius-messages);
-
-        &::before {
-          transform: scaleX(-1) translateX(200%);
-        }
       }
 
       #editable-message-text {
-        height: 3.5rem !important;
-
-        @media (max-width: 600px) {
-          height: 2.5rem !important;
-        }
+        height: var(--base-height) !important;
       }
 
-      .message-input-wrapper,
-      &::before {
+      .message-input-wrapper {
         opacity: 0;
       }
 
       > .Button {
-        opacity: 0 !important;
         transform: scale(0.5);
+        opacity: 0 !important;
+
+        // Disabled buttons keep the layered `!important` opacity of `.Button.disabled`, so they fade through a filter
+        &.disabled {
+          filter: opacity(0);
+        }
+      }
+    }
+  }
+
+  .Composer.is-chat-composer {
+    transform: scaleX(1) translateX(0);
+    transition: transform var(--select-transition), box-shadow var(--select-transition);
+
+    // The glass, shadow and content fade separately, as opacity on the composer would cut its glass off
+    // from the backdrop. The input and the buttons fade as in every composer.
+    &::after,
+    .effect-icon {
+      transition: opacity var(--select-transition);
+    }
+
+    body.no-message-composer-animations & {
+      &,
+      &::after,
+      .effect-icon {
+        transition: none !important;
+      }
+    }
+
+    .composer-wrapper {
+      transform: none;
+      transition: none;
+    }
+
+    &:not(.shown) {
+      transform: none;
+      box-shadow: none;
+
+      &::after,
+      .effect-icon {
+        opacity: 0;
+      }
+
+      // Suggestions typed into the hidden input stay hidden with it
+      > .rich-editor-tooltips-host {
+        visibility: hidden;
+      }
+
+      .composer-wrapper {
+        transform: none;
+      }
+
+      > .Button {
+        transform: none;
       }
     }
   }
 
   .messaging-disabled {
-    transform: scaleX(1);
-    transition: transform var(--select-transition);
+    &:not(.shown) {
+      pointer-events: none;
 
-    .messaging-disabled-inner span {
-      opacity: 1;
+      // The glass fades itself, as opacity on the wrapper would cut it off from the backdrop
+      .messaging-disabled-inner {
+        opacity: 0;
+      }
+    }
+
+    &-inner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      width: 100%;
+      min-height: var(--composer-height);
+      padding: 0.75rem;
+      border-radius: var(--composer-pill-radius);
+
+      color: var(--color-text-secondary);
+      text-align: center;
+
+      @include mixins.glass-fill;
+
       transition: opacity var(--select-transition);
 
       body.no-page-transitions & {
         transition: none !important;
       }
     }
-
-    body.no-page-transitions & {
-      transition: none !important;
-    }
-
-    &:not(.shown) {
-      transform: scaleX(var(--composer-hidden-scale, 1));
-      pointer-events: none;
-
-      .messaging-disabled-inner span {
-        opacity: 0;
-      }
-    }
-
-    &-inner {
-      width: 100%;
-      padding: 1rem;
-      border-radius: var(--border-radius-messages);
-      background: var(--color-background);
-      color: var(--color-text-secondary);
-      text-align: center;
-      box-shadow: 0 1px 2px var(--color-default-shadow);
-    }
   }
 
   .middle-column-footer {
+    --base-height: var(--composer-height);
+    --footer-side-inset: 1rem;
+
+    position: absolute;
+    z-index: var(--z-middle-footer);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    transform: translate3d(0, 0, 0);
+
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+
     width: 100%;
     max-width: var(--messages-container-width);
-    padding: 0 1rem;
-    position: relative;
-    display: flex;
-    align-items: flex-end;
-    z-index: var(--z-middle-footer);
+    height: calc-size(auto, size);
+    margin: 0 auto;
+    padding: 0 var(--footer-side-inset);
 
-    transform: translate3d(0, 0, 0);
     /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
-    transition: top 200ms, transform var(--layer-transition);
+    transition: height var(--layer-transition), transform var(--layer-transition);
 
     body.no-page-transitions & {
       transition: none !important;
     }
 
     body.no-right-column-animations & {
-      /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
-      transition: top 200ms !important;
+      transition: none !important;
+    }
+
+    &:not(.no-composer) {
+      padding-bottom: 0;
+
+      @media (max-width: 600px) {
+        padding-bottom: env(safe-area-inset-bottom);
+
+        body.keyboard-visible & {
+          padding-bottom: 0;
+        }
+      }
     }
 
     @media (min-width: 1276px) {
@@ -183,170 +259,45 @@
     }
 
     @media (max-width: 600px) {
-      padding: 0 0.5rem;
+      --footer-side-inset: 0.5rem;
 
-      body.is-symbol-menu-open & {
+      body.has-symbol-menu-shift & {
         transform: translate3d(0, calc(-1 * (var(--symbol-menu-height))), 0);
       }
     }
+  }
 
-    &:not(.no-composer) {
-      padding-bottom: 0;
-      top: 0;
-
-      @media (max-width: 600px) {
-        padding-bottom: env(safe-area-inset-bottom);
-
-        body.keyboard-visible & {
-          top: env(safe-area-inset-bottom);
-        }
-      }
-    }
-
-    &::before {
-      content: "";
-      position: absolute;
-      top: -0.5625rem;
-      left: 0;
-      right: 0;
-      height: 1px;
-      background:
-        linear-gradient(
-          90deg,
-          rgba(255, 255, 255, 0) 0%,
-          rgba(255, 255, 255, 0.4) 2%,
-          rgba(255, 255, 255, 0.4) 98%,
-          rgba(255, 255, 255, 0) 100%
-        );
-      opacity: 0;
-      transition: opacity 350ms ease;
-
-      @media (max-width: 600px) {
-        left: -2%;
-        right: -2%;
-      }
-    }
-
-    &.with-notch::before {
-      opacity: 1;
-    }
-
-    html.theme-dark &::before {
-      background:
-        linear-gradient(
-          90deg,
-          rgba(127, 127, 127, 0) 0%,
-          rgba(127, 127, 127, 0.4) 2%,
-          rgba(127, 127, 127, 0.4) 98%,
-          rgba(127, 127, 127, 0) 100%
-        );
-    }
+  @media (max-width: 600px) {
+    overflow: hidden;
   }
 }
 
 /* Common styles for message list fade-out shadow */
 .Composer,
-.MessageSelectToolbar,
 .messaging-disabled {
-  margin-bottom: 1.25rem;
+  margin-bottom: var(--composer-bottom-gap);
 
   @media (max-width: 600px) {
-    margin-bottom: 0.5rem;
+    margin-bottom: var(--composer-bottom-gap-mobile);
   }
 }
 
 .Composer,
-.MessageSelectToolbar,
-.composer-button,
 .messaging-disabled {
-  width: 100%;
-  display: flex;
-  justify-content: center;
   position: relative;
-}
-
-.MessageSelectToolbar-inner,
-.composer-button,
-.messaging-disabled {
-  .mask-image-disabled & {
-    box-shadow: 0 0.25rem 0.5rem 0.125rem var(--color-default-shadow);
-    border-radius: var(--border-radius-messages);
-  }
-}
-
-.middle-column-footer-button-container {
-  width: 100%;
   display: flex;
   justify-content: center;
-  position: absolute;
-  padding-bottom: 1.25rem;
-
-  .unpin-all-button {
-    text-transform: capitalize;
-    color: var(--color-primary);
-
-    @media (hover: hover) {
-      &:hover {
-        .icon-unpin {
-          color: var(--color-white);
-        }
-      }
-    }
-
-    @media (max-width: 600px) {
-      &:active,
-      &:focus {
-        .icon-unpin {
-          color: var(--color-white);
-        }
-      }
-    }
-
-    .icon-unpin {
-      margin-inline-start: -0.4375rem;
-      margin-inline-end: 0.75rem;
-      color: var(--color-text-secondary);
-      font-size: 1.5rem;
-      transition: color 0.15s;
-    }
-  }
-
-  .composer-button {
-    height: 3.5rem;
-    transform: scaleX(1);
-    transition: transform var(--select-transition), background-color 0.15s, color 0.15s;
-    color: var(--color-primary);
-
-    .select-mode-active + .middle-column-footer & {
-      box-shadow: none;
-      transform: scaleX(var(--unpin-hidden-scale));
-    }
-
-    @media (max-width: 600px) {
-      height: 2.5rem;
-    }
-  }
-
-  .open-chat-button {
-    color: var(--color-primary);
-  }
-
-  @media (max-width: 600px) {
-    margin-left: -0.5rem;
-    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
-  }
-
-  .mask-image-disabled &::before {
-    background: unset;
-  }
+  width: 100%;
 }
 
 .resize-handle {
-  position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  width: 0.25rem;
-  z-index: var(--z-resize-handle);
   cursor: ew-resize;
+
+  position: absolute;
+  z-index: var(--z-resize-handle);
+  top: 0;
+  bottom: 0;
+  left: -0.25rem;
+
+  width: 0.5rem;
 }

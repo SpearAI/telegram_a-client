@@ -1,19 +1,21 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useEffect } from '../../lib/teact/teact';
+import { memo, useEffect } from '../../lib/teact/teact';
 
+import { ALL_FOLDER_ID } from '../../config';
 import { updateAppBadge } from '../../util/appBadge';
-import { getAllNotificationsCount } from '../../util/folderManager';
-import { formatIntegerCompact } from '../../util/textFormat';
+import { formatIntegerCompact } from '../../util/text/textFormat';
 
 import { useFolderManagerForUnreadCounters } from '../../hooks/useFolderManager';
+import useLang from '../../hooks/useLang';
 
 interface OwnProps {
   isForAppBadge?: boolean;
 }
 
-const UnreadCounter: FC<OwnProps> = ({ isForAppBadge }) => {
-  useFolderManagerForUnreadCounters();
-  const unreadNotificationsCount = getAllNotificationsCount();
+const UnreadCounter = ({ isForAppBadge }: OwnProps) => {
+  const unreadCounters = useFolderManagerForUnreadCounters();
+  const unreadNotificationsCount = unreadCounters[ALL_FOLDER_ID]?.notificationsCount || 0;
+
+  const lang = useLang();
 
   useEffect(() => {
     if (isForAppBadge) {
@@ -26,7 +28,7 @@ const UnreadCounter: FC<OwnProps> = ({ isForAppBadge }) => {
   }
 
   return (
-    <div className="unread-count active">{formatIntegerCompact(unreadNotificationsCount)}</div>
+    <div className="unread-count active">{formatIntegerCompact(lang, unreadNotificationsCount)}</div>
   );
 };
 

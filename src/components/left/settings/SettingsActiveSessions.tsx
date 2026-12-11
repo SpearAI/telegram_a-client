@@ -1,57 +1,52 @@
-/* eslint-disable react/jsx-no-bind */
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiSession } from '../../../api/types';
+import type { GlobalState } from '../../../global/types';
 
-import { formatPastTimeShort } from '../../../util/dates/dateFormat';
-import getSessionIcon from './helpers/getSessionIcon';
+import { formatCompactTimestamp, secondsToDate } from '../../../util/localization/dateFormat';
+import getSessionIcon, { DEVICE_BACKDROP } from './helpers/getSessionIcon';
+import { getSessionAppInfo, getSessionLocation } from './helpers/sessionInfo';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
-import ConfirmDialog from '../../ui/ConfirmDialog';
-import ListItem from '../../ui/ListItem';
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import ContextMenuRow from '../../gili/templates/ContextMenuRow';
 import RadioGroup from '../../ui/RadioGroup';
 import SettingsActiveSession from './SettingsActiveSession';
 
-import './SettingsActiveSessions.scss';
+import styles from './SettingsActiveSessions.module.scss';
 
 type OwnProps = {
   isActive?: boolean;
   onReset: () => void;
 };
 
-type StateProps = {
-  byHash: Record<string, ApiSession>;
-  orderedHashes: string[];
-  ttlDays?: number;
-};
+type StateProps = GlobalState['activeSessions'];
 
-const SettingsActiveSessions: FC<OwnProps & StateProps> = ({
+const SettingsActiveSessions = ({
   isActive,
   onReset,
   byHash,
   orderedHashes,
   ttlDays,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     terminateAuthorization,
-    terminateAllAuthorizations,
     changeSessionTtl,
+    openSettingsConfirmation,
   } = getActions();
 
-  const lang = useOldLang();
-  const [isConfirmTerminateAllDialogOpen, openConfirmTerminateAllDialog, closeConfirmTerminateAllDialog] = useFlag();
+  const lang = useLang();
   const [openedSessionHash, setOpenedSessionHash] = useState<string | undefined>();
   const [isModalOpen, openModal, closeModal] = useFlag();
 
   const autoTerminateValue = useMemo(() => {
-    // eslint-disable-next-line max-len
     // https://github.com/DrKLO/Telegram/blob/96dce2c9aabc33b87db61d830aa087b6b03fe397/TMessagesProj/src/main/java/org/telegram/ui/SessionsActivity.java#L195
     if (ttlDays === undefined) {
       return undefined;
@@ -82,21 +77,21 @@ const SettingsActiveSessions: FC<OwnProps & StateProps> = ({
 
   const AUTO_TERMINATE_OPTIONS = useMemo(() => {
     const options = [{
-      label: lang('Weeks', 1, 'i'),
+      label: lang('Weeks', { count: 1 }, { pluralValue: 1 }),
       value: '7',
     }, {
-      label: lang('Months', 1, 'i'),
+      label: lang('Months', { count: 1 }, { pluralValue: 1 }),
       value: '30',
     }, {
-      label: lang('Months', 3, 'i'),
+      label: lang('Months', { count: 3 }, { pluralValue: 3 }),
       value: '90',
     }, {
-      label: lang('Months', 6, 'i'),
+      label: lang('Months', { count: 6 }, { pluralValue: 6 }),
       value: '183',
     }];
     if (ttlDays && ttlDays >= 365) {
       options.push({
-        label: lang('Years', 1, 'i'),
+        label: lang('Years', { count: 1 }, { pluralValue: 1 }),
         value: '365',
       });
     }
@@ -106,11 +101,6 @@ const SettingsActiveSessions: FC<OwnProps & StateProps> = ({
   const handleTerminateSessionClick = useCallback((hash: string) => {
     terminateAuthorization({ hash });
   }, [terminateAuthorization]);
-
-  const handleTerminateAllSessions = useCallback(() => {
-    closeConfirmTerminateAllDialog();
-    terminateAllAuthorizations();
-  }, [closeConfirmTerminateAllDialog, terminateAllAuthorizations]);
 
   const handleOpenSessionModal = useCallback((hash: string) => {
     setOpenedSessionHash(hash);
@@ -143,124 +133,124 @@ const SettingsActiveSessions: FC<OwnProps & StateProps> = ({
   });
 
   function renderCurrentSession(session: ApiSession) {
+    const { icon, color } = DEVICE_BACKDROP[getSessionIcon(session)];
+
     return (
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('AuthSessions.CurrentSession')}
-        </h4>
+      <>
+        <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+          {lang('AuthSessionsCurrentSession')}
+        </IslandTitle>
+        <Island>
+          <Row
+            before={<RowIcon name={icon} color={color} />}
+            title={session.deviceModel}
+            titleDir="auto"
+            subtitle={(
+              <>
+                <span className={styles.sessionInfo}>{getSessionAppInfo(session)}</span>
+                <span className={styles.sessionPlace}>{`${session.ip} - ${getSessionLocation(session)}`}</span>
+              </>
+            )}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconCompact}
+            isInactive
+          />
 
-        <ListItem narrow inactive icon={`device-${getSessionIcon(session)}`} iconClassName="icon-device">
-          <div className="multiline-menu-item full-size" dir="auto">
-            <span className="title" dir="auto">{session.deviceModel}</span>
-            <span className="subtitle black tight">
-              {session.appName} {session.appVersion}, {session.platform} {session.systemVersion}
-            </span>
-            <span className="subtitle">{session.ip} - {getLocation(session)}</span>
-          </div>
-        </ListItem>
-
-        {hasOtherSessions && (
-          <ListItem
-            className="destructive mb-0 no-icon"
-            icon="stop"
-            ripple
-            narrow
-            onClick={openConfirmTerminateAllDialog}
-          >
-            {lang('TerminateAllSessions')}
-          </ListItem>
-        )}
-      </div>
+          {hasOtherSessions && (
+            <Row
+              before={<RowIcon name="stop" className={styles.terminateAllIcon} />}
+              title={lang('TerminateAllSessions')}
+              dividerInset={RowDividerInset.Edge}
+              tone="destructive"
+              ripple
+              onClick={() => openSettingsConfirmation({ confirmation: 'terminateAllSessions' })}
+            />
+          )}
+        </Island>
+      </>
     );
   }
 
   function renderOtherSessions(sessionHashes: string[]) {
     return (
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
+      <>
+        <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
           {lang('OtherSessions')}
-        </h4>
-
-        {sessionHashes.map(renderSession)}
-      </div>
+        </IslandTitle>
+        <Island>
+          {sessionHashes.map(renderSession)}
+        </Island>
+      </>
     );
   }
 
   function renderAutoTerminate() {
     return (
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
+      <>
+        <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
           {lang('TerminateOldSessionHeader')}
-        </h4>
-
-        <p className="settings-item-description-larger">{lang('IfInactiveFor')}</p>
-        <RadioGroup
-          name="session_ttl"
-          options={AUTO_TERMINATE_OPTIONS}
-          selected={autoTerminateValue}
-          onChange={handleChangeSessionTtl}
-        />
-      </div>
+        </IslandTitle>
+        <Island>
+          <p className="settings-item-description-larger">{lang('IfInactiveFor')}</p>
+          <RadioGroup
+            name="session_ttl"
+            options={AUTO_TERMINATE_OPTIONS}
+            selected={autoTerminateValue}
+            onChange={handleChangeSessionTtl}
+          />
+        </Island>
+      </>
     );
   }
 
   function renderSession(sessionHash: string) {
     const session = byHash[sessionHash];
+    const { icon, color } = DEVICE_BACKDROP[getSessionIcon(session)];
 
     return (
-      <ListItem
+      <ContextMenuRow
         key={session.hash}
+        before={<RowIcon name={icon} color={color} />}
+        title={(
+          <>
+            {session.deviceModel}
+            <span className="date">{formatCompactTimestamp(lang, secondsToDate(session.dateActive))}</span>
+          </>
+        )}
+        titleClassName="title-with-date"
+        titleDir="auto"
+        subtitle={(
+          <>
+            <span className={styles.sessionInfo}>{getSessionAppInfo(session)}</span>
+            <span className={styles.sessionPlace}>{`${session.ip} ${getSessionLocation(session)}`}</span>
+          </>
+        )}
+        subtitleDir="auto"
+        dividerInset={RowDividerInset.IconCompact}
         ripple
-        narrow
         contextActions={[{
-          title: 'Terminate',
+          title: lang('SessionTerminate'),
           icon: 'stop',
           destructive: true,
           handler: () => {
             handleTerminateSessionClick(session.hash);
           },
         }]}
-        icon={`device-${getSessionIcon(session)}`}
-        iconClassName="icon-device"
         onClick={() => { handleOpenSessionModal(session.hash); }}
-      >
-        <div className="multiline-menu-item full-size" dir="auto">
-          <span className="date">{formatPastTimeShort(lang, session.dateActive * 1000)}</span>
-          <span className="title">{session.deviceModel}</span>
-          <span className="subtitle black tight">
-            {session.appName} {session.appVersion}, {session.platform} {session.systemVersion}
-          </span>
-          <span className="subtitle">{session.ip} {getLocation(session)}</span>
-        </div>
-      </ListItem>
+      />
     );
   }
 
   return (
-    <div className="settings-content custom-scroll SettingsActiveSessions">
+    <div className="settings-content custom-scroll">
       {currentSession && renderCurrentSession(currentSession)}
       {hasOtherSessions && renderOtherSessions(otherSessionHashes)}
       {renderAutoTerminate()}
-      {hasOtherSessions && (
-        <ConfirmDialog
-          isOpen={isConfirmTerminateAllDialogOpen}
-          onClose={closeConfirmTerminateAllDialog}
-          text={lang('AreYouSureSessions')}
-          confirmLabel={lang('TerminateAllSessions')}
-          confirmHandler={handleTerminateAllSessions}
-          confirmIsDestructive
-          areButtonsInColumn
-        />
-      )}
       <SettingsActiveSession isOpen={isModalOpen} hash={openedSessionHash} onClose={handleCloseSessionModal} />
     </div>
   );
 };
 
-function getLocation(session: ApiSession) {
-  return [session.region, session.country].filter(Boolean).join(', ');
-}
-
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => global.activeSessions,
+  (global): Complete<StateProps> => global.activeSessions as Complete<StateProps>,
 )(SettingsActiveSessions));

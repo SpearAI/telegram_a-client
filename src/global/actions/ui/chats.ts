@@ -1,18 +1,39 @@
-import type { ActionReturnType } from '../../types';
+import type { ProfileTabType } from '../../../types';
+import type { ActionReturnType, GlobalState } from '../../types';
 import { MAIN_THREAD_ID } from '../../../api/types';
 
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { createMessageHashUrl } from '../../../util/routing';
-import { IS_ELECTRON } from '../../../util/windowEnvironment';
-import { addActionHandler, setGlobal } from '../../index';
+import { addActionHandler, execAfterActions, getGlobal, setGlobal } from '../../index';
 import {
   closeMiddleSearch,
-  exitMessageSelectMode, replaceTabThreadParam, updateCurrentMessageList, updateRequestedChatTranslation,
+  exitMessageSelectMode,
+  updateChatTranslationTone,
+  updateCurrentMessageList,
+  updateMessageTranslationTone,
+  updateRequestedChatTranslation,
 } from '../../reducers';
 import { updateTabState } from '../../reducers/tabs';
+import { replaceTabThreadParam } from '../../reducers/threads';
 import {
-  selectChat, selectCurrentMessageList, selectTabState,
+  selectCanOpenMessageList, selectChat, selectCurrentMessageList, selectTabState,
 } from '../../selectors';
+
+addActionHandler('openDeleteMemberModal', (global, actions, payload): ActionReturnType => {
+  const { chatId, peerId, tabId = getCurrentTabId() } = payload;
+
+  return updateTabState(global, {
+    deleteMemberModal: { chatId, peerId },
+  }, tabId);
+});
+
+addActionHandler('closeDeleteMemberModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  return updateTabState(global, {
+    deleteMemberModal: undefined,
+  }, tabId);
+});
 
 addActionHandler('processOpenChatOrThread', (global, actions, payload): ActionReturnType => {
   const {
@@ -35,6 +56,7 @@ addActionHandler('processOpenChatOrThread', (global, actions, payload): ActionRe
   const currentMessageList = selectCurrentMessageList(global, tabId);
 
   const tabState = selectTabState(global, tabId);
+  if (!selectCanOpenMessageList(global, chatId, threadId, type, tabId)) return;
   if (tabState.premiumModal?.promo && tabState.premiumModal?.isOpen) {
     global = updateTabState(global, {
       premiumModal: {
@@ -47,8 +69,9 @@ addActionHandler('processOpenChatOrThread', (global, actions, payload): ActionRe
 
   actions.closeStoryViewer({ tabId });
   actions.closeStarsBalanceModal({ tabId });
-  actions.closeStarsBalanceModal({ tabId });
   actions.closeStarsTransactionModal({ tabId });
+  actions.closeGiftInfoModal({ tabId });
+  actions.closeGiftAuctionModal({ tabId });
 
   if (!currentMessageList || (
     currentMessageList.chatId !== chatId
@@ -77,6 +100,10 @@ addActionHandler('processOpenChatOrThread', (global, actions, payload): ActionRe
         forwardMessages: {},
         isShareMessageModalShown: false,
       }),
+      // Reset chat info state for new chat
+      chatInfo: {
+        isOpen: tabState.chatInfo.isOpen,
+      },
     }, tabId);
   }
 
@@ -100,15 +127,15 @@ addActionHandler('openChatInNewTab', (global, actions, payload): ActionReturnTyp
 
   const hashUrl = createMessageHashUrl(chatId, 'thread', threadId);
 
-  if (IS_ELECTRON) {
-    window.electron!.openNewWindow(hashUrl);
-  } else {
-    window.open(hashUrl, '_blank');
-  }
+  window.open(hashUrl, '_blank');
 });
 
 addActionHandler('openPreviousChat', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
+  if (selectTabState(global, tabId).richMediaUploadBlockingCount) {
+    return;
+  }
+
   actions.updatePageTitle({ tabId });
   /* <-- NREACH CODE START --> */
   return updateCurrentMessageList(global, undefined, undefined, undefined, true, undefined, tabId);
@@ -116,37 +143,76 @@ addActionHandler('openPreviousChat', (global, actions, payload): ActionReturnTyp
 });
 
 addActionHandler('openChatWithInfo', (global, actions, payload): ActionReturnType => {
-  const { profileTab, forceScrollProfileTab = false, tabId = getCurrentTabId() } = payload;
+  const { profileTab, forceScrollProfileTab, isOwnProfile, tabId = getCurrentTabId(), ...rest } = payload;
+  if (!selectCanOpenMessageList(global, rest.id, MAIN_THREAD_ID, rest.type, tabId)) return;
 
-  global = updateTabState(global, {
-    ...selectTabState(global, tabId),
-    isChatInfoShown: true,
-    nextProfileTab: profileTab,
-    forceScrollProfileTab,
-  }, tabId);
-  global = { ...global, lastIsChatInfoShown: true };
-  setGlobal(global);
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  const isSameMessageList = currentMessageList?.chatId === rest.id
+    && currentMessageList?.threadId === MAIN_THREAD_ID
+    && currentMessageList?.type === (rest.type || 'thread');
 
-  actions.openChat({ ...payload, tabId });
+  processChatInfoState({ global, isSameMessageList, profileTab, forceScrollProfileTab, isOwnProfile, tabId });
+
+  actions.openChat({ ...rest, tabId });
 });
 
 addActionHandler('openThreadWithInfo', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload;
+  const { profileTab, forceScrollProfileTab, isOwnProfile, tabId = getCurrentTabId(), ...rest } = payload;
+  if (!selectCanOpenMessageList(global, rest.chatId, rest.threadId, rest.type, tabId)) return;
 
-  global = updateTabState(global, {
-    ...selectTabState(global, tabId),
-    isChatInfoShown: true,
-  }, tabId);
-  global = { ...global, lastIsChatInfoShown: true };
-  setGlobal(global);
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  const isSameMessageList = currentMessageList?.chatId === rest.chatId
+    && currentMessageList?.threadId === rest.threadId
+    && currentMessageList?.type === (rest.type || 'thread');
 
-  actions.openThread({ ...payload, tabId });
+  processChatInfoState({ global, isSameMessageList, profileTab, forceScrollProfileTab, isOwnProfile, tabId });
+
+  actions.openThread({ ...rest, tabId });
 });
+
+function processChatInfoState<T extends GlobalState>({
+  global,
+  isSameMessageList,
+  profileTab,
+  forceScrollProfileTab,
+  isOwnProfile,
+  tabId,
+}: {
+  global: T;
+  isSameMessageList: boolean;
+  profileTab?: ProfileTabType;
+  forceScrollProfileTab?: boolean;
+  isOwnProfile?: boolean;
+  tabId: number;
+}) {
+  const currentChatInfo = selectTabState(global, tabId).chatInfo;
+
+  const newProfileTab = profileTab ?? (isSameMessageList ? currentChatInfo.profileTab : undefined);
+  const newForceScrollProfileTab = forceScrollProfileTab
+    ?? (isSameMessageList ? currentChatInfo.forceScrollProfileTab : undefined);
+  const newIsOwnProfile = isOwnProfile ?? (isSameMessageList ? currentChatInfo.isOwnProfile : undefined);
+
+  execAfterActions(() => {
+    global = getGlobal();
+    global = updateTabState(global, {
+      ...selectTabState(global, tabId),
+      chatInfo: {
+        isOpen: true,
+        profileTab: newProfileTab,
+        forceScrollProfileTab: newForceScrollProfileTab,
+        isOwnProfile: newIsOwnProfile,
+      },
+    }, tabId);
+    global = { ...global, lastIsChatInfoShown: true };
+    setGlobal(global);
+  });
+}
 
 addActionHandler('openChatWithDraft', (global, actions, payload): ActionReturnType => {
   const {
     chatId, text, threadId = MAIN_THREAD_ID, files, filter, tabId = getCurrentTabId(),
   } = payload;
+  if (selectTabState(global, tabId).richMediaUploadBlockingCount) return;
 
   if (chatId) {
     actions.openThread({ chatId, threadId, tabId });
@@ -196,6 +262,17 @@ addActionHandler('openNextChat', (global, actions, payload): ActionReturnType =>
   actions.openChat({ id: nextId, shouldReplaceHistory: true, tabId });
 });
 
+addActionHandler('toggleChatFolderUnreadOnly', (global, actions, payload): ActionReturnType => {
+  const { folderId, tabId = getCurrentTabId() } = payload;
+  const { unreadOnlyFolderIds = [] } = selectTabState(global, tabId);
+
+  return updateTabState(global, {
+    unreadOnlyFolderIds: unreadOnlyFolderIds.includes(folderId)
+      ? unreadOnlyFolderIds.filter((id) => id !== folderId)
+      : [...unreadOnlyFolderIds, folderId],
+  }, tabId);
+});
+
 addActionHandler('closeDeleteChatFolderModal', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
   return updateTabState(global, {
@@ -212,7 +289,20 @@ addActionHandler('closeChatlistModal', (global, actions, payload): ActionReturnT
 
 addActionHandler('requestChatTranslation', (global, actions, payload): ActionReturnType => {
   const { chatId, toLanguageCode, tabId = getCurrentTabId() } = payload;
-  return updateRequestedChatTranslation(global, chatId, toLanguageCode, tabId);
+  const tabState = selectTabState(global, tabId);
+  const existingTone = tabState.requestedTranslations.byChatId[chatId]?.tone;
+  const tone = existingTone || global.settings.byKey.translationTone;
+  return updateRequestedChatTranslation(global, chatId, toLanguageCode, tone, tabId);
+});
+
+addActionHandler('setChatTranslationTone', (global, actions, payload): ActionReturnType => {
+  const { chatId, tone, tabId = getCurrentTabId() } = payload;
+  return updateChatTranslationTone(global, chatId, tone, tabId);
+});
+
+addActionHandler('setMessageTranslationTone', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId, tone, tabId = getCurrentTabId() } = payload;
+  return updateMessageTranslationTone(global, chatId, messageId, tone, tabId);
 });
 
 addActionHandler('closeChatInviteModal', (global, actions, payload): ActionReturnType => {

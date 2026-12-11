@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo } from '../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import type {
@@ -6,12 +6,13 @@ import type {
 } from '../../api/types';
 import type { StoryViewerOrigin } from '../../types';
 
-import { getSenderTitle, getStoryMediaHash } from '../../global/helpers';
+import { getStoryMediaHash } from '../../global/helpers';
+import { getPeerTitle } from '../../global/helpers/peers';
 import { selectTabState } from '../../global/selectors';
 import renderText from '../common/helpers/renderText';
 
+import useLang from '../../hooks/useLang';
 import useMedia from '../../hooks/useMedia';
-import useOldLang from '../../hooks/useOldLang';
 
 import Avatar from '../common/Avatar';
 import MediaAreaOverlay from './mediaArea/MediaAreaOverlay';
@@ -33,7 +34,7 @@ function StoryPreview({
   peer, peerStories, lastViewedId, storyIdsForViewer, origin,
 }: OwnProps & StateProps) {
   const { openStoryViewer, loadPeerSkippedStories } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const story = useMemo<ApiTypeStory | undefined>(() => {
     if (!peerStories) {
@@ -86,17 +87,17 @@ function StoryPreview({
             withStory
             storyViewerMode="disabled"
           />
-          <div className={styles.name}>{renderText(getSenderTitle(lang, peer) || '')}</div>
+          <div className={styles.name}>{renderText(getPeerTitle(lang, peer) || '')}</div>
         </div>
       </div>
     </div>
   );
 }
 
-export default memo(withGlobal<OwnProps>((global, { peer }): StateProps => {
+export default memo(withGlobal<OwnProps>((global, { peer }): Complete<StateProps> => {
   const {
     storyViewer: {
-      lastViewedByPeerIds,
+      lastViewedByPeerId: lastViewedByPeerIds,
       origin,
       storyList,
     },

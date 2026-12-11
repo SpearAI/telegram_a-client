@@ -1,3 +1,4 @@
+import { setExtraStyles } from '@teact/teact-dom';
 import { beginHeavyAnimation } from '../lib/teact/teact';
 import { getGlobal } from '../global';
 
@@ -12,22 +13,38 @@ import {
 } from '../config';
 import { requestMeasure, requestMutation } from '../lib/fasterdom/fasterdom';
 import { selectCanAnimateInterface } from '../global/selectors';
+import { IS_ANDROID } from './browser/windowEnvironment';
+import getOffsetToContainer from './visibility/getOffsetToContainer';
 import { animateSingle, cancelSingleAnimation } from './animation';
-import { IS_ANDROID } from './windowEnvironment';
 
-type Params = Parameters<typeof createMutateFunction>;
+export type AnimateScrollArgs = {
+  container: HTMLElement;
+  element: HTMLElement;
+  // Part of `element` to scroll to, e.g. a quote inside a message
+  range?: Range;
+  position: ScrollTargetPosition;
+  margin?: number;
+  topReserve?: number;
+  bottomReserve?: number;
+  maxDistance?: number;
+  forceDirection?: FocusDirection;
+  forceDuration?: number;
+  forceNormalContainerHeight?: boolean;
+  shouldReturnMutationFn?: boolean;
+  noHeavyAnimation?: boolean;
+  noEndShift?: boolean;
+};
 
 let isAnimating = false;
-let currentArgs: Parameters<typeof createMutateFunction> | undefined;
+let currentArgs: AnimateScrollArgs | undefined;
+let activeArgs: AnimateScrollArgs | undefined;
 let onHeavyAnimationEnd: NoneToVoidFunction | undefined;
 
-export default function animateScroll(...args: Params | [...Params, boolean]) {
-  currentArgs = args.slice(0, 8) as Params;
+export default function animateScroll(args: AnimateScrollArgs) {
+  currentArgs = args;
+  const mutate = createMutateFunction(args);
 
-  const mutate = createMutateFunction(...currentArgs);
-
-  const shouldReturnMutationFn = args[8];
-  if (shouldReturnMutationFn) {
+  if (args.shouldReturnMutationFn) {
     return mutate;
   }
 
@@ -35,28 +52,57 @@ export default function animateScroll(...args: Params | [...Params, boolean]) {
   return undefined;
 }
 
+export function shiftCurrentScrollAnimationEnd(container: HTMLElement, delta: number) {
+  if (
+    !isAnimating || activeArgs?.container !== container || activeArgs.position !== 'end' || activeArgs.noEndShift
+  ) {
+    return false;
+  }
+
+  activeArgs.margin = (activeArgs.margin || 0) + delta;
+  return true;
+}
+
 export function restartCurrentScrollAnimation() {
-  if (!isAnimating) {
+  if (!isAnimating || !activeArgs) {
     return;
   }
 
-  cancelSingleAnimation();
+  const args = activeArgs;
 
   requestMeasure(() => {
-    requestMutation(createMutateFunction(...currentArgs!));
+    if (!isAnimating || activeArgs !== args) {
+      return;
+    }
+
+    cancelSingleAnimation();
+    const mutate = createMutateFunction(args);
+    requestMutation(() => {
+      if (activeArgs !== args) {
+        return;
+      }
+      mutate();
+    });
   });
 }
 
-function createMutateFunction(
-  container: HTMLElement,
-  element: HTMLElement,
-  position: ScrollTargetPosition,
-  margin = 0,
-  maxDistance = SCROLL_MAX_DISTANCE,
-  forceDirection?: FocusDirection,
-  forceDuration?: number,
-  forceNormalContainerHeight?: boolean,
-) {
+function createMutateFunction(args: AnimateScrollArgs) {
+  const {
+    container,
+    element,
+    range,
+    position,
+    margin = 0,
+    topReserve = 0,
+    bottomReserve = 0,
+    maxDistance = SCROLL_MAX_DISTANCE,
+    forceDirection,
+    forceNormalContainerHeight,
+    noHeavyAnimation,
+  } = args;
+
+  let forceDuration = args.forceDuration;
+
   if (
     forceDirection === FocusDirection.Static
     || !selectCanAnimateInterface(getGlobal())
@@ -64,8 +110,16 @@ function createMutateFunction(
     forceDuration = 0;
   }
 
-  const { offsetTop: elementTop, offsetHeight: elementHeight } = element;
-  const { scrollTop: currentScrollTop, offsetHeight: containerHeight, scrollHeight } = container;
+  const { scrollTop: currentScrollTop, clientHeight: containerHeight, scrollHeight } = container;
+  let elementHeight = element.offsetHeight;
+  let elementTop = getOffsetToContainer(element, container).top;
+  if (range) {
+    // Ancestor transforms affect both rects equally, keeping the offset consistent with `getOffsetToContainer`
+    const rangeRect = range.getBoundingClientRect();
+    elementTop += rangeRect.top - element.getBoundingClientRect().top;
+    elementHeight = rangeRect.height;
+  }
+
   const targetContainerHeight = forceNormalContainerHeight && container.dataset.normalHeight
     ? Number(container.dataset.normalHeight)
     : containerHeight;
@@ -81,11 +135,13 @@ function createMutateFunction(
     // 'nearest' is not supported yet
     case 'nearest':
     case 'center':
-    case 'centerOrTop':
-      scrollTo = elementHeight < targetContainerHeight
-        ? (elementTop + elementHeight / 2 - targetContainerHeight / 2)
+    case 'centerOrTop': {
+      const visibleHeight = Math.max(0, targetContainerHeight - topReserve - bottomReserve);
+      scrollTo = elementHeight < visibleHeight
+        ? (elementTop + elementHeight / 2 - topReserve - visibleHeight / 2)
         : (elementTop - margin);
       break;
+    }
   }
 
   const scrollFrom = calculateScrollFrom(container, scrollTo, maxDistance, forceDirection);
@@ -107,6 +163,15 @@ function createMutateFunction(
         container.scrollTop = scrollFrom;
       }
 
+      if (isAnimating && activeArgs?.container === container) {
+        cancelSingleAnimation();
+        isAnimating = false;
+        currentArgs = undefined;
+        releaseAnimatingContainer(container);
+        onHeavyAnimationEnd?.();
+        onHeavyAnimationEnd = undefined;
+      }
+
       return;
     }
 
@@ -124,23 +189,39 @@ function createMutateFunction(
     );
     const startAt = Date.now();
 
+    const activeContainer = activeArgs?.container;
+    if (activeContainer && activeContainer !== container) {
+      // The superseded animation's loop is cancelled by `animateSingle` below and never
+      // runs its own cleanup — restore that container's snap before taking over
+      setExtraStyles(activeContainer, {
+        scrollSnapType: '',
+      });
+    }
+
     isAnimating = true;
+    activeArgs = args;
+
+    setExtraStyles(container, {
+      scrollSnapType: 'none',
+    });
 
     const prevOnHeavyAnimationEnd = onHeavyAnimationEnd;
-    onHeavyAnimationEnd = beginHeavyAnimation(undefined, true);
+    onHeavyAnimationEnd = noHeavyAnimation ? undefined : beginHeavyAnimation(undefined, true);
     prevOnHeavyAnimationEnd?.();
 
     animateSingle(() => {
       const t = Math.min((Date.now() - startAt) / duration, 1);
       const currentPath = path * (1 - transition(t));
-      const newScrollTop = Math.round(target - currentPath);
+      const shiftedTarget = target + (args.margin || 0) - margin;
+      const newScrollTop = Math.round(shiftedTarget - currentPath);
 
       container.scrollTop = newScrollTop;
 
-      isAnimating = t < 1 && newScrollTop !== target;
+      isAnimating = t < 1 && newScrollTop !== shiftedTarget;
 
       if (!isAnimating) {
         currentArgs = undefined;
+        releaseAnimatingContainer(container);
 
         onHeavyAnimationEnd?.();
         onHeavyAnimationEnd = undefined;
@@ -151,13 +232,32 @@ function createMutateFunction(
   };
 }
 
-export function isAnimatingScroll() {
-  return isAnimating;
+export function isAnimatingScroll(container?: HTMLElement) {
+  if (!isAnimating) return false;
+  return !container || activeArgs?.container === container;
 }
 
 export function cancelScrollBlockingAnimation() {
-  onHeavyAnimationEnd!();
+  if (isAnimating) {
+    cancelSingleAnimation();
+  }
+  isAnimating = false;
+  releaseAnimatingContainer(currentArgs?.container);
+  currentArgs = undefined;
+
+  onHeavyAnimationEnd?.();
   onHeavyAnimationEnd = undefined;
+}
+
+function releaseAnimatingContainer(fallbackContainer?: HTMLElement) {
+  const container = activeArgs?.container ?? fallbackContainer;
+  if (container) {
+    setExtraStyles(container, {
+      scrollSnapType: '',
+    });
+  }
+
+  activeArgs = undefined;
 }
 
 function calculateScrollFrom(

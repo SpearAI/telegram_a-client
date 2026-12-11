@@ -1,7 +1,13 @@
-import type { ApiPeerStories, ApiTypeStory } from '../../api/types';
+import type { ApiMessage, ApiPeerStories, ApiTypeStory } from '../../api/types';
 import type { GlobalState, TabArgs } from '../types';
+import type { ProfileCollectionKey } from './payments';
 
 import { getCurrentTabId } from '../../util/establishMultitabRole';
+import {
+  getHasAdminRight, getMainUsername, isChatChannel, isChatSuperGroup,
+} from '../helpers';
+import { selectChat } from './chats';
+import { selectCanForwardMessage } from './messages';
 import { selectPeer } from './peers';
 import { selectTabState } from './tabs';
 
@@ -77,9 +83,9 @@ export function selectStoryListForViewer<T extends GlobalState>(
   isPrivate?: boolean,
   isArchive?: boolean,
 ): {
-    peerIds: string[];
-    storyIdsByPeerId: Record<string, number[]>;
-  } | undefined {
+  peerIds: string[];
+  storyIdsByPeerId: Record<string, number[]>;
+} | undefined {
   const currentStoryId = storyId
     || selectPeerFirstUnreadStoryId(global, peerId)
     || selectPeerFirstStoryId(global, peerId);
@@ -149,4 +155,54 @@ function getPeerStoryIdsForViewer<T extends GlobalState>(
   return (storyIds.length > lastReadIndex + 1)
     ? storyIds.slice(lastReadIndex + 1)
     : undefined;
+}
+
+export function selectActiveStoriesCollectionId<T extends GlobalState>(
+  global: T,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+): ProfileCollectionKey {
+  return selectTabState(global, tabId).selectedStoryAlbumId || 'all';
+}
+
+export function selectCanPostStories<T extends GlobalState>(global: T, peerId: string) {
+  if (global.appConfig.storiesPosting === 'disabled') return false;
+  if (peerId === global.currentUserId) return true;
+
+  const chat = selectChat(global, peerId);
+  return Boolean(chat && (isChatChannel(chat) || isChatSuperGroup(chat)) && getHasAdminRight(chat, 'postStories'));
+}
+
+export function selectCanPostOwnStories<T extends GlobalState>(global: T) {
+  return selectCanPostStories(global, global.currentUserId!);
+}
+
+// Reposts carry someone else's media, so only stories with own media are edited
+export function selectCanEditStory<T extends GlobalState>(global: T, story: ApiTypeStory) {
+  if (!('content' in story) || story.forwardInfo || !(story.content.photo || story.content.video)) return false;
+  if (story.isOut) return true;
+
+  const chat = selectChat(global, story.peerId);
+  return Boolean(chat && getHasAdminRight(chat, 'editStories'));
+}
+
+export function selectCanRepostStory<T extends GlobalState>(global: T, story: ApiTypeStory) {
+  return 'content' in story && Boolean(story.isPublic) && !story.noForwards && !story.isOut
+    && Boolean(story.content.photo || story.content.video) && selectCanPostOwnStories(global);
+}
+
+// The channel whose post a story links back to: the message chat or the public channel it is forwarded from
+export function selectStoryRepostChat<T extends GlobalState>(global: T, message: ApiMessage) {
+  const chat = selectChat(global, message.chatId);
+  if (chat && isChatChannel(chat)) return chat;
+
+  const fromChatId = message.forwardInfo?.fromMessageId ? message.forwardInfo.fromChatId : undefined;
+  const fromChat = fromChatId ? selectChat(global, fromChatId) : undefined;
+  return fromChat && isChatChannel(fromChat) && getMainUsername(fromChat) ? fromChat : undefined;
+}
+
+export function selectCanRepostMessageToStory<T extends GlobalState>(global: T, message: ApiMessage) {
+  const { photo, video } = message.content;
+
+  return Boolean((photo || video) && !message.isScheduled && selectStoryRepostChat(global, message)
+    && selectCanForwardMessage(global, message) && selectCanPostOwnStories(global));
 }

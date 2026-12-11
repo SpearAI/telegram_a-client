@@ -1,9 +1,9 @@
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import { memo, useCallback } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
 import type { ApiTypeStory } from '../../api/types';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import ConfirmDialog from '../ui/ConfirmDialog';
 
@@ -16,16 +16,16 @@ interface OwnProps {
 function StoryDeleteConfirmModal({
   isOpen, story, onClose,
 }: OwnProps) {
-  const { deleteStory, openNextStory } = getActions();
+  const { deleteStory, removeStoryFromViewer } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const handleDeleteStoryClick = useCallback(() => {
     if (!story) {
       return;
     }
 
-    openNextStory();
+    removeStoryFromViewer({ peerId: story.peerId, storyId: story.id });
     deleteStory({ peerId: story.peerId, storyId: story.id });
     onClose();
   }, [onClose, story]);

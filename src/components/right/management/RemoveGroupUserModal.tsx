@@ -1,16 +1,16 @@
 import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback,
-  useMemo, useState,
+import {
+  memo, useMemo, useState,
 } from '../../../lib/teact/teact';
-import { getActions, getGlobal, withGlobal } from '../../../global';
+import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiChatMember } from '../../../api/types';
 
-import { filterUsersByName } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { selectChatFullInfo } from '../../../global/selectors';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
 import ChatOrUserPicker from '../../common/pickers/ChatOrUserPicker';
 
@@ -37,7 +37,7 @@ const RemoveGroupUserModal: FC<OwnProps & StateProps> = ({
     deleteChatMember,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const [search, setSearch] = useState('');
 
   const usersId = useMemo(() => {
@@ -49,25 +49,27 @@ const RemoveGroupUserModal: FC<OwnProps & StateProps> = ({
         return acc;
       }, []);
 
-    // No need for expensive global updates on users, so we avoid them
-    const usersById = getGlobal().users.byId;
-
-    return filterUsersByName(availableMemberIds, usersById, search);
+    return filterPeersByQuery({ ids: availableMemberIds, query: search, type: 'user' });
   }, [chatMembers, currentUserId, search]);
 
-  const handleRemoveUser = useCallback((userId: string) => {
-    deleteChatMember({ chatId: chat.id, userId });
+  const handleLoadMore = useLastCallback(() => {
+    loadMoreMembers({ chatId: chat.id });
+  });
+
+  const handleRemoveUser = useLastCallback((userId: string) => {
+    deleteChatMember({ chatId: chat.id, peerId: userId });
     onClose();
-  }, [chat.id, deleteChatMember, onClose]);
+  });
 
   return (
     <ChatOrUserPicker
       isOpen={isOpen}
       chatOrUserIds={usersId}
-      searchPlaceholder={lang('ChannelBlockUser')}
+      title={lang('ChannelBlockUser')}
+      searchPlaceholder={lang('Search')}
       search={search}
       onSearchChange={setSearch}
-      loadMore={loadMoreMembers}
+      loadMore={handleLoadMore}
       onSelectChatOrUser={handleRemoveUser}
       onClose={onClose}
     />
@@ -75,7 +77,7 @@ const RemoveGroupUserModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chat }): StateProps => {
+  (global, { chat }): Complete<StateProps> => {
     const { currentUserId } = global;
 
     return {

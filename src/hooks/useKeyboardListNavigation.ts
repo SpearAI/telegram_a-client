@@ -1,11 +1,11 @@
-import type { RefObject } from 'react';
+import type { ElementRef } from '../lib/teact/teact';
 import { useEffect, useState } from '../lib/teact/teact';
 
 import { requestMeasure, requestMutation } from '../lib/fasterdom/fasterdom';
 import useLastCallback from './useLastCallback';
 
 const useKeyboardListNavigation = (
-  elementRef: RefObject<HTMLElement>,
+  elementRef: ElementRef<HTMLElement>,
   isOpen: boolean,
   onSelectWithEnter?: (index: number) => void,
   itemSelector?: string,
@@ -18,7 +18,9 @@ const useKeyboardListNavigation = (
 
     const element = elementRef.current;
     if (isOpen && element && !noCaptureFocus) {
-      requestMutation(() => { element.tabIndex = -1; });
+      requestMutation(() => {
+        element.tabIndex = -1;
+      });
       requestMeasure(() => element.focus());
     }
   }, [elementRef, isOpen, noCaptureFocus]);
@@ -26,7 +28,7 @@ const useKeyboardListNavigation = (
   return useLastCallback((e: React.KeyboardEvent<any>) => {
     const element = elementRef.current;
 
-    if (!element) {
+    if (!element || !isOpen) {
       return;
     }
 
@@ -39,10 +41,13 @@ const useKeyboardListNavigation = (
       return;
     }
 
-    const focusedElement = document.activeElement;
+    e.preventDefault();
+
+    const focusedElement = element.ownerDocument.activeElement;
     const elementChildren = Array.from(itemSelector ? element.querySelectorAll(itemSelector) : element.children);
 
-    let newIndex = (focusedElement && elementChildren.indexOf(focusedElement)) || focusedIndex;
+    const activeIndex = focusedElement ? elementChildren.indexOf(focusedElement) : -1;
+    let newIndex = activeIndex >= 0 ? activeIndex : focusedIndex;
 
     if (e.keyCode === 38 && newIndex > 0) {
       newIndex--;
@@ -57,7 +62,8 @@ const useKeyboardListNavigation = (
     const item = elementChildren[newIndex] as HTMLElement;
     if (item) {
       setFocusedIndex(newIndex);
-      item.focus();
+      item.focus({ preventScroll: true });
+      item.scrollIntoView({ behavior: 'instant', block: 'nearest' });
     }
   });
 };

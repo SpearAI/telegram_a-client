@@ -1,25 +1,26 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type {
-  ApiBusinessIntro, ApiSticker, ApiUpdateConnectionStateType, ApiUser,
+import type { MessageList } from '../../types';
+import {
+  type ApiBusinessIntro, type ApiSticker, type ApiUpdateConnectionStateType, type ApiUser,
+  MAIN_THREAD_ID,
 } from '../../api/types';
-import type { MessageList } from '../../global/types';
 
 import { getUserFullName } from '../../global/helpers';
 import {
   selectChat,
-  selectChatLastMessage,
+  selectChatLastMessageId,
   selectCurrentMessageList,
   selectUser,
   selectUserFullInfo,
 } from '../../global/selectors';
+import { selectThreadReadState } from '../../global/selectors/threads';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import StickerView from '../common/StickerView';
 
@@ -31,31 +32,32 @@ type OwnProps = {
 
 type StateProps = {
   defaultStickers?: ApiSticker[];
-  lastUnreadMessageId?: number;
+  areDefaultStickersLoaded: boolean;
+  lastMessageId?: number;
   connectionState?: ApiUpdateConnectionStateType;
   currentMessageList?: MessageList;
   businessIntro?: ApiBusinessIntro;
   user?: ApiUser;
 };
 
-const ContactGreeting: FC<OwnProps & StateProps> = ({
+const ContactGreeting = ({
   defaultStickers,
+  areDefaultStickersLoaded,
   connectionState,
-  lastUnreadMessageId,
+  lastMessageId,
   currentMessageList,
   businessIntro,
   user,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     loadGreetingStickers,
     sendMessage,
     markMessageListRead,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
   const sticker = useMemo(() => {
     if (businessIntro?.sticker) return businessIntro.sticker;
@@ -66,35 +68,32 @@ const ContactGreeting: FC<OwnProps & StateProps> = ({
   }, [businessIntro?.sticker, defaultStickers]);
 
   useEffect(() => {
-    if (defaultStickers?.length || connectionState !== 'connectionStateReady') {
+    if (areDefaultStickersLoaded || connectionState !== 'connectionStateReady') {
       return;
     }
 
     loadGreetingStickers();
-  }, [connectionState, loadGreetingStickers, defaultStickers]);
+  }, [connectionState, loadGreetingStickers, areDefaultStickersLoaded]);
 
   useEffect(() => {
-    if (connectionState === 'connectionStateReady' && lastUnreadMessageId) {
-      markMessageListRead({ maxId: lastUnreadMessageId });
+    if (connectionState === 'connectionStateReady' && lastMessageId) {
+      markMessageListRead({ maxId: lastMessageId });
     }
-  }, [connectionState, markMessageListRead, lastUnreadMessageId]);
+  }, [connectionState, lastMessageId]);
 
   const handleStickerSelect = useLastCallback(() => {
-    if (!currentMessageList) {
+    if (!currentMessageList || !sticker) {
       return;
     }
 
     sendMessage({
-      sticker: {
-        ...sticker!,
-        isPreloadedGlobally: true,
-      },
+      sticker,
       messageList: currentMessageList,
     });
   });
 
-  const title = businessIntro?.title || lang('Conversation.EmptyPlaceholder');
-  const description = businessIntro?.description || lang('Conversation.GreetingText');
+  const title = businessIntro?.title || lang('ConversationEmptyPlaceholder');
+  const description = businessIntro?.description || lang('ConversationGreetingText');
 
   return (
     <div className={styles.root}>
@@ -115,7 +114,7 @@ const ContactGreeting: FC<OwnProps & StateProps> = ({
       </div>
       {businessIntro && (
         <div className={styles.explainer}>
-          {lang('Chat.EmptyStateIntroFooter', getUserFullName(user!))}
+          {lang('ChatEmptyStateIntroFooter', { user: getUserFullName(lang, user) })}
         </div>
       )}
     </div>
@@ -123,23 +122,26 @@ const ContactGreeting: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { userId }): StateProps => {
-    const { stickers } = global.stickers.greeting;
+  (global, { userId }): Complete<StateProps> => {
+    const { stickers, hash } = global.stickers.greeting;
     const chat = selectChat(global, userId);
     if (!chat) {
-      return {};
+      return {} as Complete<StateProps>;
     }
 
     const user = selectUser(global, userId);
     const fullInfo = selectUserFullInfo(global, userId);
+    const {
+      unreadCount,
+    } = selectThreadReadState(global, chat.id, MAIN_THREAD_ID) || {};
 
-    const lastMessage = selectChatLastMessage(global, chat.id);
+    // Pass last message id only if there are unread messages
+    const lastMessageId = selectChatLastMessageId(global, chat.id);
 
     return {
       defaultStickers: stickers,
-      lastUnreadMessageId: lastMessage && lastMessage.id !== chat.lastReadInboxMessageId
-        ? lastMessage.id
-        : undefined,
+      areDefaultStickersLoaded: hash !== undefined,
+      lastMessageId: unreadCount ? lastMessageId : undefined,
       connectionState: global.connectionState,
       currentMessageList: selectCurrentMessageList(global),
       businessIntro: fullInfo?.businessIntro,

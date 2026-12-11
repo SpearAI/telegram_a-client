@@ -1,6 +1,6 @@
 import type { ActionReturnType } from '../../types';
 
-import { GROUP_CALL_VOLUME_MULTIPLIER } from '../../../config';
+import { DEBUG_CALLS, GROUP_CALL_VOLUME_MULTIPLIER } from '../../../config';
 import {
   isStreamEnabled,
   joinGroupCall,
@@ -8,7 +8,8 @@ import {
   setVolume, startSharingScreen,
   stopPhoneCall,
   toggleStream,
-} from '../../../lib/secret-sauce';
+} from '../../../lib/vibecalls';
+import { logDebugMessage } from '../../../util/debugConsole';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { callApi } from '../../../api/gramjs';
 import { addActionHandler, getGlobal, setGlobal } from '../../index';
@@ -17,7 +18,9 @@ import {
   updateActiveGroupCall,
 } from '../../reducers/calls';
 import { updateTabState } from '../../reducers/tabs';
-import { selectChat, selectTabState, selectUser } from '../../selectors';
+import {
+  selectChat, selectPeer, selectTabState, selectUser,
+} from '../../selectors';
 import {
   selectActiveGroupCall, selectPhoneCallUser,
 } from '../../selectors/calls';
@@ -47,8 +50,11 @@ addActionHandler('leaveGroupCall', async (global, actions, payload): Promise<voi
   };
   setGlobal(global);
 
+  const localParticipantId = groupCall.localJoinAsId ?? global.currentUserId;
+  const source = groupCall.localSource
+    ?? (localParticipantId ? groupCall.participants[localParticipantId]?.source : undefined);
   await callApi('leaveGroupCall', {
-    call: groupCall, isPageUnload,
+    call: groupCall, isPageUnload, source,
   });
   await callApi('abortRequestGroup', 'call');
 
@@ -115,7 +121,7 @@ addActionHandler('requestToSpeak', (global, actions, payload): ActionReturnType 
 });
 
 addActionHandler('setGroupCallParticipantVolume', (global, actions, payload): ActionReturnType => {
-  const { participantId, volume } = payload!;
+  const { participantId, volume } = payload;
 
   const groupCall = selectActiveGroupCall(global);
   const user = selectUser(global, participantId);
@@ -193,7 +199,7 @@ addActionHandler('connectToActiveGroupCall', async (global, actions, payload): P
   if (!groupCall) return;
 
   if (groupCall.connectionState === 'discarded') {
-    actions.showNotification({ message: 'This voice chat is not active', tabId });
+    actions.showNotification({ message: { key: 'VoiceChatInactive' }, tabId });
     return;
   }
 
@@ -204,36 +210,50 @@ addActionHandler('connectToActiveGroupCall', async (global, actions, payload): P
     return;
   }
 
-  const {
-    currentUserId,
-  } = global;
+  const { currentUserId } = global;
 
   if (!currentUserId) return;
 
-  const params = await joinGroupCall(currentUserId, audioContext, audioElement, actions.apiUpdate);
+  const localParticipantId = groupCall.localJoinAsId ?? currentUserId;
+  const joinAs = groupCall.localJoinAsId ? selectPeer(global, groupCall.localJoinAsId) : undefined;
+  if (groupCall.localJoinAsId && !joinAs) return;
 
-  const result = await callApi('joinGroupCall', {
-    call: groupCall,
-    params,
-    inviteHash: groupCall.inviteHash,
-  });
-
-  global = getGlobal();
-
-  if (!result) {
+  const params = await joinGroupCall(localParticipantId, audioContext, audioElement, actions.apiUpdate);
+  if (!params) {
     actions.showNotification({
-      // TODO[lang] Localize error message
-      message: 'Failed to join voice chat',
+      message: { key: 'VoiceChatJoinFailed' },
       tabId,
     });
     actions.leaveGroupCall({ tabId });
     return;
   }
 
+  const result = await callApi('joinGroupCall', {
+    call: groupCall,
+    params,
+    inviteHash: groupCall.inviteHash,
+    joinAs,
+  });
+
+  global = getGlobal();
+
+  if (!result) {
+    actions.showNotification({
+      message: { key: 'VoiceChatJoinFailed' },
+      tabId,
+    });
+    actions.leaveGroupCall({ tabId });
+    return;
+  }
+
+  if (params.ssrc !== undefined) {
+    global = updateActiveGroupCall(global, { localSource: params.ssrc });
+    setGlobal(global);
+  }
+
   actions.loadMoreGroupCallParticipants();
 
   if (groupCall.chatId) {
-    global = getGlobal();
     const chat = selectChat(global, groupCall.chatId);
     if (!chat) return;
     await loadFullChat(global, actions, chat);
@@ -249,13 +269,16 @@ addActionHandler('connectToActivePhoneCall', async (global, actions): Promise<vo
 
   if (!user) return;
 
-  const dhConfig = await callApi('getDhConfig');
+  const dhConfig = await callApi('fetchDhConfig');
 
   if (!dhConfig) return;
 
-  await callApi('createPhoneCallState', [true]);
+  await callApi('createPhoneCallState', {
+    isOutgoing: true,
+    shouldUseSctp: phoneCall.customParameters?.shouldUseSctp ?? true,
+  });
 
-  const gAHash = await callApi('requestPhoneCall', [dhConfig])!;
+  const gAHash = await callApi('requestPhoneCall', dhConfig);
 
   const result = await callApi('requestCall', { user, gAHash, isVideo: phoneCall.isVideo });
 
@@ -264,18 +287,57 @@ addActionHandler('connectToActivePhoneCall', async (global, actions): Promise<vo
   }
 });
 
-addActionHandler('acceptCall', async (global): Promise<void> => {
+addActionHandler('acceptCall', async (global, actions): Promise<void> => {
   const { phoneCall } = global;
 
-  if (!phoneCall) return;
+  if (!phoneCall?.gAHash) return;
 
-  const dhConfig = await callApi('getDhConfig');
+  const dhConfig = await callApi('fetchDhConfig');
   if (!dhConfig) return;
 
-  await callApi('createPhoneCallState', [false]);
+  await callApi('createPhoneCallState', {
+    isOutgoing: false,
+    shouldUseSctp: phoneCall.customParameters?.shouldUseSctp ?? true,
+  });
 
-  const gB = await callApi('acceptPhoneCall', [dhConfig])!;
-  await callApi('acceptCall', { call: phoneCall, gB });
+  let gB;
+  try {
+    gB = await callApi('acceptPhoneCall', { ...dhConfig, gAHash: phoneCall.gAHash });
+  } catch (err) {
+    logPhoneCallDebug('Failed to accept phone call', {
+      callId: phoneCall.id,
+      error: summarizeError(err),
+    });
+    if ('hangUp' in actions) actions.hangUp({ tabId: getCurrentTabId() });
+    return;
+  }
+
+  global = getGlobal();
+  if (global.phoneCall?.id !== phoneCall.id) return;
+
+  global = {
+    ...global,
+    phoneCall: {
+      ...global.phoneCall,
+      isKeyExchangeOwner: true,
+    },
+  };
+  setGlobal(global);
+
+  const isAccepted = await callApi('acceptCall', { call: phoneCall, gB });
+  if (isAccepted) return;
+
+  global = getGlobal();
+  if (global.phoneCall?.id !== phoneCall.id) return;
+
+  global = {
+    ...global,
+    phoneCall: {
+      ...global.phoneCall,
+      isKeyExchangeOwner: undefined,
+    },
+  };
+  setGlobal(global);
 });
 
 addActionHandler('sendSignalingData', (global, actions, payload): ActionReturnType => {
@@ -284,16 +346,41 @@ addActionHandler('sendSignalingData', (global, actions, payload): ActionReturnTy
     return;
   }
 
-  const data = JSON.stringify(payload);
-
   (async () => {
-    const encodedData = await callApi('encodePhoneCallData', [data]);
+    try {
+      const encodedData = await callApi('encodePhoneCallData', { data: payload });
 
-    if (!encodedData) return;
+      if (!encodedData) {
+        return;
+      }
 
-    callApi('sendSignalingData', { data: encodedData, call: phoneCall });
+      await callApi('sendSignalingData', { data: encodedData, call: phoneCall });
+      const pendingPackets = await callApi('drainPhoneCallSignalingData');
+      if (!pendingPackets) return;
+
+      for (const data of pendingPackets) {
+        await callApi('sendSignalingData', { data, call: phoneCall });
+      }
+    } catch (error) {
+      logPhoneCallDebug('Failed to send phone call signaling data', {
+        error: summarizeError(error),
+      });
+    }
   })();
 });
+
+function logPhoneCallDebug<Data extends object>(message: string, data: Data) {
+  if (!DEBUG_CALLS) return;
+
+  logDebugMessage('warn', `[PhoneCall] ${message}`, data);
+}
+
+function summarizeError(error: unknown) {
+  return error instanceof Error ? {
+    name: error.name,
+    message: error.message,
+  } : String(error);
+}
 
 addActionHandler('closeCallRatingModal', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};

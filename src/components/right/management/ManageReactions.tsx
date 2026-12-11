@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo,
   useState,
 } from '../../../lib/teact/teact';
@@ -9,21 +8,20 @@ import type {
   ApiAvailableReaction, ApiChat, ApiChatReactions, ApiReaction,
 } from '../../../api/types';
 
-import {
-  MAX_UNIQUE_REACTIONS,
-} from '../../../config';
 import { isChatChannel, isSameReaction } from '../../../global/helpers';
 import { selectChat, selectChatFullInfo } from '../../../global/selectors';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import ReactionStaticEmoji from '../../common/reactions/ReactionStaticEmoji';
+import CheckboxRow from '../../gili/layout/CheckboxRow';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import { RowDividerInset } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import RadioGroup from '../../ui/RadioGroup';
 import RangeSlider from '../../ui/RangeSlider';
-import Spinner from '../../ui/Spinner';
 
 type OwnProps = {
   chatId: string;
@@ -40,7 +38,7 @@ type StateProps = {
   isChannel?: boolean;
 };
 
-const ManageReactions: FC<OwnProps & StateProps> = ({
+const ManageReactions = ({
   availableReactions,
   enabledReactions,
   chat,
@@ -49,10 +47,10 @@ const ManageReactions: FC<OwnProps & StateProps> = ({
   maxUniqueReactions,
   reactionsLimit,
   isChannel,
-}) => {
+}: OwnProps & StateProps) => {
   const { setChatEnabledReactions } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const [isTouched, setIsTouched] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [localEnabledReactions, setLocalEnabledReactions] = useState<ApiChatReactions | undefined>(enabledReactions);
@@ -123,11 +121,11 @@ const ManageReactions: FC<OwnProps & StateProps> = ({
       const enabledAllowedReactions = enabledReactions?.allowed;
 
       if (localAllowedReactions.length !== enabledAllowedReactions.length
-      || localAllowedReactions.reverse().some(
-        (localReaction) => !enabledAllowedReactions.find(
-          (enabledReaction) => isSameReaction(localReaction, enabledReaction),
-        ),
-      )) {
+        || localAllowedReactions.reverse().some(
+          (localReaction) => !enabledAllowedReactions.find(
+            (enabledReaction) => isSameReaction(localReaction, enabledReaction),
+          ),
+        )) {
         setIsTouched(true);
         return;
       }
@@ -182,71 +180,75 @@ const ManageReactions: FC<OwnProps & StateProps> = ({
   }, []);
 
   const renderReactionsMaxCountValue = useCallback((value: number) => {
-    return lang('PeerInfo.AllowedReactions.MaxCountValue', value);
+    return lang('PeerInfoAllowedReactionsMaxCountValue', { count: value }, { pluralValue: value });
   }, [lang]);
 
   const shouldShowReactionsLimit = isChannel
-  && (localEnabledReactions?.type === 'all' || localEnabledReactions?.type === 'some');
+    && (localEnabledReactions?.type === 'all' || localEnabledReactions?.type === 'some');
 
   return (
     <div className="Management">
-      <div className="custom-scroll">
-        { localReactionsLimit && shouldShowReactionsLimit && (
-          <div className="section">
-            <h3 className="section-heading">
+      <div className="panel-content custom-scroll">
+        {Boolean(localReactionsLimit && shouldShowReactionsLimit) && (
+          <>
+            <IslandTitle>
               {lang('MaximumReactionsHeader')}
-            </h3>
-            <RangeSlider
-              min={1}
-              max={maxUniqueReactions}
-              value={localReactionsLimit}
-              onChange={handleReactionsLimitChange}
-              renderValue={renderReactionsMaxCountValue}
-              isCenteredLayout
-            />
-            <p className="section-info mt-4">
-              {lang('ChannelReactions.MaxCount.Info')}
-            </p>
-          </div>
+            </IslandTitle>
+            <Island>
+              <RangeSlider
+                min={1}
+                max={maxUniqueReactions}
+                value={localReactionsLimit!}
+                onChange={handleReactionsLimitChange}
+                renderValue={renderReactionsMaxCountValue}
+                isCenteredLayout
+              />
+            </Island>
+            <IslandDescription>
+              {lang('ChannelReactionsMaxCountInfo')}
+            </IslandDescription>
+          </>
         )}
-        <div className="section">
-          <h3 className="section-heading">
-            {lang('AvailableReactions')}
-          </h3>
+        <IslandTitle>
+          {lang('AvailableReactions')}
+        </IslandTitle>
+        <Island>
           <RadioGroup
             selected={localEnabledReactions?.type || 'none'}
             name="reactions"
             options={reactionsOptions}
             onChange={handleReactionsOptionChange}
           />
-          <p className="section-info mt-4">
-            {localEnabledReactions?.type === 'all' && lang('EnableAllReactionsInfo')}
-            {localEnabledReactions?.type === 'some' && lang('EnableSomeReactionsInfo')}
-            {!localEnabledReactions && lang('DisableReactionsInfo')}
-          </p>
-        </div>
+        </Island>
+        <IslandDescription>
+          {localEnabledReactions?.type === 'all' && lang('EnableAllReactionsInfo')}
+          {localEnabledReactions?.type === 'some' && lang('EnableSomeReactionsInfo')}
+          {!localEnabledReactions && lang('DisableReactionsInfo')}
+        </IslandDescription>
         {localEnabledReactions?.type === 'some' && (
-          <div className="section section-with-fab">
-            <h3 className="section-heading">
+          <>
+            <IslandTitle>
               {lang('OnlyAllowThisReactions')}
-            </h3>
-            {availableActiveReactions?.map(({ reaction, title }) => (
-              <div className="ListItem">
-                <Checkbox
-                  name={reaction.emoticon}
-                  checked={localEnabledReactions?.allowed.some((r) => isSameReaction(reaction, r))}
-                  label={(
-                    <div className="Reaction">
-                      <ReactionStaticEmoji reaction={reaction} availableReactions={availableReactions} />
-                      {title}
-                    </div>
-                  )}
-                  withIcon
-                  onChange={handleReactionChange}
-                />
-              </div>
-            ))}
-          </div>
+            </IslandTitle>
+            <Island>
+              {availableActiveReactions?.map(({ reaction, title }) => (
+                <CheckboxRow key={reaction.emoticon} dividerInset={RowDividerInset.WideRegular}>
+                  <Checkbox
+                    name={reaction.emoticon}
+                    checked={localEnabledReactions?.allowed.some((r) => isSameReaction(reaction, r))}
+                    label={(
+                      <div className="Reaction">
+                        <ReactionStaticEmoji reaction={reaction} availableReactions={availableReactions} />
+                        {title}
+                      </div>
+                    )}
+                    withIcon
+                    onChange={handleReactionChange}
+                  />
+                </CheckboxRow>
+              ))}
+            </Island>
+          </>
         )}
       </div>
 
@@ -255,21 +257,17 @@ const ManageReactions: FC<OwnProps & StateProps> = ({
         onClick={handleSaveReactions}
         ariaLabel={lang('Save')}
         disabled={isLoading}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId)!;
-    const { maxUniqueReactions = MAX_UNIQUE_REACTIONS } = global.appConfig || {};
+    const { maxUniqueReactions } = global.appConfig;
 
     const chatFullInfo = selectChatFullInfo(global, chatId);
     const reactionsLimit = chatFullInfo?.reactionsLimit || maxUniqueReactions;

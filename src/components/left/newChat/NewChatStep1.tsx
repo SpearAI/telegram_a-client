@@ -1,14 +1,14 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useCallback, useMemo } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
-import { filterUsersByName, isUserBot } from '../../../global/helpers';
+import { isUserBot } from '../../../global/helpers';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { selectTabState } from '../../../global/selectors';
 import { unique } from '../../../util/iteratees';
 import sortChatIds from '../../common/helpers/sortChatIds';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import PeerPicker from '../../common/pickers/PeerPicker';
 import Button from '../../ui/Button';
@@ -31,7 +31,7 @@ type StateProps = {
   globalPeerIds?: string[];
 };
 
-const NewChatStep1: FC<OwnProps & StateProps> = ({
+const NewChatStep1 = ({
   isChannel,
   isActive,
   selectedMemberIds,
@@ -43,12 +43,12 @@ const NewChatStep1: FC<OwnProps & StateProps> = ({
   onSelectedMemberIdsChange,
   onNextStep,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     setGlobalSearchQuery,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -62,7 +62,8 @@ const NewChatStep1: FC<OwnProps & StateProps> = ({
   const displayedIds = useMemo(() => {
     // No need for expensive global updates on users, so we avoid them
     const usersById = getGlobal().users.byId;
-    const foundContactIds = localContactIds ? filterUsersByName(localContactIds, usersById, searchQuery) : [];
+    const foundContactIds = localContactIds
+      ? filterPeersByQuery({ ids: localContactIds, query: searchQuery, type: 'user' }) : [];
 
     return sortChatIds(
       unique([
@@ -72,7 +73,7 @@ const NewChatStep1: FC<OwnProps & StateProps> = ({
       ]).filter((contactId) => {
         const user = usersById[contactId];
 
-        return user && !user.isSelf && (user.canBeInvitedToGroup || !isUserBot(user));
+        return user && !user.isSelf && (user.canBotBeInvitedToGroup || !isUserBot(user));
       }),
       false,
       selectedMemberIds,
@@ -92,10 +93,9 @@ const NewChatStep1: FC<OwnProps & StateProps> = ({
           size="smaller"
           color="translucent"
           onClick={onReset}
-          ariaLabel="Return to Chat List"
-        >
-          <i className="icon icon-arrow-left" />
-        </Button>
+          ariaLabel={lang('AriaBackToChatList')}
+          iconName="arrow-left"
+        />
         <h3>{lang('GroupAddMembers')}</h3>
       </div>
       <div className="NewChat-inner step-1">
@@ -118,17 +118,16 @@ const NewChatStep1: FC<OwnProps & StateProps> = ({
         <FloatingActionButton
           isShown
           onClick={handleNextStep}
-          ariaLabel={isChannel ? 'Continue To Channel Info' : 'Continue To Group Info'}
-        >
-          <i className="icon icon-arrow-right" />
-        </FloatingActionButton>
+          ariaLabel={lang(isChannel ? 'AriaNewChannelContinue' : 'AriaNewGroupContinue')}
+          iconName="arrow-right"
+        />
       </div>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { userIds: localContactIds } = global.contactList || {};
 
     const {

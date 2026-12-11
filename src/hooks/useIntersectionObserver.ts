@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ElementRef } from '../lib/teact/teact';
 import { useEffect, useRef, useState } from '../lib/teact/teact';
 
 import type { Scheduler } from '../util/schedulers';
@@ -16,6 +16,7 @@ type ObserveCleanup = NoneToVoidFunction;
 export type ObserveFn = (target: HTMLElement, targetCallback?: TargetCallback) => ObserveCleanup;
 
 interface IntersectionController {
+  root?: HTMLElement;
   observer: IntersectionObserver;
   addCallback: (element: HTMLElement, callback: TargetCallback) => void;
   removeCallback: (element: HTMLElement, callback: TargetCallback) => void;
@@ -38,12 +39,12 @@ export function useIntersectionObserver({
   threshold,
   isDisabled,
 }: {
-  rootRef: RefObject<HTMLDivElement>;
+  rootRef: ElementRef<HTMLDivElement>;
   throttleMs?: number;
   throttleScheduler?: Scheduler;
   debounceMs?: number;
   shouldSkipFirst?: boolean;
-  margin?: number;
+  margin?: number | string;
   threshold?: number | number[];
   isDisabled?: boolean;
 }, rootCallback?: RootCallback): Response {
@@ -155,7 +156,7 @@ export function useIntersectionObserver({
       },
       {
         root: rootRef.current,
-        rootMargin: margin ? `${margin}px` : undefined,
+        rootMargin: typeof margin === 'number' ? `${margin}px` : margin,
         threshold,
       },
     );
@@ -163,9 +164,11 @@ export function useIntersectionObserver({
     function destroy() {
       callbacks.clear();
       observer.disconnect();
+      entriesAccumulator.clear();
     }
 
     controllerRef.current = {
+      root: rootRef.current,
       observer,
       addCallback,
       removeCallback,
@@ -174,6 +177,13 @@ export function useIntersectionObserver({
   }
 
   const observe = useLastCallback((target, targetCallback) => {
+    // Root element can be remounted while the hook owner stays, leaving the observer bound to a detached root
+    const prevRoot = controllerRef.current?.root;
+    if (prevRoot && !prevRoot.isConnected && prevRoot !== rootRef.current) {
+      controllerRef.current!.destroy();
+      controllerRef.current = undefined;
+    }
+
     if (!controllerRef.current) {
       initController();
     }
@@ -198,7 +208,7 @@ export function useIntersectionObserver({
 }
 
 export function useOnIntersect(
-  targetRef: RefObject<HTMLDivElement>, observe?: ObserveFn, callback?: TargetCallback,
+  targetRef: ElementRef<HTMLDivElement>, observe?: ObserveFn, callback?: TargetCallback,
 ) {
   const lastCallback = useLastCallback(callback);
 
@@ -208,7 +218,7 @@ export function useOnIntersect(
 }
 
 export function useIsIntersecting(
-  targetRef: RefObject<HTMLDivElement>, observe?: ObserveFn, callback?: TargetCallback,
+  targetRef: ElementRef<HTMLDivElement>, observe?: ObserveFn, callback?: TargetCallback,
 ) {
   const [isIntersecting, setIsIntersecting] = useState(!observe);
 

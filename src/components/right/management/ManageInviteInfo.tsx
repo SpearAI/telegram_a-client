@@ -1,20 +1,19 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useEffect } from '../../../lib/teact/teact';
+import { memo, useEffect } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ApiChatInviteImporter, ApiExportedInvite, ApiUser } from '../../../api/types';
+import type { ApiChatInviteImporter, ApiExportedInvite } from '../../../api/types';
 
 import { isChatChannel } from '../../../global/helpers';
 import { selectChat, selectTabState } from '../../../global/selectors';
-import { copyTextToClipboard } from '../../../util/clipboard';
-import { formatFullDate, formatMediaDateTime, formatTime } from '../../../util/dates/dateFormat';
+import { formatCalendarDate, formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
 import { getServerTime } from '../../../util/serverTime';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
+import LinkField from '../../common/LinkField';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
-import Button from '../../ui/Button';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
 import ListItem from '../../ui/ListItem';
 import Spinner from '../../ui/Spinner';
 
@@ -28,13 +27,12 @@ type StateProps = {
   invite?: ApiExportedInvite;
   importers?: ApiChatInviteImporter[];
   requesters?: ApiChatInviteImporter[];
-  admin?: ApiUser;
   isChannel?: boolean;
 };
 
 const BULLET = '\u2022';
 
-const ManageInviteInfo: FC<OwnProps & StateProps> = ({
+const ManageInviteInfo = ({
   chatId,
   invite,
   importers,
@@ -42,19 +40,18 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
   isChannel,
   isActive,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const {
-    showNotification,
     loadChatInviteImporters,
     loadChatInviteRequesters,
     openChat,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const {
     usage = 0, usageLimit, link, adminId,
   } = invite || {};
-  const expireDate = invite?.expireDate && (invite.expireDate - getServerTime()) * 1000 + Date.now();
+  const expireDate = invite?.expireDate && secondsToDate(invite.expireDate);
   const isExpired = ((invite?.expireDate || 0) - getServerTime()) < 0;
 
   useEffect(() => {
@@ -63,13 +60,6 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
       loadChatInviteRequesters({ chatId, link });
     }
   }, [chatId, link, loadChatInviteImporters, loadChatInviteRequesters]);
-
-  const handleCopyClicked = useCallback(() => {
-    copyTextToClipboard(invite!.link);
-    showNotification({
-      message: lang('LinkCopied'),
-    });
-  }, [invite, lang, showNotification]);
 
   useHistoryBack({
     isActive,
@@ -80,19 +70,25 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
     if (!importers?.length && requesters?.length) return undefined;
     if (!importers) return <Spinner />;
     return (
-      <div className="section">
-        <p>{importers.length ? lang('PeopleJoined', usage) : lang('NoOneJoined')}</p>
-        <p className="text-muted">
+      <>
+        <IslandTitle>
+          {importers.length ? lang('PeopleJoined', { count: usage }, { pluralValue: usage }) : lang('NoOneJoined')}
+        </IslandTitle>
+        <Island>
           {!importers.length && (
-            usageLimit ? lang('PeopleCanJoinViaLinkCount', usageLimit - usage) : lang('NoOneJoinedYet')
+            <IslandDescription>
+              {usageLimit ? lang('PeopleCanJoinViaLinkCount', {
+                count: usageLimit - usage,
+              }, { pluralValue: usageLimit - usage }) : lang('NoOneJoinedYet')}
+            </IslandDescription>
           )}
           {importers.map((importer) => {
-            const joinTime = formatMediaDateTime(lang, importer.date * 1000, true);
+            const joinTime = formatCalendarDate(lang, secondsToDate(importer.date), { isShort: true, withTime: true });
             const status = importer.isFromChatList ? `${joinTime} ${BULLET} ${lang('JoinedViaFolder')}` : joinTime;
             return (
               <ListItem
                 className="chat-item-clickable scroll-item small-icon"
-                // eslint-disable-next-line react/jsx-no-bind
+
                 onClick={() => openChat({ id: importer.userId })}
               >
                 <PrivateChatInfo
@@ -103,8 +99,8 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
               </ListItem>
             );
           })}
-        </p>
-      </div>
+        </Island>
+      </>
     );
   };
 
@@ -113,67 +109,64 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
     if (!requesters && importers) return <Spinner />;
     if (!requesters?.length) return undefined;
     return (
-      <div className="section">
-        <p>{isChannel ? lang('SubscribeRequests') : lang('MemberRequests')}</p>
-        <p className="text-muted">
+      <>
+        <IslandTitle>{isChannel ? lang('SubscribeRequests') : lang('MemberRequests')}</IslandTitle>
+        <Island>
           {requesters.map((requester) => (
             <ListItem
               className="chat-item-clickable scroll-item small-icon"
-              // eslint-disable-next-line react/jsx-no-bind
+
               onClick={() => openChat({ id: requester.userId })}
             >
               <PrivateChatInfo
                 userId={requester.userId}
-                status={formatMediaDateTime(lang, requester.date * 1000, true)}
+                status={formatCalendarDate(lang, secondsToDate(requester.date), { isShort: true, withTime: true })}
                 forceShowSelf
               />
             </ListItem>
           ))}
-        </p>
-      </div>
+        </Island>
+      </>
     );
   };
 
   return (
     <div className="Management ManageInviteInfo">
-      <div className="custom-scroll">
+      <div className="panel-content custom-scroll">
         {!invite && (
-          <p className="text-muted">{lang('Loading')}</p>
+          <IslandDescription>{lang('Loading')}</IslandDescription>
         )}
         {invite && (
           <>
-            <div className="section">
-              <h3 className="link-title">{invite.title || invite.link}</h3>
-              <input
-                className="form-control"
-                value={invite.link}
-                readOnly
-                onClick={handleCopyClicked}
-              />
-              <Button className="copy-link" onClick={handleCopyClicked}>{lang('CopyLink')}</Button>
+            <Island>
+              <LinkField title={invite.title} link={invite.link} className="invite-link" />
               {Boolean(expireDate) && (
-                <p className="text-muted">
+                <IslandDescription>
                   {isExpired
                     ? lang('ExpiredLink')
-                    : lang('LinkExpiresIn', `${formatFullDate(lang, expireDate)} ${formatTime(lang, expireDate)}`)}
-                </p>
+                    : lang('LinkExpiresIn', {
+                      time: formatDateTime(lang, expireDate, { date: 'numeric', time: 'short' }),
+                    })}
+                </IslandDescription>
               )}
-            </div>
+            </Island>
             {adminId && (
-              <div className="section">
-                <p>{lang('LinkCreatedeBy')}</p>
-                <ListItem
-                  className="chat-item-clickable scroll-item small-icon"
-                  // eslint-disable-next-line react/jsx-no-bind
-                  onClick={() => openChat({ id: adminId })}
-                >
-                  <PrivateChatInfo
-                    userId={adminId}
-                    status={formatMediaDateTime(lang, invite.date * 1000, true)}
-                    forceShowSelf
-                  />
-                </ListItem>
-              </div>
+              <>
+                <IslandTitle>{lang('LinkCreatedeBy')}</IslandTitle>
+                <Island>
+                  <ListItem
+                    className="chat-item-clickable scroll-item small-icon"
+
+                    onClick={() => openChat({ id: adminId })}
+                  >
+                    <PrivateChatInfo
+                      userId={adminId}
+                      status={formatCalendarDate(lang, secondsToDate(invite.date), { isShort: true, withTime: true })}
+                      forceShowSelf
+                    />
+                  </ListItem>
+                </Island>
+              </>
             )}
             {renderImporters()}
             {renderRequesters()}
@@ -185,7 +178,7 @@ const ManageInviteInfo: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const { inviteInfo } = selectTabState(global).management.byChatId[chatId] || {};
     const { invite, importers, requesters } = inviteInfo || {};
     const chat = selectChat(global, chatId);

@@ -1,164 +1,255 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useEffect, useRef,
+import {
+  memo, useEffect, useMemo, useRef,
 } from '../../../lib/teact/teact';
-import { getActions, withGlobal } from '../../../global';
+import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type { ApiWallpaper } from '../../../api/types';
-import type { ThemeKey } from '../../../types';
-import { SettingsScreens, UPLOADING_WALLPAPER_SLUG } from '../../../types';
+import type { IThemeSettings, ThemeKey } from '../../../types';
+import { SettingsScreens } from '../../../types';
 
-import { DARK_THEME_PATTERN_COLOR, DEFAULT_PATTERN_COLOR } from '../../../config';
-import { selectTheme } from '../../../global/selectors';
-import { getAverageColor, getPatternColor, rgb2hex } from '../../../util/colors';
-import { validateFiles } from '../../../util/files';
+import {
+  selectChatWallpaperSettings, selectIsWallpaperUploading, selectReferencedWallpaperBackgrounds, selectTheme,
+  selectThemeValues,
+} from '../../../global/selectors';
+import { buildHexFromColor, getAverageColor, getPatternColor } from '../../../util/colors';
 import { throttle } from '../../../util/schedulers';
-import { openSystemFilesDialog } from '../../../util/systemFilesDialog';
+import { openWallpaperFileDialog, resetWallpaper } from '../../../util/settingsActions';
+import {
+  buildThemeSettingsFromWallpaper, buildWallpaperRenderModel, DEFAULT_PATTERN_INTENSITY_FACTOR,
+  getDefaultPatternColor, getWallpaperColors, getWallpaperKey,
+  isRenderableWallpaper, isWallpaperSelected, RESET_WALLPAPER_SETTINGS,
+} from '../../../util/wallpaper';
+import { removeWallpaperBlobIfUnused } from '../../../util/wallpaper/storage';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 import Loading from '../../ui/Loading';
+import RangeSlider from '../../ui/RangeSlider';
 import WallpaperTile from './WallpaperTile';
 
 import './SettingsGeneralBackground.scss';
 
 type OwnProps = {
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
 type StateProps = {
-  background?: string;
+  themeSettings?: IThemeSettings;
   isBlurred?: boolean;
   loadedWallpapers?: ApiWallpaper[];
+  isUploading?: boolean;
   theme: ThemeKey;
 };
 
-const SUPPORTED_TYPES = 'image/jpeg';
+const MIN_CATALOGUE_PATTERN_COLORS = 3;
 
 const runThrottled = throttle((cb) => cb(), 60000, true);
 
-const SettingsGeneralBackground: FC<OwnProps & StateProps> = ({
+const SettingsGeneralBackground = ({
   isActive,
-  onScreenSelect,
   onReset,
-  background,
+  themeSettings,
   isBlurred,
   loadedWallpapers,
+  isUploading,
   theme,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     loadWallpapers,
-    uploadWallpaper,
     setThemeSettings,
+    openSettingsScreen,
   } = getActions();
 
   const themeRef = useRef<ThemeKey>();
+  const requestedWallpaperRef = useRef<ApiWallpaper>();
   themeRef.current = theme;
-  // Due to the parent Transition, this component never gets unmounted,
-  // that's why we use throttled API call on every update.
+  // The persistent parent `Transition` requires throttling the API call across updates
   useEffect(() => {
     runThrottled(() => {
       loadWallpapers();
     });
   }, [loadWallpapers]);
 
-  const handleFileSelect = useCallback((e: Event) => {
-    const { files } = e.target as HTMLInputElement;
+  const handleUploadWallpaper = useLastCallback(() => {
+    requestedWallpaperRef.current = undefined;
+    openWallpaperFileDialog();
+  });
 
-    const validatedFiles = validateFiles(files);
-    if (validatedFiles?.length) {
-      uploadWallpaper(validatedFiles[0]);
+  const handleSetColor = useLastCallback(() => {
+    requestedWallpaperRef.current = undefined;
+    openSettingsScreen({ screen: SettingsScreens.GeneralChatBackgroundColor });
+  });
+
+  const handleResetToDefault = useLastCallback(() => {
+    requestedWallpaperRef.current = undefined;
+    resetWallpaper();
+  });
+
+  const getActiveWallpaperBackgrounds = useLastCallback(() => {
+    const global = getGlobal();
+    const selectedBackgrounds = selectReferencedWallpaperBackgrounds(global);
+    const requestedBackground = requestedWallpaperRef.current?.slug;
+
+    return requestedBackground
+      ? [...selectedBackgrounds, requestedBackground]
+      : selectedBackgrounds;
+  });
+
+  const handleWallPaperSelect = useLastCallback((wallpaper: ApiWallpaper) => {
+    const requestedWallpaper = requestedWallpaperRef.current;
+    if (!requestedWallpaper || getWallpaperKey(requestedWallpaper) !== getWallpaperKey(wallpaper)) {
+      removeWallpaperBlobIfUnused(wallpaper.slug, getActiveWallpaperBackgrounds);
+      return;
     }
-  }, [uploadWallpaper]);
+    requestedWallpaperRef.current = undefined;
 
-  const handleUploadWallpaper = useCallback(() => {
-    openSystemFilesDialog(SUPPORTED_TYPES, handleFileSelect, true);
-  }, [handleFileSelect]);
+    const currentTheme = themeRef.current!;
 
-  const handleSetColor = useCallback(() => {
-    onScreenSelect(SettingsScreens.GeneralChatBackgroundColor);
-  }, [onScreenSelect]);
+    // Colors, gradients and patterns carry settings while photo wallpapers derive a thumbnail color
+    if (wallpaper.document && !wallpaper.isPattern) {
+      // Reset every wallpaper field first, so a photo without a thumbnail (its color is derived
+      // asynchronously) doesn't inherit the previous wallpaper's base color, chip tint or pattern intensity
+      setThemeSettings({
+        theme: currentTheme,
+        ...RESET_WALLPAPER_SETTINGS,
+        background: wallpaper.slug,
+        patternColor: getDefaultPatternColor(currentTheme),
+        // The wallpaper's own blur wins when it carries one; otherwise (e.g. uploads — the `blur`
+        // flag is either `true` or absent) the user's current choice stays
+        isBlurred: wallpaper.settings?.isBlurred ?? selectThemeValues(getGlobal(), currentTheme)?.isBlurred,
+      });
 
-  const handleResetToDefault = useCallback(() => {
-    setThemeSettings({
-      theme,
-      background: undefined,
-      backgroundColor: undefined,
-      isBlurred: true,
-      patternColor: theme === 'dark' ? DARK_THEME_PATTERN_COLOR : DEFAULT_PATTERN_COLOR,
-    });
-  }, [setThemeSettings, theme]);
+      if (wallpaper.document.thumbnail) {
+        getAverageColor(wallpaper.document.thumbnail.dataUri)
+          .then((averageColor) => {
+            // Bail if the user picked a different wallpaper while the average color was computing,
+            // so we don't overwrite the new theme's `backgroundColor`/`patternColor`
+            if (selectThemeValues(getGlobal(), currentTheme)?.background !== wallpaper.slug) return;
 
-  const handleWallPaperSelect = useCallback((slug: string) => {
-    setThemeSettings({ theme: themeRef.current!, background: slug });
-    const currentWallpaper = loadedWallpapers && loadedWallpapers.find((wallpaper) => wallpaper.slug === slug);
-    if (currentWallpaper?.document.thumbnail) {
-      getAverageColor(currentWallpaper.document.thumbnail.dataUri)
-        .then((color) => {
-          const patternColor = getPatternColor(color);
-          const rgbColor = `#${rgb2hex(color)}`;
-          setThemeSettings({ theme: themeRef.current!, backgroundColor: rgbColor, patternColor });
-        });
+            setThemeSettings({
+              theme: currentTheme,
+              backgroundColor: buildHexFromColor(averageColor),
+              patternColor: getPatternColor(averageColor),
+            });
+          })
+          // The wallpaper fields are already reset, so a failed sampling just keeps theme defaults
+          .catch(() => undefined);
+      }
+      return;
     }
-  }, [loadedWallpapers, setThemeSettings]);
 
-  const handleWallPaperBlurChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setThemeSettings({ theme: currentTheme, ...buildThemeSettingsFromWallpaper(wallpaper) });
+  });
+
+  const handleWallpaperRequest = useLastCallback((wallpaper: ApiWallpaper) => {
+    requestedWallpaperRef.current = wallpaper;
+  });
+
+  const handleWallPaperBlurChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setThemeSettings({ theme: themeRef.current!, isBlurred: e.target.checked });
-  }, [setThemeSettings]);
+  });
 
-  const lang = useOldLang();
+  const handlePatternIntensityChange = useLastCallback((value: number) => {
+    setThemeSettings({ theme: themeRef.current!, patternIntensityFactor: value });
+  });
+
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
     onBack: onReset,
   });
 
-  const isUploading = loadedWallpapers?.[0] && loadedWallpapers[0].slug === UPLOADING_WALLPAPER_SLUG;
+  // Blur only applies to a file-backed image (uploaded or server photo), so disable it for colors,
+  // gradients and patterns — matching WebK
+  const isImageBackground = Boolean(themeSettings?.background) && !themeSettings?.isPattern;
+  // The intensity slider only applies to pattern wallpapers (custom or the built-in default)
+  const isPatternBackground = buildWallpaperRenderModel(theme, themeSettings || {}).isPattern;
+  const patternIntensityFactor = themeSettings?.patternIntensityFactor ?? DEFAULT_PATTERN_INTENSITY_FACTOR;
+
+  // Keep the server order (the user's own wallpapers come first), skipping unrenderable
+  // patterns and dropping duplicates that appear in both the personal list and the default set
+  const visibleWallpapers = useMemo(() => {
+    if (!loadedWallpapers) return undefined;
+
+    const seenKeys = new Set<string>();
+    return loadedWallpapers.filter((wallpaper) => {
+      const colors = getWallpaperColors(wallpaper.settings);
+
+      // Unflagged (neither `creator` nor `default`) patterns are the auto-installed standard
+      // light/dark backgrounds — our built-in default, applied via "Reset to Defaults", covers
+      // them. A pattern the user installed from the catalogue keeps its flagged twin visible.
+      if (wallpaper.isPattern && !wallpaper.isCreator && !wallpaper.isDefault) return false;
+      // Pale default patterns belong to chat themes rather than the general background picker
+      if (wallpaper.isDefault && wallpaper.isPattern && colors.length < MIN_CATALOGUE_PATTERN_COLORS) {
+        return false;
+      }
+      if (!isRenderableWallpaper(wallpaper)) return false;
+
+      const key = getWallpaperKey(wallpaper);
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+  }, [loadedWallpapers]);
 
   return (
     <div className="SettingsGeneralBackground settings-content custom-scroll">
-      <div className="settings-item pt-3">
-        <ListItem
-          icon="camera-add"
-          className="mb-0"
+      <Island>
+        <Row
+          before={<RowIcon name="camera-add" />}
+          title={lang('UploadImage')}
+          dividerInset={RowDividerInset.IconRegular}
           disabled={isUploading}
           onClick={handleUploadWallpaper}
-        >
-          {lang('UploadImage')}
-        </ListItem>
+        />
 
-        <ListItem
-          icon="colorize"
-          className="mb-0"
+        <Row
+          before={<RowIcon name="colorize" />}
+          title={lang('SetColor')}
+          dividerInset={RowDividerInset.IconRegular}
           onClick={handleSetColor}
-        >
-          {lang('SetColor')}
-        </ListItem>
+        />
 
-        <ListItem icon="favorite" onClick={handleResetToDefault}>
-          {lang('ThemeResetToDefaults')}
-        </ListItem>
+        <Row
+          before={<RowIcon name="star-regular" />}
+          title={lang('ThemeResetToDefaults')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={handleResetToDefault}
+        />
 
         <Checkbox
           label={lang('BackgroundBlurred')}
-          checked={Boolean(isBlurred)}
+          checked={isImageBackground && Boolean(isBlurred)}
+          disabled={!isImageBackground}
           onChange={handleWallPaperBlurChange}
         />
-      </div>
 
-      {loadedWallpapers ? (
+        <RangeSlider
+          label={lang('BackgroundPatternIntensity')}
+          value={patternIntensityFactor}
+          disabled={!isPatternBackground}
+          onChange={handlePatternIntensityChange}
+        />
+      </Island>
+
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('ChatBackgroundColorThemes')}</IslandTitle>
+
+      {visibleWallpapers ? (
         <div className="settings-wallpapers">
-          {loadedWallpapers.map((wallpaper) => (
+          {visibleWallpapers.map((wallpaper) => (
             <WallpaperTile
-              key={wallpaper.slug}
+              key={getWallpaperKey(wallpaper)}
               wallpaper={wallpaper}
               theme={theme}
-              isSelected={background === wallpaper.slug}
+              isSelected={isWallpaperSelected(wallpaper, themeSettings)}
+              onRequest={handleWallpaperRequest}
               onClick={handleWallPaperSelect}
             />
           ))}
@@ -171,15 +262,16 @@ const SettingsGeneralBackground: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const theme = selectTheme(global);
-    const { background, isBlurred } = global.settings.themes[theme] || {};
+    const themeSettings = selectChatWallpaperSettings(global);
     const { loadedWallpapers } = global.settings;
 
     return {
-      background,
-      isBlurred,
+      themeSettings,
+      isBlurred: themeSettings?.isBlurred,
       loadedWallpapers,
+      isUploading: selectIsWallpaperUploading(global),
       theme,
     };
   },

@@ -1,41 +1,40 @@
-import React, { memo, useMemo, useState } from '../../../lib/teact/teact';
+import { memo, useMemo, useState } from '../../../lib/teact/teact';
 
 import type { ApiUser } from '../../../api/types';
 
-import { filterUsersByName } from '../../../global/helpers';
-import { unique } from '../../../util/iteratees';
+import { filterPeersByQuery } from '../../../global/helpers/peers';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
+import { buildPrivacyListIds } from '../helpers/privacyListIds';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import PeerPicker from '../../common/pickers/PeerPicker';
 
 interface OwnProps {
   id: string;
   contactListIds?: string[];
-  currentUserId: string;
+  usersById: Record<string, ApiUser>;
   selectedIds?: string[];
   lockedIds?: string[];
-  usersById: Record<string, ApiUser>;
   onSelect: (selectedIds: string[]) => void;
 }
 
 function AllowDenyList({
   id,
   contactListIds,
-  currentUserId,
   usersById,
   selectedIds,
   lockedIds,
   onSelect,
 }: OwnProps) {
-  const lang = useOldLang();
+  const lang = useLang();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [initialSelectedIds] = useState(selectedIds);
   const displayedIds = useMemo(() => {
-    const contactIds = (contactListIds || []).filter((userId) => userId !== currentUserId);
-    return unique(filterUsersByName([...selectedIds || [], ...contactIds], usersById, searchQuery));
-  }, [contactListIds, currentUserId, searchQuery, selectedIds, usersById]);
+    const ids = buildPrivacyListIds(lang, usersById, contactListIds, initialSelectedIds);
+    return filterPeersByQuery({ ids, query: searchQuery, type: 'user' });
+  }, [lang, usersById, contactListIds, initialSelectedIds, searchQuery]);
 
   return (
     <PeerPicker
@@ -47,6 +46,7 @@ function AllowDenyList({
       filterPlaceholder={lang('Search')}
       searchInputId={`${id}-picker-search`}
       isSearchable
+      withIslands
       withDefaultPadding
       forceShowSelf
       onSelectedIdsChange={onSelect}

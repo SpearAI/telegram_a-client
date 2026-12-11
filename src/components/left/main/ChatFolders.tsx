@@ -1,43 +1,39 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useRef,
-} from '../../../lib/teact/teact';
-import { getActions, getGlobal, withGlobal } from '../../../global';
+import { memo, useEffect, useMemo, useRef } from '@teact';
+import { getActions, withGlobal } from '../../../global';
 
-import type { ApiChatFolder, ApiChatlistExportedInvite, ApiSession } from '../../../api/types';
+import type { ApiChatFolder, ApiChatlistExportedInvite } from '../../../api/types';
 import type { GlobalState } from '../../../global/types';
 import type { FolderEditDispatch } from '../../../hooks/reducers/useFoldersReducer';
-import type { LeftColumnContent, SettingsScreens } from '../../../types';
-import type { MenuItemContextAction } from '../../ui/ListItem';
-import type { TabWithProperties } from '../../ui/TabList';
+import type { AnimationLevel } from '../../../types';
 
 import { ALL_FOLDER_ID } from '../../../config';
-import { selectCanShareFolder, selectTabState } from '../../../global/selectors';
+import { selectTabState } from '../../../global/selectors';
 import { selectCurrentLimit } from '../../../global/selectors/limits';
+import { selectSharedSettings } from '../../../global/selectors/sharedState';
+import { IS_TOUCH_ENV } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import captureEscKeyListener from '../../../util/captureEscKeyListener';
 import { captureEvents, SwipeDirection } from '../../../util/captureEvents';
-import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
-import { IS_TOUCH_ENV } from '../../../util/windowEnvironment';
+import { resolveTransitionName } from '../../../util/resolveTransitionName';
 
-import useDerivedState from '../../../hooks/useDerivedState';
-import { useFolderManagerForUnreadCounters } from '../../../hooks/useFolderManager';
+import useFolderTabs from '../../../hooks/useFolderTabs';
 import useHistoryBack from '../../../hooks/useHistoryBack';
+import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
+import useKeyboardShortcuts from '../../../hooks/useKeyboardShortcuts';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import useScrolledState from '../../../hooks/useScrolledState';
 import useShowTransition from '../../../hooks/useShowTransition';
 
 import StoryRibbon from '../../story/StoryRibbon';
-import TabList from '../../ui/TabList';
 import Transition from '../../ui/Transition';
+import ChatFolderTabList from './ChatFolderTabList';
 import ChatList from './ChatList';
 
 type OwnProps = {
-  onSettingsScreenSelect: (screen: SettingsScreens) => void;
   foldersDispatch: FolderEditDispatch;
-  onLeftColumnContentChange: (content: LeftColumnContent) => void;
-  shouldHideFolderTabs?: boolean;
   isForumPanelOpen?: boolean;
+  isFoldersSidebarShown?: boolean;
 };
 
 type StateProps = {
@@ -45,7 +41,8 @@ type StateProps = {
   folderInvitesById: Record<number, ApiChatlistExportedInvite[]>;
   orderedFolderIds?: number[];
   activeChatFolder: number;
-  currentUserId?: string;
+  unreadOnlyFolderIds?: number[];
+  animationLevel: AnimationLevel;
   shouldSkipHistoryAnimations?: boolean;
   maxFolders: number;
   maxChatLists: number;
@@ -54,163 +51,97 @@ type StateProps = {
   hasArchivedStories?: boolean;
   archiveSettings: GlobalState['archiveSettings'];
   isStoryRibbonShown?: boolean;
-  sessions?: Record<string, ApiSession>;
 };
 
-const SAVED_MESSAGES_HOTKEY = '0';
 const FIRST_FOLDER_INDEX = 0;
 
-const ChatFolders: FC<OwnProps & StateProps> = ({
+const ChatFolders = ({
   foldersDispatch,
-  onSettingsScreenSelect,
-  onLeftColumnContentChange,
   chatFoldersById,
   orderedFolderIds,
   activeChatFolder,
-  currentUserId,
+  unreadOnlyFolderIds,
   isForumPanelOpen,
+  animationLevel,
   shouldSkipHistoryAnimations,
   maxFolders,
   maxChatLists,
-  shouldHideFolderTabs,
   folderInvitesById,
   maxFolderInvites,
   hasArchivedChats,
   hasArchivedStories,
   archiveSettings,
   isStoryRibbonShown,
-  sessions,
-}) => {
+  isFoldersSidebarShown,
+}: OwnProps & StateProps) => {
   const {
     loadChatFolders,
     setActiveChatFolder,
-    openChat,
-    openShareChatFolderModal,
-    openDeleteChatFolderModal,
-    openEditChatFolder,
-    openLimitReachedModal,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const transitionRef = useRef<HTMLDivElement>(null);
+  const transitionRef = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
+
+  const { isAtBeginning, handleScroll, updateScrollState } = useScrolledState();
 
   useEffect(() => {
     loadChatFolders();
   }, []);
 
-  const {
-    ref,
-    shouldRender: shouldRenderStoryRibbon,
-    getIsClosing: getIsStoryRibbonClosing,
-  } = useShowTransition({
+  useEffect(() => {
+    const activeList = transitionRef.current?.querySelector<HTMLElement>('.chat-list.Transition_slide-active');
+    updateScrollState(activeList ?? undefined);
+  }, [activeChatFolder, updateScrollState]);
+
+  const { ref, shouldRender: shouldRenderStoryRibbon } = useShowTransition({
     isOpen: isStoryRibbonShown,
     className: false,
     withShouldRender: true,
   });
-  const isStoryRibbonClosing = useDerivedState(getIsStoryRibbonClosing);
+  const isStoryRibbonClosing = !isStoryRibbonShown && shouldRenderStoryRibbon;
 
-  const allChatsFolder: ApiChatFolder = useMemo(() => {
-    return {
-      id: ALL_FOLDER_ID,
-      title: orderedFolderIds?.[0] === ALL_FOLDER_ID ? lang('FilterAllChatsShort') : lang('FilterAllChats'),
-      includedChatIds: MEMO_EMPTY_ARRAY,
-      excludedChatIds: MEMO_EMPTY_ARRAY,
-    } satisfies ApiChatFolder;
-  }, [orderedFolderIds, lang]);
+  const { observe: observeIntersectionForPlaying } = useIntersectionObserver({ rootRef: ref });
 
-  const displayedFolders = useMemo(() => {
-    return orderedFolderIds
-      ? orderedFolderIds.map((id) => {
-        if (id === ALL_FOLDER_ID) {
-          return allChatsFolder;
-        }
+  const scrollToTop = useLastCallback(() => {
+    const activeList = ref.current?.querySelector<HTMLElement>('#LeftColumn .chat-list.Transition_slide-active');
+    activeList?.scrollTo({
+      top: 0,
+      behavior: 'smooth',
+    });
+  });
 
-        return chatFoldersById[id] || {};
-      }).filter(Boolean)
-      : undefined;
-  }, [chatFoldersById, allChatsFolder, orderedFolderIds]);
+  const openFolder = useLastCallback((index: number) => {
+    if (activeChatFolder === index) return;
+
+    setActiveChatFolder({ activeChatFolder: index }, { forceOnHeavyAnimation: true });
+  });
+
+  const { displayedFolders, folderTabs } = useFolderTabs({
+    sidebarMode: false,
+    noEmoticons: true,
+    orderedFolderIds,
+    chatFoldersById,
+    maxFolders,
+    maxChatLists,
+    folderInvitesById,
+    maxFolderInvites,
+    unreadOnlyFolderIds,
+    observeIntersectionForPlaying,
+    onOpenFolder: openFolder,
+  });
 
   const allChatsFolderIndex = displayedFolders?.findIndex((folder) => folder.id === ALL_FOLDER_ID);
   const isInAllChatsFolder = allChatsFolderIndex === activeChatFolder;
   const isInFirstFolder = FIRST_FOLDER_INDEX === activeChatFolder;
 
-  const folderCountersById = useFolderManagerForUnreadCounters();
-  const folderTabs = useMemo(() => {
-    if (!displayedFolders || !displayedFolders.length) {
-      return undefined;
+  const handleSwitchTab = useLastCallback((index: number) => {
+    if (activeChatFolder === index) {
+      scrollToTop();
+      return;
     }
 
-    return displayedFolders.map((folder, i) => {
-      const { id, title } = folder;
-      const isBlocked = id !== ALL_FOLDER_ID && i > maxFolders - 1;
-      const canShareFolder = selectCanShareFolder(getGlobal(), id);
-      const contextActions: MenuItemContextAction[] = [];
-
-      if (canShareFolder) {
-        contextActions.push({
-          title: lang('ChatList.ContextMenuShare'),
-          icon: 'link',
-          handler: () => {
-            const chatListCount = Object.values(chatFoldersById).reduce((acc, el) => acc + (el.isChatList ? 1 : 0), 0);
-            if (chatListCount >= maxChatLists && !folder.isChatList) {
-              openLimitReachedModal({
-                limit: 'chatlistJoined',
-              });
-              return;
-            }
-
-            // Greater amount can be after premium downgrade
-            if (folderInvitesById[id]?.length >= maxFolderInvites) {
-              openLimitReachedModal({
-                limit: 'chatlistInvites',
-              });
-              return;
-            }
-
-            openShareChatFolderModal({
-              folderId: id,
-            });
-          },
-        });
-      }
-
-      if (id !== ALL_FOLDER_ID) {
-        contextActions.push({
-          title: lang('FilterEdit'),
-          icon: 'edit',
-          handler: () => {
-            openEditChatFolder({ folderId: id });
-          },
-        });
-
-        contextActions.push({
-          title: lang('FilterDeleteItem'),
-          icon: 'delete',
-          destructive: true,
-          handler: () => {
-            openDeleteChatFolderModal({ folderId: id });
-          },
-        });
-      }
-
-      return {
-        id,
-        title,
-        badgeCount: folderCountersById[id]?.chatsCount,
-        isBadgeActive: Boolean(folderCountersById[id]?.notificationsCount),
-        isBlocked,
-        contextActions: contextActions?.length ? contextActions : undefined,
-      } satisfies TabWithProperties;
-    });
-  }, [
-    displayedFolders, maxFolders, folderCountersById, lang, chatFoldersById, maxChatLists, folderInvitesById,
-    maxFolderInvites,
-  ]);
-
-  const handleSwitchTab = useLastCallback((index: number) => {
-    setActiveChatFolder({ activeChatFolder: index }, { forceOnHeavyAnimation: true });
+    openFolder(index);
   });
 
   // Prevent `activeTab` pointing at non-existing folder after update
@@ -231,7 +162,7 @@ const ChatFolders: FC<OwnProps & StateProps> = ({
 
     return captureEvents(transitionRef.current!, {
       selectorToPreventScroll: '.chat-list',
-      onSwipe: ((e, direction) => {
+      onSwipe: (e, direction) => {
         if (direction === SwipeDirection.Left) {
           setActiveChatFolder(
             { activeChatFolder: Math.min(activeChatFolder + 1, folderTabs.length - 1) },
@@ -244,7 +175,7 @@ const ChatFolders: FC<OwnProps & StateProps> = ({
         }
 
         return false;
-      }),
+      },
     });
   }, [activeChatFolder, folderTabs, isForumPanelOpen, setActiveChatFolder]);
 
@@ -261,99 +192,95 @@ const ChatFolders: FC<OwnProps & StateProps> = ({
     onBack: () => setActiveChatFolder({ activeChatFolder: FIRST_FOLDER_INDEX }, { forceOnHeavyAnimation: true }),
   });
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.code.startsWith('Digit') && folderTabs) {
-        const [, digit] = e.code.match(/Digit(\d)/) || [];
-        if (!digit) return;
+  useKeyboardShortcuts(useMemo(() => (folderTabs ? {
+    openFolderByNumber: (e: KeyboardEvent) => {
+      const [, digit] = e.code.match(/Digit(\d)/) || [];
+      const folder = Number(digit) - 1;
+      if (folder > folderTabs.length - 1) return false;
 
-        if (digit === SAVED_MESSAGES_HOTKEY) {
-          openChat({ id: currentUserId, shouldReplaceHistory: true });
-          return;
-        }
-
-        const folder = Number(digit) - 1;
-        if (folder > folderTabs.length - 1) return;
-
-        setActiveChatFolder({ activeChatFolder: folder }, { forceOnHeavyAnimation: true });
-        e.preventDefault();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown, true);
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [currentUserId, folderTabs, openChat, setActiveChatFolder]);
+      setActiveChatFolder({ activeChatFolder: folder }, { forceOnHeavyAnimation: true });
+      return true;
+    },
+  } : undefined), [folderTabs]));
 
   const {
     ref: placeholderRef,
     shouldRender: shouldRenderPlaceholder,
   } = useShowTransition({
-    isOpen: !orderedFolderIds,
+    isOpen: !orderedFolderIds && !isFoldersSidebarShown,
     noMountTransition: true,
     withShouldRender: true,
   });
 
   function renderCurrentTab(isActive: boolean) {
-    const activeFolder = Object.values(chatFoldersById)
-      .find(({ id }) => id === folderTabs![activeChatFolder].id);
+    const activeFolderId = folderTabs?.[activeChatFolder]?.id ?? ALL_FOLDER_ID;
+    const activeFolder = Object.values(chatFoldersById).find(({ id }) => id === activeFolderId);
     const isFolder = activeFolder && !isInAllChatsFolder;
+    const isUnreadOnly = unreadOnlyFolderIds?.includes(activeFolderId);
 
     return (
       <ChatList
         folderType={isFolder ? 'folder' : 'all'}
         folderId={isFolder ? activeFolder.id : undefined}
+        isUnreadOnly={isUnreadOnly}
         isActive={isActive}
         isForumPanelOpen={isForumPanelOpen}
         foldersDispatch={foldersDispatch}
-        onSettingsScreenSelect={onSettingsScreenSelect}
-        onLeftColumnContentChange={onLeftColumnContentChange}
+        isMainList
         canDisplayArchive={(hasArchivedChats || hasArchivedStories) && !archiveSettings.isHidden}
         archiveSettings={archiveSettings}
-        sessions={sessions}
+        isFoldersSidebarShown={isFoldersSidebarShown}
+        isStoryRibbonShown={isStoryRibbonShown}
+        withTags
+        onScroll={handleScroll}
       />
     );
   }
 
-  const shouldRenderFolders = folderTabs && folderTabs.length > 1;
+  const hasFolders = folderTabs && folderTabs.length > 1;
+  const shouldRenderFolders = hasFolders && !isFoldersSidebarShown;
 
   return (
     <div
       ref={ref}
       className={buildClassName(
         'ChatFolders',
-        shouldRenderFolders && shouldHideFolderTabs && 'ChatFolders--tabs-hidden',
         shouldRenderStoryRibbon && 'with-story-ribbon',
+        isFoldersSidebarShown && 'ChatFolders--tabs-sidebar-shown',
       )}
     >
       {shouldRenderStoryRibbon && <StoryRibbon isClosing={isStoryRibbonClosing} />}
-      {shouldRenderFolders ? (
-        <TabList
-          contextRootElementSelector="#LeftColumn"
-          tabs={folderTabs}
-          activeTab={activeChatFolder}
-          onSwitchTab={handleSwitchTab}
-          areFolders
-        />
-      ) : shouldRenderPlaceholder ? (
-        <div ref={placeholderRef} className="tabs-placeholder" />
-      ) : undefined}
-      <Transition
-        ref={transitionRef}
-        name={shouldSkipHistoryAnimations ? 'none' : lang.isRtl ? 'slideOptimizedRtl' : 'slideOptimized'}
-        activeKey={activeChatFolder}
-        renderCount={shouldRenderFolders ? folderTabs.length : undefined}
+      <div className={buildClassName(
+        'ChatFolders-content',
+        shouldRenderFolders && 'with-tabs',
+        !shouldRenderFolders && !isAtBeginning && 'scrolled',
+      )}
       >
-        {renderCurrentTab}
-      </Transition>
+        {shouldRenderFolders ? (
+          <ChatFolderTabList
+            tabs={folderTabs}
+            activeTab={activeChatFolder}
+            onSwitchTab={handleSwitchTab}
+            onFileHoverOpen={openFolder}
+          />
+        ) : shouldRenderPlaceholder ? (
+          <div ref={placeholderRef} className="tabs-placeholder" />
+        ) : undefined}
+        <Transition
+          ref={transitionRef}
+          name={resolveTransitionName('slideOptimized', animationLevel, shouldSkipHistoryAnimations, lang.isRtl)}
+          activeKey={activeChatFolder}
+          renderCount={hasFolders ? folderTabs.length : undefined}
+        >
+          {renderCurrentTab}
+        </Transition>
+      </div>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const {
       chatFolders: {
         byId: chatFoldersById,
@@ -370,13 +297,10 @@ export default memo(withGlobal<OwnProps>(
           archived: archivedStories,
         },
       },
-      activeSessions: {
-        byHash: sessions,
-      },
-      currentUserId,
       archiveSettings,
     } = global;
-    const { shouldSkipHistoryAnimations, activeChatFolder } = selectTabState(global);
+    const { animationLevel } = selectSharedSettings(global);
+    const { shouldSkipHistoryAnimations, activeChatFolder, unreadOnlyFolderIds } = selectTabState(global);
     const { storyViewer: { isRibbonShown: isStoryRibbonShown } } = selectTabState(global);
 
     return {
@@ -384,7 +308,8 @@ export default memo(withGlobal<OwnProps>(
       folderInvitesById,
       orderedFolderIds,
       activeChatFolder,
-      currentUserId,
+      unreadOnlyFolderIds,
+      animationLevel,
       shouldSkipHistoryAnimations,
       hasArchivedChats: Boolean(archived?.length),
       hasArchivedStories: Boolean(archivedStories?.length),
@@ -393,7 +318,6 @@ export default memo(withGlobal<OwnProps>(
       maxChatLists: selectCurrentLimit(global, 'chatlistJoined'),
       archiveSettings,
       isStoryRibbonShown,
-      sessions,
     };
   },
 )(ChatFolders));

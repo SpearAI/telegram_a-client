@@ -1,21 +1,28 @@
+@use "../../styles/mixins";
+
 .modal :global(.modal-dialog) {
+  // The dialog glass takes the secondary surface, so the cards on it stand out
+  --modal-surface-color: var(--color-background-secondary);
+
   max-width: 28rem;
 }
 
 .modal :global(.modal-content) {
-  padding: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+
+  height: min(var(--story-settings-height, 38rem), 90vh);
+  padding: 0;
+
   color: var(--color-text);
-  height: min(38rem, 90vh);
 }
 
 .header {
-  padding: 1rem 1rem 0.75rem;
   display: flex;
-  align-items: center;
   flex-shrink: 0;
+  align-items: center;
+  padding: 1rem 1rem 0.75rem;
 }
 
 .closeButton {
@@ -23,170 +30,85 @@
 }
 
 .headerTitle {
-  margin-bottom: 0;
-  height: 100%;
-  line-height: 1;
   display: flex;
   align-items: center;
+
+  height: 100%;
+  margin-bottom: 0;
+
+  line-height: 1;
 }
 
 .content {
+  overflow: hidden;
+  flex: 1;
   min-height: 0;
   border-radius: 0 0 var(--border-radius-default) var(--border-radius-default);
-  overflow: hidden;
+}
+
+// Each screen scrolls on its own, so opening a list never inherits the scroll of the screen before it
+.screen {
+  --scrollable-hint-size: 1.5rem;
+
+  scrollbar-gutter: stable;
   overflow-y: auto;
+  height: 100%;
+  padding-inline: 1rem;
+
+  @include mixins.adapt-padding-to-scrollbar(1rem);
 }
 
-.section {
-  padding: 0 0.5rem;
-
-  & + & {
-    border-top: 0.75rem solid #181818;
-  }
+// Only the top edge fades: the bottom one is covered by the sticky button
+.modal .screen:global(.with-scrollable-hint) {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scrollable-hint-mask-size));
+  mask-position: 0 calc(var(--scrollable-hint-top-mask-outset) * -1);
+  mask-size: 100% calc(100% + var(--scrollable-hint-top-mask-outset));
 }
 
-.title {
-  font-size: 1rem;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  padding: 0 0.75rem 0.75rem;
-}
-
-.list {
+.screenContent {
   display: flex;
   flex-direction: column;
+  min-height: 100%;
 }
 
-.option {
-  display: flex;
-  align-items: center;
+.listScreen {
   position: relative;
-  overflow: hidden;
-  margin-bottom: 0;
-  padding: 0.4375rem 0 0.4375rem 3.5rem;
-  border-radius: var(--border-radius-default);
-
-  @media (hover: hover) {
-    &:hover,
-    &:focus {
-      background-color: var(--color-chat-hover);
-    }
-  }
-
-  &::before,
-  &::after {
-    content: "";
-    display: block;
-    position: absolute;
-    left: 1rem;
-    top: 50%;
-    width: 1.25rem;
-    height: 1.25rem;
-    transform: translateY(-50%);
-  }
-
-  &::before {
-    border: 2px solid var(--color-borders-input);
-    border-radius: 50%;
-    background-color: var(--color-background);
-    opacity: 1;
-    transition: border-color 0.1s ease, opacity 0.1s ease;
-  }
-
-  &::after {
-    left: 1.3125rem;
-    width: 0.625rem;
-    height: 0.625rem;
-    border-radius: 50%;
-    background: var(--color-primary);
-    opacity: 0;
-    transition: opacity 0.1s ease;
-  }
-
-  &.checked {
-    &::before {
-      border-color: var(--color-primary);
-    }
-
-    &::after {
-      opacity: 1;
-    }
-  }
+  height: 100%;
+  padding: 0 1rem 1rem;
 }
 
-.input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  top: -1rem;
-  z-index: -1;
-}
-
-.icon {
-  display: flex;
-  flex: 0 0 2.625rem;
-  align-items: center;
-  justify-content: center;
-  width: 2.625rem;
-  height: 2.625rem;
-  border-radius: 50%;
-  background: linear-gradient(180deg, var(--color-from) 0%, var(--color-to) 100%);
-  color: #fff;
-  font-size: 1.5rem;
-  margin-inline-end: 1rem;
-
-  > :global(.icon-group-filled) {
-    font-size: 1.25rem;
-  }
-}
-
-.action {
-  width: 100%;
-  color: #8774E1;
-  cursor: var(--custom-cursor, pointer);
-  opacity: 0.8;
-  transition: opacity 200ms;
-
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-
-  > :global(.icon) {
-    font-size: 0.875rem;
-    line-height: 1;
-    vertical-align: -0.0625rem;
-  }
-
-  @media (hover: hover) {
-    &:hover,
-    &:active {
-      opacity: 1;
-    }
-  }
-}
-
-.optionContent {
+.listScreenWithSave {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  overflow: hidden;
+  padding-bottom: 0;
 }
 
-.footer {
-  background-color: #181818;
-  flex-grow: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.info {
-  color: var(--color-text-secondary);
-  font-size: 0.875rem;
-  padding: 0.5rem 1rem;
+.listScreenList {
+  flex: 1;
+  min-height: 0;
 }
 
 .submit {
-  padding: 1rem;
+  // The fade takes the color of the dialog glass
+  --_fade-color: color-mix(in srgb, var(--color-background-secondary) var(--modal-glass-tint), transparent);
+
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+
   margin-top: auto;
+  padding-block: 1rem;
+
+  background:
+    linear-gradient(
+      to top,
+      var(--_fade-color) 0%,
+      var(--_fade-color) 70%,
+      transparent 100%
+    );
+}
+
+.submitButton {
+  border-radius: 1.5rem;
+  font-weight: var(--font-weight-semibold);
 }

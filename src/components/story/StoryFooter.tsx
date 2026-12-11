@@ -1,16 +1,17 @@
-import React, { memo, useMemo } from '../../lib/teact/teact';
+import { memo, useMemo } from '../../lib/teact/teact';
 import { getActions, getGlobal } from '../../global';
 
 import type { ApiStory } from '../../api/types';
 
 import { HEART_REACTION } from '../../config';
 import {
-  getReactionKey, getStoryKey, isSameReaction, isUserId,
+  getReactionKey, getStoryKey, isSameReaction,
 } from '../../global/helpers';
 import buildClassName from '../../util/buildClassName';
+import { isUserId } from '../../util/entities/ids';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import AvatarList from '../common/AvatarList';
 import Icon from '../common/icons/Icon';
@@ -29,7 +30,7 @@ const StoryFooter = ({
   className,
 }: OwnProps) => {
   const { openStoryViewModal, openForwardMenu, sendStoryReaction } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const {
     views, isOut, peerId, id: storyId, sentReaction,
@@ -102,9 +103,14 @@ const StoryFooter = ({
         )}
 
         {isChannel ? (
-          <span className={styles.views}><Icon name="channelviews" className={styles.viewIcon} />{viewsCount}</span>
+          <span className={styles.views}>
+            <Icon name="eye" className={styles.viewIcon} />
+            {viewsCount}
+          </span>
         ) : (
-          <span className={styles.views}>{lang('Views', viewsCount, 'i')}</span>
+          <span className={styles.views}>
+            {lang('Views', { count: lang.number(viewsCount) }, { pluralValue: viewsCount })}
+          </span>
         )}
         {Boolean(reactionsCount) && !isChannel && (
           <span className={styles.reactionCount}>
@@ -122,9 +128,8 @@ const StoryFooter = ({
           onClick={handleForwardClick}
           ariaLabel={lang('Forward')}
           className={styles.footerItem}
-        >
-          <Icon name="forward" />
-        </Button>
+          iconName="forward"
+        />
       )}
       {isChannel && (
         <>
@@ -135,10 +140,9 @@ const StoryFooter = ({
                 color="translucent"
                 size="smaller"
                 nonInteractive
-                ariaLabel={lang('PublicShares')}
-              >
-                <Icon name="loop" />
-              </Button>
+                ariaLabel={lang('StatsMessagePublicShares')}
+                iconName="loop"
+              />
               <span>{forwardsCount}</span>
             </div>
           )}

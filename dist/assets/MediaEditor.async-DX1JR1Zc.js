@@ -1,0 +1,2 @@
+import{Jr as e,Yr as t,yD as n}from"./index-Ka9szka-.js";var r=`/Users/tverdokhlibp/Documents/Projects/telegram_a-client/src/components/ui/mediaEditor/MediaEditor.async.tsx`,i=i=>{let a=e(t.Extra,`MediaEditor`,!i.isOpen);return a?n(a,{...i},void 0,!1,{fileName:r,lineNumber:10,columnNumber:24},void 0):void 0};export{i as t};
+//# sourceMappingURL=MediaEditor.async-DX1JR1Zc.js.map

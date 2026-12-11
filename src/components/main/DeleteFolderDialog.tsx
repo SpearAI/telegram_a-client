@@ -1,10 +1,9 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import { memo, useCallback } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
 import type { ApiChatFolder } from '../../api/types';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 
 import ConfirmDialog from '../ui/ConfirmDialog';
@@ -13,11 +12,11 @@ export type OwnProps = {
   folder?: ApiChatFolder;
 };
 
-const DeleteFolderDialog: FC<OwnProps> = ({
+const DeleteFolderDialog = ({
   folder,
-}) => {
+}: OwnProps) => {
   const { closeDeleteChatFolderModal, deleteChatFolder, openDeleteChatFolderModal } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const isOpen = Boolean(folder);
 
@@ -27,7 +26,7 @@ const DeleteFolderDialog: FC<OwnProps> = ({
   const handleDeleteFolderMessage = useCallback(() => {
     closeDeleteChatFolderModal();
     if (isMyChatlist) {
-      openDeleteChatFolderModal({ folderId: renderingFolder!.id, isConfirmedForChatlist: true });
+      openDeleteChatFolderModal({ folderId: renderingFolder.id, isConfirmedForChatlist: true });
     } else {
       deleteChatFolder({ id: renderingFolder!.id });
     }

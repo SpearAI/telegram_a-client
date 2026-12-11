@@ -1,16 +1,15 @@
-import type { RefObject } from 'react';
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import type { ElementRef } from '../../lib/teact/teact';
+import {
   memo, useEffect, useRef,
 } from '../../lib/teact/teact';
 
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
 import buildClassName from '../../util/buildClassName';
 
 import useFlag from '../../hooks/useFlag';
 import useInputFocusOnOpen from '../../hooks/useInputFocusOnOpen';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import Icon from '../common/icons/Icon';
 import Button from './Button';
@@ -20,7 +19,7 @@ import Transition from './Transition';
 import './SearchInput.scss';
 
 type OwnProps = {
-  ref?: RefObject<HTMLInputElement>;
+  ref?: ElementRef<HTMLInputElement>;
   children?: React.ReactNode;
   resultsItemSelector?: string;
   className?: string;
@@ -39,18 +38,20 @@ type OwnProps = {
   hasDownButton?: boolean;
   teactExperimentControlled?: boolean;
   withBackIcon?: boolean;
+  variant?: 'island';
   onChange: (value: string) => void;
   onStartBackspace?: NoneToVoidFunction;
   onReset?: NoneToVoidFunction;
   onFocus?: NoneToVoidFunction;
   onBlur?: NoneToVoidFunction;
-  onClick?: NoneToVoidFunction;
+  onClick?: (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => void;
   onUpClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onDownClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onSpinnerClick?: NoneToVoidFunction;
+  onEnter?: NoneToVoidFunction;
 };
 
-const SearchInput: FC<OwnProps> = ({
+const SearchInput = ({
   ref,
   children,
   resultsItemSelector,
@@ -70,6 +71,7 @@ const SearchInput: FC<OwnProps> = ({
   hasDownButton,
   teactExperimentControlled,
   withBackIcon,
+  variant,
   onChange,
   onStartBackspace,
   onReset,
@@ -79,9 +81,9 @@ const SearchInput: FC<OwnProps> = ({
   onUpClick,
   onDownClick,
   onSpinnerClick,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  let inputRef = useRef<HTMLInputElement>(null);
+  onEnter,
+}: OwnProps) => {
+  let inputRef = useRef<HTMLInputElement>();
   if (ref) {
     inputRef = ref;
   }
@@ -102,7 +104,6 @@ const SearchInput: FC<OwnProps> = ({
     }
   }, [focused, placeholder]); // Trick for setting focus when selecting a contact to search for
 
-  const oldLang = useOldLang();
   const lang = useLang();
 
   function handleChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -125,8 +126,22 @@ const SearchInput: FC<OwnProps> = ({
   }
 
   const handleKeyDown = useLastCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!resultsItemSelector) return;
-    if (e.key === 'ArrowDown' || e.key === 'Enter') {
+    if (e.key === 'Enter') {
+      if (onEnter) {
+        e.preventDefault();
+        onEnter();
+        return;
+      }
+
+      if (resultsItemSelector) {
+        const element = document.querySelector(resultsItemSelector) as HTMLElement;
+        if (element) {
+          element.focus();
+        }
+      }
+    }
+
+    if (resultsItemSelector && e.key === 'ArrowDown') {
       const element = document.querySelector(resultsItemSelector) as HTMLElement;
       if (element) {
         element.focus();
@@ -140,9 +155,9 @@ const SearchInput: FC<OwnProps> = ({
 
   return (
     <div
-      className={buildClassName('SearchInput', className, isInputFocused && 'has-focus')}
+      className={buildClassName('SearchInput', className, variant, isInputFocused && 'has-focus')}
       onClick={onClick}
-      dir={oldLang.isRtl ? 'rtl' : undefined}
+      dir={lang.isRtl ? 'rtl' : undefined}
     >
       <Transition
         name="fade"
@@ -165,11 +180,12 @@ const SearchInput: FC<OwnProps> = ({
         id={inputId}
         type="text"
         dir="auto"
-        placeholder={placeholder || oldLang('Search')}
+        placeholder={placeholder || lang('Search')}
         className="form-control"
         value={value}
         disabled={disabled}
         autoComplete={autoComplete}
+        spellCheck={IS_TAURI ? false : undefined}
         onChange={handleChange}
         onFocus={handleFocus}
         onBlur={handleBlur}
@@ -181,24 +197,22 @@ const SearchInput: FC<OwnProps> = ({
           round
           size="tiny"
           color="translucent"
+          iconName="up"
           onClick={onUpClick}
           disabled={!onUpClick}
           ariaLabel={lang('AriaSearchOlderResult')}
-        >
-          <Icon name="up" />
-        </Button>
+        />
       )}
       {hasDownButton && (
         <Button
           round
           size="tiny"
           color="translucent"
+          iconName="down"
           onClick={onDownClick}
           disabled={!onDownClick}
           ariaLabel={lang('AriaSearchNewerResult')}
-        >
-          <Icon name="down" />
-        </Button>
+        />
       )}
       <Transition
         name="fade"
@@ -215,10 +229,9 @@ const SearchInput: FC<OwnProps> = ({
               round
               size="tiny"
               color="translucent"
+              iconName="close"
               onClick={onReset}
-            >
-              <Icon name="close" />
-            </Button>
+            />
           )
         )}
       </Transition>

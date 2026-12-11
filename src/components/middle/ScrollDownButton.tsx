@@ -1,13 +1,13 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useRef } from '../../lib/teact/teact';
+import { memo, useRef } from '../../lib/teact/teact';
 
 import type { IconName } from '../../types/icons';
+import type { RegularLangKey } from '../../types/language';
 
 import buildClassName from '../../util/buildClassName';
-import { formatIntegerCompact } from '../../util/textFormat';
+import { formatIntegerCompact } from '../../util/text/textFormat';
 
 import useContextMenuHandlers from '../../hooks/useContextMenuHandlers';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import Button from '../ui/Button';
 import Menu from '../ui/Menu';
@@ -17,25 +17,26 @@ import styles from './ScrollDownButton.module.scss';
 
 type OwnProps = {
   icon: IconName;
-  ariaLabelLang: string;
+  ariaLabelLang: RegularLangKey;
   unreadCount?: number;
   onClick: VoidFunction;
   onReadAll?: VoidFunction;
   className?: string;
+  testId?: string;
 };
 
-const ScrollDownButton: FC<OwnProps> = ({
+const ScrollDownButton = ({
   icon,
   ariaLabelLang,
   unreadCount,
   onClick,
   onReadAll,
   className,
-}) => {
-  const lang = useOldLang();
+  testId,
+}: OwnProps) => {
+  const lang = useLang();
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
   const {
     isContextMenuOpen,
     handleContextMenu,
@@ -44,7 +45,7 @@ const ScrollDownButton: FC<OwnProps> = ({
   } = useContextMenuHandlers(ref, !onReadAll);
 
   return (
-    <div className={buildClassName(styles.root, className)} ref={ref}>
+    <div className={buildClassName(styles.root, className)} ref={ref} data-testid={testId}>
       <Button
         color="secondary"
         round
@@ -52,10 +53,10 @@ const ScrollDownButton: FC<OwnProps> = ({
         onClick={onClick}
         onContextMenu={handleContextMenu}
         ariaLabel={lang(ariaLabelLang)}
-      >
-        <i className={buildClassName(styles.icon, 'icon', `icon-${icon}`)} />
-      </Button>
-      {Boolean(unreadCount) && <div className={styles.unreadCount}>{formatIntegerCompact(unreadCount)}</div>}
+        iconName={icon}
+        iconClassName={styles.icon}
+      />
+      {Boolean(unreadCount) && <div className={styles.unreadCount}>{formatIntegerCompact(lang, unreadCount)}</div>}
       {onReadAll && (
         <Menu
           isOpen={isContextMenuOpen}
@@ -65,7 +66,7 @@ const ScrollDownButton: FC<OwnProps> = ({
           positionX="right"
           positionY="bottom"
         >
-          <MenuItem icon="readchats" onClick={onReadAll}>{lang('MarkAllAsRead')}</MenuItem>
+          <MenuItem icon="readchats" onClick={onReadAll}>{lang('ChatListMarkAllAsRead')}</MenuItem>
         </Menu>
       )}
     </div>

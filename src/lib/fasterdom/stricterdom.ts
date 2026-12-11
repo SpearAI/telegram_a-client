@@ -54,9 +54,10 @@ export function forceMeasure(cb: () => any) {
 }
 
 const forcedMutationAllowedFor = new Set<Node>();
+const IGNORE_SUBTREE_ATTR = 'data-stricterdom-ignore';
 
-export function forceMutation(cb: () => any, nodes: Node | Node[]) {
-  if (phase !== 'measure') {
+export function forceMutation(cb: () => any, nodes: Node | Node[], allowAnyPhase?: boolean) {
+  if (!allowAnyPhase && phase !== 'measure') {
     throw new Error('The current phase is \'mutate\'');
   }
 
@@ -71,6 +72,19 @@ export function forceMutation(cb: () => any, nodes: Node | Node[]) {
   }
 
   return cb();
+}
+
+export function suppressStrict(cb: () => any) {
+  if (!isStrict) {
+    return cb();
+  }
+
+  disableStrict();
+  try {
+    return cb();
+  } finally {
+    enableStrict();
+  }
 }
 
 export function setHandler(handler?: ErrorHandler) {
@@ -107,7 +121,6 @@ function setupLayoutDetectors() {
         const nativeMethod = (prototype as any)[method]!;
         nativeMethods.set(`${name}#${method}`, nativeMethod);
 
-        // eslint-disable-next-line func-names
         (prototype as any)[method] = function (...args: any[]) {
           onMeasure(method);
 
@@ -157,6 +170,11 @@ function setupMutationObserver() {
           return;
         }
 
+        const targetElement = target instanceof Element ? target : target.parentElement;
+        if (targetElement?.closest(`[${IGNORE_SUBTREE_ATTR}]`)) {
+          return;
+        }
+
         if (type === 'childList' && target instanceof HTMLElement && target.contentEditable) {
           return;
         }
@@ -165,7 +183,10 @@ function setupMutationObserver() {
           return;
         }
 
-        // eslint-disable-next-line no-console
+        if (attributeName === 'open' && target instanceof HTMLDetailsElement) {
+          return;
+        }
+
         onError(new Error(`Unexpected mutation detected: \`${type === 'attributes' ? attributeName : type}\``));
       });
     }

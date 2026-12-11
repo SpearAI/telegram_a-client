@@ -1,10 +1,11 @@
 import type { ApiMessage } from '../../../api/types';
-import type { IAlbum } from '../../../types';
+import type { IAlbum, IDocumentGroup } from '../../../types';
 
-import { isActionMessage } from '../../../global/helpers';
-import { getDayStartAt } from '../../../util/dates/dateFormat';
+import { getMessageOriginalId, isActionMessage } from '../../../global/helpers';
+import { getMessageForumTopicId } from '../../../global/helpers/replies';
+import { getDayStartAt } from '../../../util/dates/dateMath';
 
-type SenderGroup = (ApiMessage | IAlbum)[];
+type SenderGroup = (ApiMessage | IAlbum | IDocumentGroup)[];
 
 const GROUP_INTERVAL_SECONDS = 600; // 10 minutes
 
@@ -14,24 +15,33 @@ export type MessageDateGroup = {
   senderGroups: SenderGroup[];
 };
 
-export function isAlbum(messageOrAlbum: ApiMessage | IAlbum): messageOrAlbum is IAlbum {
+export function isAlbum(messageOrAlbum: ApiMessage | IAlbum | IDocumentGroup): messageOrAlbum is IAlbum {
   return 'albumId' in messageOrAlbum;
 }
 
+export function isDocumentGroup(
+  messageOrAlbum: ApiMessage | IAlbum | IDocumentGroup,
+): messageOrAlbum is IDocumentGroup {
+  return 'documentGroupId' in messageOrAlbum;
+}
+
 export function groupMessages(
-  messages: ApiMessage[], firstUnreadId?: number, topMessageId?: number, isChatWithSelf?: boolean,
+  messages: ApiMessage[], firstUnreadId?: number, topMessageId?: number, isChatWithSelf?: boolean, withUsers?: boolean,
+  splitBeforeMessageId?: number, withTopicSplit?: boolean,
 ) {
-  let currentSenderGroup: SenderGroup = [];
-  let currentDateGroup = {
+  const initDateGroup: MessageDateGroup = {
     originalDate: messages[0].date,
     datetime: getDayStartAt(messages[0].date * 1000),
-    senderGroups: [currentSenderGroup],
+    senderGroups: [[]],
   };
   let currentAlbum: IAlbum | undefined;
+  let currentDocumentGroup: IDocumentGroup | undefined;
 
-  const dateGroups: MessageDateGroup[] = [currentDateGroup];
+  const dateGroups: MessageDateGroup[] = [initDateGroup];
 
   messages.forEach((message, index) => {
+    const currentDateGroup = dateGroups[dateGroups.length - 1];
+    const currentSenderGroup = currentDateGroup.senderGroups[currentDateGroup.senderGroups.length - 1];
     if (message.isInAlbum) {
       if (!currentAlbum) {
         currentAlbum = {
@@ -39,6 +49,8 @@ export function groupMessages(
           messages: [message],
           mainMessage: message,
           hasMultipleCaptions: false,
+          commentsMessage: message.hasComments ? message : undefined,
+          captionMessage: message.content.text ? message : undefined,
         } satisfies IAlbum;
       } else {
         currentAlbum.messages.push(message);
@@ -62,6 +74,20 @@ export function groupMessages(
         hasMultipleCaptions: false,
         isPaidMedia: true,
       } satisfies IAlbum);
+    } else if (message.groupedId) {
+      if (!currentDocumentGroup) {
+        currentDocumentGroup = {
+          documentGroupId: message.groupedId,
+          messages: [message],
+          firstMessageId: message.id,
+          commentsMessage: message.hasComments ? message : undefined,
+        } satisfies IDocumentGroup;
+      } else {
+        currentDocumentGroup.messages.push(message);
+        if (message.hasComments) {
+          currentDocumentGroup.commentsMessage = message;
+        }
+      }
     } else {
       currentSenderGroup.push(message);
     }
@@ -76,38 +102,52 @@ export function groupMessages(
       currentAlbum = undefined;
     }
 
-    const lastSenderGroupItem = currentSenderGroup[currentSenderGroup.length - 1];
-    if (nextMessage) {
+    if (
+      currentDocumentGroup
+      && (!nextMessage || !nextMessage.groupedId || nextMessage.groupedId !== currentDocumentGroup.documentGroupId)
+    ) {
+      currentSenderGroup.push(currentDocumentGroup);
+      currentDocumentGroup = undefined;
+    }
+
+    const lastMessageInSenderGroup = currentSenderGroup[currentSenderGroup.length - 1];
+    if (nextMessage && !currentAlbum && !currentDocumentGroup) {
       const nextMessageDayStartsAt = getDayStartAt(nextMessage.date * 1000);
       if (currentDateGroup.datetime !== nextMessageDayStartsAt) {
-        currentDateGroup = {
+        const newDateGroup: MessageDateGroup = {
           originalDate: nextMessage.date,
           datetime: nextMessageDayStartsAt,
-          senderGroups: [],
+          senderGroups: [[]],
         };
-        dateGroups.push(currentDateGroup);
-
-        currentSenderGroup = [];
-        currentDateGroup.senderGroups.push(currentSenderGroup);
+        dateGroups.push(newDateGroup);
       } else if (
         nextMessage.id === firstUnreadId
+        || (splitBeforeMessageId !== undefined && getMessageOriginalId(nextMessage) === splitBeforeMessageId)
         || message.senderId !== nextMessage.senderId
+        || message.isEphemeral !== nextMessage.isEphemeral
+        || message.ephemeralBotId !== nextMessage.ephemeralBotId
+        || message.guestChatViaId !== nextMessage.guestChatViaId
+        || (!withUsers && message.paidMessageStars)
+        || (nextMessage.suggestedPostInfo)
         || message.isOutgoing !== nextMessage.isOutgoing
         || message.postAuthorTitle !== nextMessage.postAuthorTitle
-        || (isActionMessage(message) && !message.content.action?.phoneCall)
-        || (isActionMessage(nextMessage) && !nextMessage.content.action?.phoneCall)
+        || (isActionMessage(message) && message.content.action?.type !== 'phoneCall')
+        || (isActionMessage(nextMessage) && nextMessage.content.action?.type !== 'phoneCall')
         || message.inlineButtons
         || nextMessage.inlineButtons
         || (nextMessage.date - message.date) > GROUP_INTERVAL_SECONDS
         || (topMessageId
           && (message.id === topMessageId
-            || (lastSenderGroupItem
-              && 'mainMessage' in lastSenderGroupItem && lastSenderGroupItem.mainMessage?.id === topMessageId))
-          && nextMessage.id !== topMessageId)
-        || (isChatWithSelf && message.forwardInfo?.fromId !== nextMessage.forwardInfo?.fromId)
+            || (lastMessageInSenderGroup && (
+              (isAlbum(lastMessageInSenderGroup) && lastMessageInSenderGroup.mainMessage.id === topMessageId)
+              || (isDocumentGroup(lastMessageInSenderGroup) && lastMessageInSenderGroup.firstMessageId === topMessageId)
+            )))
+            && nextMessage.id !== topMessageId
+            && !(message.groupedId && message.groupedId === nextMessage.groupedId))
+          || (isChatWithSelf && message.forwardInfo?.fromId !== nextMessage.forwardInfo?.fromId)
+          || (withTopicSplit && getMessageForumTopicId(message) !== getMessageForumTopicId(nextMessage))
       ) {
-        currentSenderGroup = [];
-        currentDateGroup.senderGroups.push(currentSenderGroup);
+        currentDateGroup.senderGroups.push([]);
       }
     }
   });

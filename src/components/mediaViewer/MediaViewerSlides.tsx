@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useLayoutEffect, useMemo, useRef, useSignal, useState,
 } from '../../lib/teact/teact';
 
@@ -8,6 +7,7 @@ import type { RealTouchEvent } from '../../util/captureEvents';
 import type { MediaViewerItem } from './helpers/getViewableMedia';
 
 import { animateNumber, timingFunctions } from '../../util/animation';
+import { IS_IOS, IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
 import {
   captureEvents,
@@ -15,16 +15,16 @@ import {
   SWIPE_DIRECTION_THRESHOLD,
   SWIPE_DIRECTION_TOLERANCE,
 } from '../../util/captureEvents';
+import { getIsKeyboardShortcut } from '../../util/keyboardShortcuts';
 import { clamp, isBetween, round } from '../../util/math';
 import { debounce } from '../../util/schedulers';
-import { IS_IOS, IS_TOUCH_ENV } from '../../util/windowEnvironment';
 
 import useTimeout from '../../hooks/schedulers/useTimeout';
 import useDebouncedCallback from '../../hooks/useDebouncedCallback';
 import useDerivedState from '../../hooks/useDerivedState';
 import useHistoryBack from '../../hooks/useHistoryBack';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 import { useSignalRef } from '../../hooks/useSignalRef';
 import { useFullscreenStatus } from '../../hooks/window/useFullscreen';
 import useWindowSize from '../../hooks/window/useWindowSize';
@@ -55,7 +55,7 @@ type OwnProps = {
   getNextItem: (from: MediaViewerItem, direction: number) => MediaViewerItem | undefined;
   selectItem: (item: MediaViewerItem) => void;
   loadMoreItemsIfNeeded: (item: MediaViewerItem) => void;
-  onFooterClick: () => void;
+  onFooterClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   handleSponsoredClick: (isFromMedia?: boolean) => void;
   onClose: () => void;
 };
@@ -72,8 +72,8 @@ const CLICK_Y_THRESHOLD = 80;
 const HEADER_HEIGHT = 60;
 const MAX_ZOOM = 4;
 const MIN_ZOOM = 1;
-let cancelAnimation: Function | undefined;
-let cancelZoomAnimation: Function | undefined;
+let cancelAnimation: ReturnType<typeof animateNumber> | undefined;
+let cancelZoomAnimation: ReturnType<typeof animateNumber> | undefined;
 
 type Transform = {
   x: number;
@@ -86,7 +86,7 @@ enum SwipeDirection {
   Vertical,
 }
 
-const MediaViewerSlides: FC<OwnProps> = ({
+const MediaViewerSlides = ({
   item,
   isVideo,
   isGif,
@@ -101,15 +101,12 @@ const MediaViewerSlides: FC<OwnProps> = ({
   onClose,
   onFooterClick,
   handleSponsoredClick,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const activeSlideRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const leftSlideRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const rightSlideRef = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  const lang = useLang();
+  const containerRef = useRef<HTMLDivElement>();
+  const activeSlideRef = useRef<HTMLDivElement>();
+  const leftSlideRef = useRef<HTMLDivElement>();
+  const rightSlideRef = useRef<HTMLDivElement>();
   const lastTransformRef = useRef<Transform>({ x: 0, y: 0, scale: 1 });
   const swipeDirectionRef = useRef<SwipeDirection | undefined>(undefined);
   const initialContentRectRef = useRef<DOMRect | undefined>(undefined);
@@ -127,8 +124,6 @@ const MediaViewerSlides: FC<OwnProps> = ({
   const activeItem = useDerivedState(getActiveItem);
   const { height: windowHeight, width: windowWidth, isResizing } = useWindowSize();
   const [getControlsVisible, setControlsVisible, lockControls] = useControlsSignal();
-
-  const lang = useOldLang();
 
   useHistoryBack({
     isActive: isOpen,
@@ -262,16 +257,11 @@ const MediaViewerSlides: FC<OwnProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       const { scale } = transformRef.current;
       if (scale !== 1) return;
-      switch (e.key) {
-        case 'Left': // IE/Edge specific value
-        case 'ArrowLeft':
-          changeSlide(-1);
-          break;
 
-        case 'Right': // IE/Edge specific value
-        case 'ArrowRight':
-          changeSlide(1);
-          break;
+      if (getIsKeyboardShortcut(e, 'previousMedia')) {
+        changeSlide(-1);
+      } else if (getIsKeyboardShortcut(e, 'nextMedia')) {
+        changeSlide(1);
       }
     };
 
@@ -282,9 +272,6 @@ const MediaViewerSlides: FC<OwnProps> = ({
       const initialContentRect = initialContentRectRef.current;
       if (!initialContentRect) return [{ x, y, scale }, true, true];
       // Get current content boundaries
-      let inBoundsX = true;
-      let inBoundsY = true;
-
       const centerX = (windowWidth - windowWidth * scale) / 2;
       const centerY = (windowHeight - windowHeight * scale) / 2;
 
@@ -292,12 +279,12 @@ const MediaViewerSlides: FC<OwnProps> = ({
       // based on initial content rect and current scale
       const minOffsetX = Math.max(-initialContentRect.left * scale, centerX);
       const maxOffsetX = windowWidth - initialContentRect.right * scale;
-      inBoundsX = isBetween(x, maxOffsetX, minOffsetX);
+      const inBoundsX = isBetween(x, maxOffsetX, minOffsetX);
       x = clamp(x, maxOffsetX, minOffsetX);
 
       const minOffsetY = Math.max(-initialContentRect.top * scale + offsetTop, centerY);
       const maxOffsetY = windowHeight - initialContentRect.bottom * scale;
-      inBoundsY = isBetween(y, maxOffsetY, minOffsetY);
+      const inBoundsY = isBetween(y, maxOffsetY, minOffsetY);
       y = clamp(y, maxOffsetY, minOffsetY);
 
       return [{ x, y, scale }, inBoundsX, inBoundsY];
@@ -743,6 +730,7 @@ const MediaViewerSlides: FC<OwnProps> = ({
         )}
         onClick={handleControlsVisibility}
         ref={activeSlideRef}
+        data-testid="media-viewer-current"
       >
         <MediaViewerContent
           item={activeItem}

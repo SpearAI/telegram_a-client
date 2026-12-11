@@ -1,17 +1,16 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { GroupCallConnectionState } from '../../../lib/secret-sauce';
+import type { GroupCallConnectionState } from '../../../lib/vibecalls';
 
 import { selectActiveGroupCall, selectGroupCallParticipant } from '../../../global/selectors/calls';
 import buildClassName from '../../../util/buildClassName';
 import { vibrateShort } from '../../../util/vibrate';
 import { LOCAL_TGS_URLS } from '../../common/helpers/animatedAssets';
 
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 
 import AnimatedIcon from '../../common/AnimatedIcon';
@@ -38,21 +37,21 @@ const REQUEST_TO_SPEAK_THROTTLE = 3000;
 const HOLD_TO_SPEAK_TIME = 200;
 const ICON_SIZE = 36;
 
-const MicrophoneButton: FC<OwnProps & StateProps> = ({
+const MicrophoneButton = ({
   className,
   noAudioStream,
   canSelfUnmute,
   isMuted,
   connectionState,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     toggleGroupCallMute,
     requestToSpeak,
     playGroupCallSound,
   } = getActions();
 
-  const lang = useOldLang();
-  const muteMouseDownState = useRef('up');
+  const lang = useLang();
+  const muteMouseDownStateRef = useRef('up');
 
   const [isRequestingToSpeak, setIsRequestingToSpeak] = useState(false);
   const isConnecting = connectionState !== 'connected';
@@ -113,11 +112,11 @@ const MicrophoneButton: FC<OwnProps & StateProps> = ({
       }, REQUEST_TO_SPEAK_THROTTLE);
       return;
     }
-    muteMouseDownState.current = 'down';
+    muteMouseDownStateRef.current = 'down';
     if (noAudioStream) {
       setTimeout(() => {
-        if (muteMouseDownState.current === 'down') {
-          muteMouseDownState.current = 'hold';
+        if (muteMouseDownStateRef.current === 'down') {
+          muteMouseDownStateRef.current = 'hold';
           toggleMute();
         }
       }, HOLD_TO_SPEAK_TIME);
@@ -129,7 +128,7 @@ const MicrophoneButton: FC<OwnProps & StateProps> = ({
       return;
     }
     toggleMute();
-    muteMouseDownState.current = 'up';
+    muteMouseDownStateRef.current = 'up';
   }, [shouldRaiseHand, toggleMute]);
 
   return (
@@ -161,7 +160,7 @@ const MicrophoneButton: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const groupCall = selectActiveGroupCall(global);
 
     const { connectionState } = groupCall || {};

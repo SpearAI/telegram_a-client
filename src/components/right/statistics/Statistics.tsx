@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo,
   useRef, useState,
 } from '../../../lib/teact/teact';
@@ -11,9 +10,10 @@ import type {
   ApiGroupStatistics,
   ApiMessage,
   ApiTypeStory,
-  StatisticsGraph,
 } from '../../../api/types';
+import type { RegularLangKey } from '../../../types/language';
 
+import ensureLovelyChart from '../../../lib/lovelyChartWithStyles';
 import {
   selectChat,
   selectChatFullInfo,
@@ -23,10 +23,13 @@ import {
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import { callApi } from '../../../api/gramjs';
+import { isGraph } from './helpers/isGraph';
 
 import useForceUpdate from '../../../hooks/useForceUpdate';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useStatisticsCharts from './hooks/useStatisticsCharts';
 
+import Island from '../../gili/layout/Island';
 import Loading from '../../ui/Loading';
 import StatisticsOverview from './StatisticsOverview';
 import StatisticsRecentMessage from './StatisticsRecentMessage';
@@ -34,41 +37,28 @@ import StatisticsRecentStory from './StatisticsRecentStory';
 
 import styles from './Statistics.module.scss';
 
-type ILovelyChart = { create: Function };
-let lovelyChartPromise: Promise<ILovelyChart>;
-let LovelyChart: ILovelyChart;
-
-async function ensureLovelyChart() {
-  if (!lovelyChartPromise) {
-    lovelyChartPromise = import('../../../lib/lovely-chart/LovelyChart') as Promise<ILovelyChart>;
-    LovelyChart = await lovelyChartPromise;
-  }
-
-  return lovelyChartPromise;
-}
-
-const CHANNEL_GRAPHS_TITLES = {
-  growthGraph: 'ChannelStats.Graph.Growth',
-  followersGraph: 'ChannelStats.Graph.Followers',
-  muteGraph: 'ChannelStats.Graph.Notifications',
-  topHoursGraph: 'ChannelStats.Graph.ViewsByHours',
-  viewsBySourceGraph: 'ChannelStats.Graph.ViewsBySource',
-  newFollowersBySourceGraph: 'ChannelStats.Graph.NewFollowersBySource',
-  languagesGraph: 'ChannelStats.Graph.Language',
-  interactionsGraph: 'ChannelStats.Graph.Interactions',
-  reactionsByEmotionGraph: 'ChannelStats.Graph.Reactions',
-  storyInteractionsGraph: 'ChannelStats.Graph.Stories',
-  storyReactionsByEmotionGraph: 'ChannelStats.Graph.StoriesReactions',
+const CHANNEL_GRAPHS_TITLES: Record<string, RegularLangKey> = {
+  growthGraph: 'ChannelStatsGraphGrowth',
+  followersGraph: 'ChannelStatsGraphFollowers',
+  muteGraph: 'ChannelStatsGraphNotifications',
+  topHoursGraph: 'ChannelStatsGraphViewsByHours',
+  viewsBySourceGraph: 'ChannelStatsGraphViewsBySource',
+  newFollowersBySourceGraph: 'ChannelStatsGraphNewFollowersBySource',
+  languagesGraph: 'ChannelStatsGraphLanguage',
+  interactionsGraph: 'ChannelStatsGraphInteractions',
+  reactionsByEmotionGraph: 'ChannelStatsGraphReactions',
+  storyInteractionsGraph: 'ChannelStatsGraphStories',
+  storyReactionsByEmotionGraph: 'ChannelStatsGraphStoriesReactions',
 };
 const CHANNEL_GRAPHS = Object.keys(CHANNEL_GRAPHS_TITLES) as (keyof ApiChannelStatistics)[];
 
-const GROUP_GRAPHS_TITLES = {
-  growthGraph: 'Stats.GroupGrowthTitle',
-  membersGraph: 'Stats.GroupMembersTitle',
-  languagesGraph: 'Stats.GroupLanguagesTitle',
-  messagesGraph: 'Stats.GroupMessagesTitle',
-  actionsGraph: 'Stats.GroupActionsTitle',
-  topHoursGraph: 'Stats.GroupTopHoursTitle',
+const GROUP_GRAPHS_TITLES: Record<string, RegularLangKey> = {
+  growthGraph: 'StatsGroupGrowthTitle',
+  membersGraph: 'StatsGroupMembersTitle',
+  languagesGraph: 'StatsGroupLanguagesTitle',
+  messagesGraph: 'StatsGroupMessagesTitle',
+  actionsGraph: 'StatsGroupActionsTitle',
+  topHoursGraph: 'StatsGroupTopHoursTitle',
 };
 const GROUP_GRAPHS = Object.keys(GROUP_GRAPHS_TITLES) as (keyof ApiGroupStatistics)[];
 
@@ -85,7 +75,7 @@ export type StateProps = {
   storiesById?: Record<string, ApiTypeStory>;
 };
 
-const Statistics: FC<OwnProps & StateProps> = ({
+const Statistics = ({
   chatId,
   chat,
   statistics,
@@ -93,12 +83,13 @@ const Statistics: FC<OwnProps & StateProps> = ({
   isGroup,
   messagesById,
   storiesById,
-}) => {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+}: OwnProps & StateProps) => {
+  const lang = useLang();
+  const containerRef = useRef<HTMLDivElement>();
   const [isReady, setIsReady] = useState(false);
-  const loadedCharts = useRef<string[]>([]);
+  const loadedChartsRef = useRef<Set<string>>(new Set());
+  const errorChartsRef = useRef<Set<string>>(new Set());
+  const { addChart } = useStatisticsCharts();
 
   const { loadStatistics, loadStatisticsAsyncGraph } = getActions();
   const forceUpdate = useForceUpdate();
@@ -123,13 +114,16 @@ const Statistics: FC<OwnProps & StateProps> = ({
 
     graphs.forEach((name) => {
       const graph = statistics[name as keyof typeof statistics];
-      const isAsync = typeof graph === 'string';
+      if (!isGraph(graph)) {
+        return;
+      }
+      const isAsync = graph.graphType === 'async';
 
       if (isAsync) {
         loadStatisticsAsyncGraph({
           name,
           chatId,
-          token: graph,
+          token: graph.token,
           // Hardcode percentage for languages graph, since API does not return `percentage` flag
           isPercentage: name === 'languagesGraph',
         });
@@ -139,7 +133,7 @@ const Statistics: FC<OwnProps & StateProps> = ({
 
   useEffect(() => {
     (async () => {
-      await ensureLovelyChart();
+      const LovelyChart = await ensureLovelyChart();
 
       if (!isReady) {
         setIsReady(true);
@@ -152,33 +146,38 @@ const Statistics: FC<OwnProps & StateProps> = ({
 
       graphs.forEach((name, index: number) => {
         const graph = statistics[name as keyof typeof statistics];
-        const isAsync = typeof graph === 'string';
-
-        if (isAsync || loadedCharts.current.includes(name)) {
+        if (!isGraph(graph)) {
           return;
         }
 
-        if (!graph) {
-          loadedCharts.current.push(name);
+        const isAsync = graph.graphType === 'async';
+        const isError = graph.graphType === 'error';
+
+        if (isAsync || loadedChartsRef.current.has(name)) {
+          return;
+        }
+
+        if (isError) {
+          loadedChartsRef.current.add(name);
+          errorChartsRef.current.add(name);
 
           return;
         }
 
         const { zoomToken } = graph;
+        const title = lang(graphTitles[name]);
 
-        LovelyChart.create(
-          containerRef.current!.children[index],
-          {
-            title: lang((graphTitles as Record<string, string>)[name]),
-            ...zoomToken ? {
-              onZoom: (x: number) => callApi('fetchStatisticsAsyncGraph', { token: zoomToken, x, dcId }),
-              zoomOutLabel: lang('Graph.ZoomOut'),
-            } : {},
-            ...graph as StatisticsGraph,
-          },
-        );
+        addChart(new LovelyChart(containerRef.current!.children[index] as HTMLElement, {
+          ...graph,
+          title,
+          ariaLabel: title,
+          onZoom: zoomToken
+            ? (x: number) => callApi('fetchStatisticsAsyncGraph', { token: zoomToken, x, dcId })
+            : undefined,
+          zoomOutLabel: zoomToken ? lang('GraphZoomOut') : undefined,
+        }));
 
-        loadedCharts.current.push(name);
+        loadedChartsRef.current.add(name);
 
         containerRef.current!.children[index].classList.remove(styles.hidden);
       });
@@ -186,32 +185,35 @@ const Statistics: FC<OwnProps & StateProps> = ({
       forceUpdate();
     })();
   }, [
-    graphs, graphTitles, isReady, statistics, lang, chatId, loadStatisticsAsyncGraph, dcId, forceUpdate,
+    graphs, graphTitles, isReady, statistics, lang, chatId, loadStatisticsAsyncGraph, dcId, forceUpdate, addChart,
   ]);
 
-  if (!isReady || !statistics) {
-    return <Loading />;
-  }
-
   return (
-    <div className={buildClassName(styles.root, 'custom-scroll', isReady && styles.ready)}>
-      <StatisticsOverview
-        statistics={statistics}
-        type={isGroup ? 'group' : 'channel'}
-        title={lang('StatisticOverview')}
-      />
+    <div className={buildClassName(styles.root, 'panel-content custom-scroll', isReady && styles.ready)}>
+      {statistics && (
+        <Island>
+          <StatisticsOverview
+            statistics={statistics}
+            type={isGroup ? 'group' : 'channel'}
+            title={lang('StatisticOverview')}
+          />
+        </Island>
+      )}
 
-      {!loadedCharts.current.length && <Loading />}
+      {!loadedChartsRef.current.size && <Loading />}
 
-      <div ref={containerRef}>
-        {graphs.map((graph) => (
-          <div key={graph} className={buildClassName(styles.graph, styles.hidden)} />
-        ))}
+      <div ref={containerRef} data-stricterdom-ignore className={styles.graphContainer}>
+        {graphs.map((graph) => {
+          const isGraphReady = loadedChartsRef.current.has(graph) && !errorChartsRef.current.has(graph);
+          return (
+            <div className={buildClassName(styles.graph, !isGraphReady && styles.hidden)} />
+          );
+        })}
       </div>
 
-      {Boolean((statistics as ApiChannelStatistics).recentPosts?.length) && (
-        <div className={styles.messages}>
-          <h2 className={styles.messagesTitle}>{lang('ChannelStats.Recent.Header')}</h2>
+      {Boolean((statistics as ApiChannelStatistics)?.recentPosts?.length) && (
+        <Island className={styles.messages}>
+          <h2 className={styles.messagesTitle}>{lang('ChannelStatsRecentHeader')}</h2>
 
           {(statistics as ApiChannelStatistics).recentPosts.map((postStatistic) => {
             if ('msgId' in postStatistic) {
@@ -242,14 +244,14 @@ const Statistics: FC<OwnProps & StateProps> = ({
 
             return undefined;
           })}
-        </div>
+        </Island>
       )}
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const statistics = selectStatistics(global, chatId);
     const chat = selectChat(global, chatId);
     const dcId = selectChatFullInfo(global, chatId)?.statisticsDcId;

@@ -1,24 +1,26 @@
 import { addCallback } from '../../../lib/teact/teactn';
 
-import type { ApiError, ApiNotification } from '../../../api/types';
 import type { ActionReturnType, GlobalState } from '../../types';
 
 import {
   ANIMATION_WAVE_MIN_INTERVAL,
-  DEBUG, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT, INACTIVE_MARKER, PAGE_TITLE,
+  DEBUG, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT, PAGE_TITLE,
+  PAGE_TITLE_TAURI,
 } from '../../../config';
+import { IS_TAURI } from '../../../util/browser/globalEnvironment';
+import { IS_WAVE_TRANSFORM_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import { getAllMultitabTokens, getCurrentTabId, reestablishMasterToSelf } from '../../../util/establishMultitabRole';
 import { getAllNotificationsCount } from '../../../util/folderManager';
-import generateUniqueId from '../../../util/generateUniqueId';
 import getIsAppUpdateNeeded from '../../../util/getIsAppUpdateNeeded';
-import getReadableErrorText from '../../../util/getReadableErrorText';
-import { compact, unique } from '../../../util/iteratees';
-import { refreshFromCache } from '../../../util/localization';
-import * as langProvider from '../../../util/oldLangProvider';
+import { shouldShowErrorDialog } from '../../../util/getReadableErrorText';
+import { areSortedArraysEqual, compact, unique } from '../../../util/iteratees';
+import { getTranslationFn, refreshFromCache } from '../../../util/localization';
 import updateIcon from '../../../util/updateIcon';
 import { setPageTitle, setPageTitleInstant } from '../../../util/updatePageTitle';
-import { IS_ELECTRON, IS_WAVE_TRANSFORM_SUPPORTED } from '../../../util/windowEnvironment';
-import { getAllowedAttachmentOptions, getChatTitle } from '../../helpers';
+import {
+  canEditMediaInEditor, getAllowedAttachmentOptions, getChatTitle, runForFocusedTabs,
+} from '../../helpers';
+import { addTabStateResetterAction } from '../../helpers/meta';
 import {
   addActionHandler, getActions, getGlobal, setGlobal,
 } from '../../index';
@@ -30,12 +32,17 @@ import {
   selectChatMessage,
   selectCurrentChat,
   selectCurrentMessageList,
+  selectIsChatWithBot,
+  selectIsChatWithSelf,
   selectIsCurrentUserPremium,
+  selectIsPeerPaidMessagesStarsUnknown,
   selectIsTrustedBot,
+  selectPeerPaidMessagesStars,
   selectSender,
   selectTabState,
   selectTopic,
 } from '../../selectors';
+import { selectSharedSettings } from '../../selectors/sharedState';
 
 import { getIsMobile, getIsTablet } from '../../../hooks/useAppLayout';
 
@@ -45,10 +52,18 @@ const MAX_STORED_EMOJIS = 8 * 4; // Represents four rows of recent emojis
 
 addActionHandler('toggleChatInfo', (global, actions, payload): ActionReturnType => {
   const { force, tabId = getCurrentTabId() } = payload || {};
-  const isChatInfoShown = force !== undefined ? force : !selectTabState(global, tabId).isChatInfoShown;
+  const chatInfo = selectTabState(global, tabId).chatInfo;
+  const willChatInfoBeShown = force !== undefined ? force : !chatInfo.isOpen;
 
-  global = updateTabState(global, { isChatInfoShown }, tabId);
-  global = { ...global, lastIsChatInfoShown: isChatInfoShown };
+  if (willChatInfoBeShown !== chatInfo.isOpen) {
+    global = updateTabState(global, {
+      chatInfo: {
+        ...chatInfo,
+        isOpen: willChatInfoBeShown,
+      },
+    }, tabId);
+  }
+  global = { ...global, lastIsChatInfoShown: willChatInfoBeShown };
 
   return global;
 });
@@ -150,15 +165,24 @@ addActionHandler('processOpenChatOrThread', (global, actions, payload): ActionRe
   }, tabId);
 });
 
-addActionHandler('resetNextProfileTab', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
+addActionHandler('changeProfileTab', (global, actions, payload): ActionReturnType => {
+  const { profileTab, shouldScrollTo, tabId = getCurrentTabId() } = payload;
   const { chatId } = selectCurrentMessageList(global, tabId) || {};
 
   if (!chatId) {
     return undefined;
   }
 
-  return updateTabState(global, { nextProfileTab: undefined, forceScrollProfileTab: false }, tabId);
+  const chatInfo = selectTabState(global, tabId).chatInfo;
+
+  return updateTabState(global, {
+    chatInfo: {
+      ...chatInfo,
+      isOpen: true,
+      profileTab,
+      forceScrollProfileTab: shouldScrollTo,
+    },
+  }, tabId);
 });
 
 addActionHandler('toggleStatistics', (global, actions, payload): ActionReturnType => {
@@ -180,7 +204,9 @@ addActionHandler('toggleMessageStatistics', (global, actions, payload): ActionRe
     statistics: {
       ...selectTabState(global, tabId).statistics,
       currentMessageId: messageId,
+      currentMessage: undefined,
       currentStoryId: undefined,
+      currentStory: undefined,
     },
   }, tabId);
 });
@@ -192,6 +218,8 @@ addActionHandler('toggleStoryStatistics', (global, actions, payload): ActionRetu
       ...selectTabState(global, tabId).statistics,
       currentStoryId: storyId,
       currentMessageId: undefined,
+      currentMessage: undefined,
+      currentStory: undefined,
     },
   }, tabId);
 });
@@ -304,86 +332,86 @@ addActionHandler('reorderStickerSets', (global, actions, payload): ActionReturnT
   };
 });
 
-addActionHandler('showNotification', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId(), ...notification } = payload;
-  const hasLocalId = notification.localId;
-  notification.localId ||= generateUniqueId();
-
-  const newNotifications = [...selectTabState(global, tabId).notifications];
-  const existingNotificationIndex = newNotifications.findIndex((n) => (
-    hasLocalId ? n.localId === notification.localId : n.message === notification.message
-  ));
-  if (existingNotificationIndex !== -1) {
-    newNotifications.splice(existingNotificationIndex, 1);
-  }
-
-  newNotifications.push(notification as ApiNotification);
-
-  return updateTabState(global, {
-    notifications: newNotifications,
-  }, tabId);
-});
-
 addActionHandler('showAllowedMessageTypesNotification', (global, actions, payload): ActionReturnType => {
-  const { chatId, tabId = getCurrentTabId() } = payload;
+  const { chatId, messageListType, tabId = getCurrentTabId() } = payload;
+  const localId = `allowedMessageTypes-${chatId}`;
 
-  const chat = selectChat(global, chatId);
-  if (!chat) return;
-  const chatFullInfo = selectChatFullInfo(global, chatId);
+  const isPaidChat = Boolean(selectPeerPaidMessagesStars(global, chatId))
+    || selectIsPeerPaidMessagesStarsUnknown(global, chatId);
 
-  const {
-    canSendPlainText, canSendPhotos, canSendVideos, canSendDocuments, canSendAudios,
-    canSendStickers, canSendRoundVideos, canSendVoices,
-  } = getAllowedAttachmentOptions(chat, chatFullInfo);
-  const allowedContent = compact([
-    canSendPlainText ? 'Chat.SendAllowedContentTypeText' : undefined,
-    canSendPhotos ? 'Chat.SendAllowedContentTypePhoto' : undefined,
-    canSendVideos ? 'Chat.SendAllowedContentTypeVideo' : undefined,
-    canSendVoices ? 'Chat.SendAllowedContentTypeVoiceMessage' : undefined,
-    canSendRoundVideos ? 'Chat.SendAllowedContentTypeVideoMessage' : undefined,
-    canSendDocuments ? 'Chat.SendAllowedContentTypeFile' : undefined,
-    canSendAudios ? 'Chat.SendAllowedContentTypeMusic' : undefined,
-    canSendStickers ? 'Chat.SendAllowedContentTypeSticker' : undefined,
-  ]).map((l) => langProvider.oldTranslate(l));
-
-  if (!allowedContent.length) {
+  if (isPaidChat && messageListType === 'scheduled') {
     actions.showNotification({
-      message: langProvider.oldTranslate('Chat.SendNotAllowedText'),
+      localId,
+      message: {
+        key: 'DescriptionScheduledPaidMessagesNotAllowed',
+      },
       tabId,
     });
     return;
   }
 
-  const lastDelimiter = langProvider.oldTranslate('AutoDownloadSettings.LastDelimeter');
-  const allowedContentString = allowedContent.join(', ').replace(/,([^,]*)$/, `${lastDelimiter}$1`);
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+  const chatFullInfo = selectChatFullInfo(global, chatId);
+  const isSavedMessages = chatId ? selectIsChatWithSelf(global, chatId) : undefined;
+  const isChatWithBot = chatId ? selectIsChatWithBot(global, chatId) : undefined;
+
+  const {
+    canSendPlainText, canSendPhotos, canSendVideos, canSendDocuments, canSendAudios,
+    canSendStickers, canSendRoundVideos, canSendVoices,
+  } = getAllowedAttachmentOptions(chat, chatFullInfo, isChatWithBot, isSavedMessages);
+  const lang = getTranslationFn();
+  const allowedContent = compact([
+    canSendPlainText ? lang('ChatAllowedText') : undefined,
+    canSendPhotos ? lang('ChatAllowedPhotos') : undefined,
+    canSendVideos ? lang('ChatAllowedVideos') : undefined,
+    canSendVoices ? lang('ChatAllowedVoices') : undefined,
+    canSendRoundVideos ? lang('ChatAllowedVideoMessages') : undefined,
+    canSendDocuments ? lang('ChatAllowedFiles') : undefined,
+    canSendAudios ? lang('ChatAllowedMusic') : undefined,
+    canSendStickers ? lang('ChatAllowedStickers') : undefined,
+  ]);
+
+  if (!allowedContent.length) {
+    actions.showNotification({
+      localId,
+      message: {
+        key: 'ChatSendNotAllowedText',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
+      tabId,
+    });
+    return;
+  }
+
+  const allowedContentString = lang.conjunction(allowedContent);
 
   actions.showNotification({
-    message: langProvider.oldTranslate('Chat.SendAllowedContentText', allowedContentString),
+    localId,
+    message: {
+      key: 'ChatSendAllowedContentText',
+      variables: {
+        types: allowedContentString,
+      },
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
     tabId,
   });
 });
 
-addActionHandler('dismissNotification', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload;
-  const newNotifications = selectTabState(global, tabId)
-    .notifications.filter(({ localId }) => localId !== payload.localId);
-
-  return updateTabState(global, {
-    notifications: newNotifications,
-  }, tabId);
-});
-
 addActionHandler('showDialog', (global, actions, payload): ActionReturnType => {
-  const { data, tabId = getCurrentTabId() } = payload!;
+  const { data, tabId = getCurrentTabId() } = payload;
 
   // Filter out errors that we don't want to show to the user
-  if ('message' in data && data.hasErrorKey && !getReadableErrorText(data)) {
+  if (data.type === 'error' && !shouldShowErrorDialog(data)) {
     return global;
   }
 
   const newDialogs = [...selectTabState(global, tabId).dialogs];
-  if ('message' in data) {
-    const existingErrorIndex = newDialogs.findIndex((err) => (err as ApiError).message === data.message);
+  if (data.type === 'error') {
+    const existingErrorIndex = newDialogs.findIndex((dialog) => {
+      return dialog.type === 'error' && dialog.message === data.message;
+    });
     if (existingErrorIndex !== -1) {
       newDialogs.splice(existingErrorIndex, 1);
     }
@@ -408,10 +436,13 @@ addActionHandler('dismissDialog', (global, actions, payload): ActionReturnType =
 });
 
 addActionHandler('toggleSafeLinkModal', (global, actions, payload): ActionReturnType => {
-  const { url: safeLinkModalUrl, tabId = getCurrentTabId() } = payload;
+  const { url: safeLinkModalUrl, isWidget, tabId = getCurrentTabId() } = payload;
+
+  if (isWidget && selectTabState(global, tabId).safeLinkModalUrl) return undefined;
 
   return updateTabState(global, {
     safeLinkModalUrl,
+    safeLinkModalIsWidget: safeLinkModalUrl ? isWidget : undefined,
   }, tabId);
 });
 
@@ -511,17 +542,32 @@ addActionHandler('requestWave', (global, actions, payload): ActionReturnType => 
 });
 
 addActionHandler('updateAttachmentSettings', (global, actions, payload): ActionReturnType => {
-  const {
-    shouldCompress, shouldSendGrouped, isInvertedMedia, webPageMediaSize,
-  } = payload;
+  return {
+    ...global,
+    attachmentSettings: {
+      ...global.attachmentSettings,
+      ...payload,
+    },
+  };
+});
+
+addActionHandler('updateShouldSaveAttachmentsCompression', (global, actions, payload): ActionReturnType => {
+  const { shouldSave, tabId = getCurrentTabId() } = payload;
+
+  return updateTabState(global, {
+    shouldSaveAttachmentsCompression: shouldSave,
+  }, tabId);
+});
+
+addActionHandler('applyDefaultAttachmentsCompression', (global): ActionReturnType => {
+  const { defaultAttachmentCompression } = global.attachmentSettings;
+  const shouldCompress = defaultAttachmentCompression === 'compress';
 
   return {
     ...global,
     attachmentSettings: {
-      shouldCompress: shouldCompress ?? global.attachmentSettings.shouldCompress,
-      shouldSendGrouped: shouldSendGrouped ?? global.attachmentSettings.shouldSendGrouped,
-      isInvertedMedia,
-      webPageMediaSize,
+      ...global.attachmentSettings,
+      shouldCompress,
     },
   };
 });
@@ -540,6 +586,21 @@ addActionHandler('hideEffectInComposer', (global, actions, payload): ActionRetur
   return updateTabState(global, {
     shouldPlayEffectInComposer: undefined,
   }, tabId);
+});
+
+addActionHandler('setPaidMessageAutoApprove', (global): ActionReturnType => {
+  global = {
+    ...global,
+    settings: {
+      ...global.settings,
+      byKey: {
+        ...global.settings.byKey,
+        shouldPaidMessageAutoApprove: true,
+      },
+    },
+  };
+
+  return global;
 });
 
 addActionHandler('setReactionEffect', (global, actions, payload): ActionReturnType => {
@@ -615,12 +676,17 @@ addActionHandler('closeCustomEmojiSets', (global, actions, payload): ActionRetur
 addActionHandler('updateLastRenderedCustomEmojis', (global, actions, payload): ActionReturnType => {
   const { ids } = payload;
   const { lastRendered } = global.customEmojis;
+  const updatedLastRendered = unique([...lastRendered, ...ids]).slice(0, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT);
+
+  if (areSortedArraysEqual(lastRendered, updatedLastRendered)) {
+    return undefined;
+  }
 
   return {
     ...global,
     customEmojis: {
       ...global.customEmojis,
-      lastRendered: unique([...lastRendered, ...ids]).slice(0, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT),
+      lastRendered: updatedLastRendered,
     },
   };
 });
@@ -723,15 +789,6 @@ addActionHandler('checkAppVersion', (global): ActionReturnType => {
     });
 });
 
-addActionHandler('setIsElectronUpdateAvailable', (global, action, payload): ActionReturnType => {
-  global = getGlobal();
-  global = {
-    ...global,
-    isElectronUpdateAvailable: Boolean(payload),
-  };
-  setGlobal(global);
-});
-
 addActionHandler('afterHangUp', (global): ActionReturnType => {
   if (!selectTabState(global, getCurrentTabId()).multitabNextAction) return;
   reestablishMasterToSelf();
@@ -769,24 +826,29 @@ addActionHandler('onTabFocusChange', (global, actions, payload): ActionReturnTyp
 
 addActionHandler('updatePageTitle', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
-  const { canDisplayChatInTitle } = global.settings.byKey;
+  const { canDisplayChatInTitle } = selectSharedSettings(global);
   const currentUserId = global.currentUserId;
   const isTestServer = global.config?.isTestServer;
   const prefix = isTestServer ? '[T] ' : '';
 
-  if (document.title.includes(INACTIVE_MARKER)) {
+  const defaultTitle = IS_TAURI ? PAGE_TITLE_TAURI : PAGE_TITLE;
+
+  const lang = getTranslationFn();
+  if (selectTabState(global, tabId).inactiveReason) {
     updateIcon(false);
-    setPageTitleInstant(`${prefix}${PAGE_TITLE} ${INACTIVE_MARKER}`);
+    setPageTitleInstant(`${prefix}${defaultTitle} ${lang('PageTitleInactive')}`);
     return;
   }
 
-  if (global.initialUnreadNotifications && Math.round(Date.now() / 1000) % 2 === 0) {
+  // Show blinking title in browser tab
+  if (!IS_TAURI && global.initialUnreadNotifications && Math.round(Date.now() / 1000) % 2 === 0) {
     const notificationCount = getAllNotificationsCount();
 
     const newUnread = notificationCount - global.initialUnreadNotifications;
 
     if (newUnread > 0) {
-      setPageTitleInstant(`${prefix}${newUnread} notification${newUnread > 1 ? 's' : ''}`);
+      const notificationsTitle = lang('PageTitleNotifications', { count: newUnread }, { pluralValue: newUnread });
+      setPageTitleInstant(`${prefix}${notificationsTitle}`);
       updateIcon(true);
       return;
     }
@@ -800,7 +862,7 @@ addActionHandler('updatePageTitle', (global, actions, payload): ActionReturnType
     const { chatId, threadId } = messageList;
     const currentChat = selectChat(global, chatId);
     if (currentChat) {
-      const title = getChatTitle(langProvider.oldTranslate, currentChat, chatId === currentUserId);
+      const title = getChatTitle(getTranslationFn(), currentChat, chatId === currentUserId);
       const topic = selectTopic(global, chatId, threadId);
       if (currentChat.isForum && topic) {
         setPageTitle(`${prefix}${title} › ${topic.title}`);
@@ -812,7 +874,7 @@ addActionHandler('updatePageTitle', (global, actions, payload): ActionReturnType
     }
   }
 
-  setPageTitleInstant(IS_ELECTRON ? '' : `${prefix}${PAGE_TITLE}`);
+  setPageTitleInstant(`${prefix}${defaultTitle}`);
 });
 
 addActionHandler('closeInviteViaLinkModal', (global, actions, payload): ActionReturnType => {
@@ -828,6 +890,32 @@ addActionHandler('closeCollectibleInfoModal', (global, actions, payload): Action
     collectibleInfoModal: undefined,
   }, tabId);
 });
+
+addActionHandler('openQrCodeModal', (global, actions, payload): ActionReturnType => {
+  const { peerId, tabId = getCurrentTabId() } = payload;
+  return updateTabState(global, {
+    qrCodeModal: {
+      peerId,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeQrCodeModal', 'qrCodeModal');
+
+addActionHandler('openBirthdaySetupModal', (global, actions, payload): ActionReturnType => {
+  const {
+    currentBirthday, suggestForUserId, isFromSuggestion, tabId = getCurrentTabId(),
+  } = payload || {};
+  return updateTabState(global, {
+    birthdaySetupModal: {
+      currentBirthday,
+      suggestForUserId,
+      isFromSuggestion,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeBirthdaySetupModal', 'birthdaySetupModal');
 
 addActionHandler('setShouldCloseRightColumn', (global, actions, payload): ActionReturnType => {
   const { value, tabId = getCurrentTabId() } = payload;
@@ -846,7 +934,7 @@ addActionHandler('processPremiumFloodWait', (global, actions, payload): ActionRe
     bandwidthPremiumDownloadSpeedup,
     bandwidthPremiumUploadSpeedup,
     bandwidthPremiumNotifyPeriod,
-  } = global.appConfig || {};
+  } = global.appConfig;
   const { lastPremiumBandwithNotificationDate: lastNotifiedAt } = global.settings;
 
   if (!bandwidthPremiumDownloadSpeedup || !bandwidthPremiumUploadSpeedup || !bandwidthPremiumNotifyPeriod) {
@@ -854,15 +942,21 @@ addActionHandler('processPremiumFloodWait', (global, actions, payload): ActionRe
   }
   if (lastNotifiedAt && Date.now() < lastNotifiedAt + bandwidthPremiumNotifyPeriod * 1000) return undefined;
 
-  const unblurredTabIds = Object.values(global.byTabId).filter((l) => !l.isBlurred).map((l) => l.id);
-
-  unblurredTabIds.forEach((tabId) => {
+  runForFocusedTabs(global, (tabId) => {
     actions.showNotification({
-      title: langProvider.oldTranslate(isUpload ? 'UploadSpeedLimited' : 'DownloadSpeedLimited'),
-      message: langProvider.oldTranslate(
-        isUpload ? 'UploadSpeedLimitedMessage' : 'DownloadSpeedLimitedMessage',
-        isUpload ? bandwidthPremiumUploadSpeedup : bandwidthPremiumDownloadSpeedup,
-      ),
+      title: {
+        key: isUpload ? 'UploadSpeedLimited' : 'DownloadSpeedLimited',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
+      message: isUpload ? {
+        key: 'UploadSpeedLimitedMessage',
+        variables: { factor: bandwidthPremiumUploadSpeedup },
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      } : {
+        key: 'DownloadSpeedLimitedMessage',
+        variables: { factor: bandwidthPremiumDownloadSpeedup },
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
       duration: FLOOD_PREMIUM_WAIT_NOTIFICATION_DURATION,
       tabId,
     });
@@ -882,7 +976,6 @@ let prevBlurredTabsCount: number = 0;
 let onlineTimeout: number | undefined;
 const ONLINE_TIMEOUT = 100;
 addCallback((global: GlobalState) => {
-  // eslint-disable-next-line eslint-multitab-tt/no-getactions-in-actions
   const { updatePageTitle, updateIsOnline } = getActions();
 
   const isLockedUpdated = global.passcode.isScreenLocked !== prevIsScreenLocked;
@@ -899,10 +992,81 @@ addCallback((global: GlobalState) => {
     onlineTimeout = window.setTimeout(() => {
       global = getGlobal();
       const newBlurredTabsCount = Object.values(global.byTabId).filter((l) => l.isBlurred).length;
-      updateIsOnline(newBlurredTabsCount !== getAllMultitabTokens().length);
+      updateIsOnline({ isOnline: newBlurredTabsCount !== getAllMultitabTokens().length });
     }, ONLINE_TIMEOUT);
   }
 
   prevIsScreenLocked = global.passcode.isScreenLocked;
   prevBlurredTabsCount = blurredTabsCount;
 });
+
+addActionHandler('openLeaveGroupModal', (global, actions, payload): ActionReturnType => {
+  const { chatId, nextOwnerId, tabId = getCurrentTabId() } = payload;
+
+  return updateTabState(global, {
+    leaveGroupModal: {
+      chatId,
+      nextOwnerId,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeLeaveGroupModal', 'leaveGroupModal');
+
+addActionHandler('openAutoDeleteTimerModal', (global, actions, payload): ActionReturnType => {
+  const { chatId, tabId = getCurrentTabId() } = payload;
+
+  return updateTabState(global, {
+    autoDeleteTimerModal: { chatId },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeAutoDeleteTimerModal', 'autoDeleteTimerModal');
+
+addActionHandler('openTwoFaCheckModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  return updateTabState(global, {
+    isTwoFaCheckModalOpen: true,
+  }, tabId);
+});
+
+addTabStateResetterAction('closeTwoFaCheckModal', 'isTwoFaCheckModalOpen');
+
+addActionHandler('openQuickChatPicker', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  return updateTabState(global, {
+    isQuickChatPickerOpen: true,
+  }, tabId);
+});
+
+addTabStateResetterAction('closeQuickChatPicker', 'isQuickChatPickerOpen');
+
+addActionHandler('openCocoonModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  return updateTabState(global, {
+    isCocoonModalOpen: true,
+  }, tabId);
+});
+
+addTabStateResetterAction('closeCocoonModal', 'isCocoonModalOpen');
+
+addActionHandler('requestMessageMediaEditor', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, messageId, videoTime, tabId = getCurrentTabId(),
+  } = payload;
+
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!message || !canEditMediaInEditor(message)) return;
+
+  return updateTabState(global, {
+    messageMediaEditorRequest: {
+      chatId: message.chatId,
+      messageId: message.id,
+      videoTime,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('resetMessageMediaEditorRequest', 'messageMediaEditorRequest');

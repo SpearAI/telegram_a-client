@@ -1,16 +1,23 @@
 import { Api as GramJs } from '../../../lib/gramjs';
+import type { Entity } from '../../../lib/gramjs/types';
 import { strippedPhotoToJpg } from '../../../lib/gramjs/Utils';
 
-import type { ApiPrivacySettings, PrivacyVisibility } from '../../../types';
 import type {
+  ApiAiComposeTone,
+  ApiAiComposeToneDefault,
+  ApiAiComposeToneExample,
+  ApiComposedMessageWithAI,
   ApiFormattedText,
   ApiMessageEntity,
   ApiMessageEntityDefault,
   ApiPhoto,
   ApiPhotoSize,
+  ApiPrivacySettings,
   ApiThumbnail,
   ApiUsername,
   ApiVideoSize,
+  BotsPrivacyType,
+  PrivacyVisibility,
 } from '../../types';
 import {
   ApiMessageEntityTypes,
@@ -65,7 +72,7 @@ export function buildApiThumbnailFromCached(photoSize: GramJs.PhotoCachedSize): 
 
 export function buildApiThumbnailFromPath(
   photoSize: GramJs.PhotoPathSize,
-  sizeAttribute: GramJs.DocumentAttributeImageSize | GramJs.DocumentAttributeVideo,
+  sizeAttribute: GramJs.DocumentAttributeImageSize | GramJs.DocumentAttributeVideo | GramJs.PhotoSize,
 ): ApiThumbnail | undefined {
   const { w, h } = sizeAttribute;
   const dataUri = `data:image/svg+xml;utf8,${pathBytesToSvg(photoSize.bytes, w, h)}`;
@@ -127,8 +134,8 @@ export function buildApiPhotoSize(photoSize: GramJs.PhotoSize): ApiPhotoSize {
   };
 }
 
-export function buildApiUsernames(mtpPeer: GramJs.User | GramJs.Channel | GramJs.UpdateUserName) {
-  if (!mtpPeer.usernames && !('username' in mtpPeer && mtpPeer.username)) {
+export function buildApiUsernames(mtpPeer: Entity | GramJs.UpdateUserName) {
+  if (!('usernames' in mtpPeer && mtpPeer.usernames) && !('username' in mtpPeer && mtpPeer.username)) {
     return undefined;
   }
 
@@ -163,6 +170,7 @@ export function buildPrivacyRules(rules: GramJs.TypePrivacyRule[]): ApiPrivacySe
   let blockUserIds: string[] | undefined;
   let blockChatIds: string[] | undefined;
   let shouldAllowPremium: true | undefined;
+  let botsPrivacy: BotsPrivacyType = 'none';
 
   const localChats = localDb.chats;
 
@@ -198,6 +206,10 @@ export function buildPrivacyRules(rules: GramJs.TypePrivacyRule[]): ApiPrivacySe
       });
     } else if (rule instanceof GramJs.PrivacyValueAllowPremium) {
       shouldAllowPremium = true;
+    } else if (rule instanceof GramJs.PrivacyValueAllowBots) {
+      botsPrivacy = 'allow';
+    } else if (rule instanceof GramJs.PrivacyValueDisallowBots) {
+      botsPrivacy = 'disallow';
     }
   });
 
@@ -215,6 +227,7 @@ export function buildPrivacyRules(rules: GramJs.TypePrivacyRule[]): ApiPrivacySe
     blockUserIds: blockUserIds || [],
     blockChatIds: blockChatIds || [],
     shouldAllowPremium,
+    botsPrivacy,
   };
 }
 
@@ -277,6 +290,46 @@ export function buildApiMessageEntity(entity: GramJs.TypeMessageEntity): ApiMess
     };
   }
 
+  if (entity instanceof GramJs.MessageEntityFormattedDate) {
+    return {
+      type: ApiMessageEntityTypes.FormattedDate,
+      offset,
+      length,
+      date: entity.date,
+      relative: entity.relative,
+      shortTime: entity.shortTime,
+      longTime: entity.longTime,
+      shortDate: entity.shortDate,
+      longDate: entity.longDate,
+      dayOfWeek: entity.dayOfWeek,
+    };
+  }
+
+  if (entity instanceof GramJs.MessageEntityDiffInsert) {
+    return {
+      type: ApiMessageEntityTypes.DiffInsert,
+      offset,
+      length,
+    };
+  }
+
+  if (entity instanceof GramJs.MessageEntityDiffReplace) {
+    return {
+      type: ApiMessageEntityTypes.DiffReplace,
+      offset,
+      length,
+      oldText: entity.oldText,
+    };
+  }
+
+  if (entity instanceof GramJs.MessageEntityDiffDelete) {
+    return {
+      type: ApiMessageEntityTypes.DiffDelete,
+      offset,
+      length,
+    };
+  }
+
   return {
     type: type as `${ApiMessageEntityDefault['type']}`,
     offset,
@@ -284,10 +337,46 @@ export function buildApiMessageEntity(entity: GramJs.TypeMessageEntity): ApiMess
   };
 }
 
-export function buildAvatarPhotoId(photo: GramJs.TypeUserProfilePhoto | GramJs.TypeChatPhoto) {
-  if ('photoId' in photo) {
-    return photo.photoId.toString();
+export function buildApiAiComposeToneExample(
+  example: GramJs.AiComposeToneExample,
+): ApiAiComposeToneExample {
+  return {
+    from: buildApiFormattedText(example.from),
+    to: buildApiFormattedText(example.to),
+  };
+}
+
+export function buildApiAiComposeTone(
+  tone: GramJs.TypeAiComposeTone,
+): ApiAiComposeTone | ApiAiComposeToneDefault {
+  if (tone instanceof GramJs.AiComposeToneDefault) {
+    return {
+      tone: tone.tone,
+      emojiId: tone.emojiId.toString(),
+      title: tone.title,
+    };
   }
 
-  return undefined;
+  return {
+    id: tone.id.toString(),
+    accessHash: tone.accessHash.toString(),
+    slug: tone.slug,
+    title: tone.title,
+    isCreator: tone.creator || undefined,
+    emojiId: tone.emojiId?.toString(),
+    prompt: tone.prompt,
+    installsCount: tone.installsCount,
+    authorId: tone.authorId?.toString(),
+    exampleEnglish: tone.exampleEnglish
+      ? buildApiAiComposeToneExample(tone.exampleEnglish) : undefined,
+  };
+}
+
+export function buildApiComposedMessageWithAI(
+  result: GramJs.messages.ComposedMessageWithAI,
+): ApiComposedMessageWithAI {
+  return {
+    resultText: buildApiFormattedText(result.resultText),
+    diffText: result.diffText ? buildApiFormattedText(result.diffText) : undefined,
+  };
 }

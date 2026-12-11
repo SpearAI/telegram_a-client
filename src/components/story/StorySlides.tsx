@@ -1,4 +1,4 @@
-import React, {
+import {
   memo, useEffect, useLayoutEffect, useMemo, useRef, useSignal, useState,
 } from '../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../global';
@@ -14,6 +14,7 @@ import {
   selectPeer,
   selectTabState,
 } from '../../global/selectors';
+import { IS_IOS } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
 import buildStyle from '../../util/buildStyle';
 import {
@@ -25,14 +26,13 @@ import {
 import focusEditableElement from '../../util/focusEditableElement';
 import { clamp } from '../../util/math';
 import { disableScrolling, enableScrolling } from '../../util/scrollLock';
-import { IS_IOS } from '../../util/windowEnvironment';
 import { calculateOffsetX } from './helpers/dimensions';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
+import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
 import useHistoryBack from '../../hooks/useHistoryBack';
 import useLastCallback from '../../hooks/useLastCallback';
-import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import useWindowSize from '../../hooks/window/useWindowSize';
 import useSlideSizes from './hooks/useSlideSizes';
 
@@ -43,7 +43,6 @@ import styles from './StoryViewer.module.scss';
 
 interface OwnProps {
   isOpen?: boolean;
-  isReportModalOpen?: boolean;
   isDeleteModalOpen?: boolean;
   onDelete: (story: ApiTypeStory) => void;
   onReport: NoneToVoidFunction;
@@ -64,6 +63,7 @@ interface StateProps {
 const ACTIVE_SLIDE_VERTICAL_CORRECTION_REM = 1.75;
 const SWIPE_Y_THRESHOLD = 50;
 const SCROLL_RELEASE_DELAY = 1500;
+const SWIPE_EXCLUDED_SELECTOR = '.Composer, .ReactionPicker, .SymbolMenu';
 
 enum SwipeDirection {
   Horizontal,
@@ -80,18 +80,18 @@ function StorySlides({
   isPrivate,
   isArchive,
   byPeerId,
-  isReportModalOpen,
   isDeleteModalOpen,
   onDelete,
   onClose,
   onReport,
 }: OwnProps & StateProps) {
   const { stopActiveReaction } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
   const [renderingPeerId, setRenderingPeerId] = useState(currentPeerId);
   const [renderingStoryId, setRenderingStoryId] = useState(currentStoryId);
-  const prevPeerId = usePreviousDeprecated(currentPeerId);
+  const isRenderingPeerInList = Boolean(renderingPeerId && peerIds.includes(renderingPeerId));
+  const renderingPeerList = useCurrentOrPrev(isRenderingPeerInList ? peerIds : undefined, true) ?? peerIds;
+  const isRenderingPeerRemoved = renderingPeerId !== currentPeerId && !isRenderingPeerInList;
   const renderingIsArchive = useCurrentOrPrev(isArchive, true);
   const renderingIsPrivate = useCurrentOrPrev(isPrivate, true);
   const renderingIsSinglePeer = useCurrentOrPrev(isSinglePeer, true);
@@ -102,7 +102,7 @@ function StorySlides({
   const isReleasedRef = useRef(false);
   const { isMobile } = useAppLayout();
 
-  const rendersRef = useRef<Record<string, { current: HTMLDivElement | null }>>({});
+  const rendersRef = useRef<Record<string, { current: HTMLDivElement }>>({});
   const [getIsAnimating, setIsAnimating] = useSignal(false);
 
   useHistoryBack({
@@ -111,7 +111,7 @@ function StorySlides({
     shouldBeReplaced: true,
   });
 
-  function setRef(ref: HTMLDivElement | null, peerId: string) {
+  function setRef(ref: HTMLDivElement | undefined, peerId: string) {
     if (!ref) {
       return;
     }
@@ -127,16 +127,16 @@ function StorySlides({
       return [renderingPeerId];
     }
 
-    const index = renderingPeerId ? peerIds.indexOf(renderingPeerId) : -1;
+    const index = renderingPeerId ? renderingPeerList.indexOf(renderingPeerId) : -1;
     if (!renderingPeerId || index === -1) {
       return [];
     }
 
     const start = Math.max(index - 4, 0);
-    const end = Math.min(index + 5, peerIds.length);
+    const end = Math.min(index + 5, renderingPeerList.length);
 
-    return peerIds.slice(start, end);
-  }, [renderingIsSingleStory, renderingIsSinglePeer, renderingPeerId, peerIds]);
+    return renderingPeerList.slice(start, end);
+  }, [renderingIsSingleStory, renderingIsSinglePeer, renderingPeerId, renderingPeerList]);
 
   const renderingPeerPosition = useMemo(() => {
     if (!renderingPeerIds.length || !renderingPeerId) {
@@ -167,16 +167,15 @@ function StorySlides({
     }
   }, [currentPeerId, currentStoryId, renderingPeerId, renderingStoryId]);
 
-  useEffect(() => {
-    if (isMobile) return undefined;
-    if (prevPeerId && prevPeerId !== currentPeerId) {
-      setIsAnimating(true);
-    }
+  useEffectWithPrevDeps(([prevCurrentPeerId]) => {
+    if (isMobile || !prevCurrentPeerId || prevCurrentPeerId === currentPeerId) return undefined;
+
+    setIsAnimating(true);
 
     return () => {
       setIsAnimating(false);
     };
-  }, [prevPeerId, currentPeerId, setIsAnimating, isMobile]);
+  }, [currentPeerId, isMobile, setIsAnimating]);
 
   useEffect(() => {
     return () => {
@@ -191,7 +190,7 @@ function StorySlides({
   const isBackward = renderingPeerPosition > currentPeerPosition;
 
   const calculateTransformX = useLastCallback(() => {
-    return peerIds.reduce<Record<string, number>>((transformX, peerId, index) => {
+    return renderingPeerList.reduce<Record<string, number>>((transformX, peerId, index) => {
       if (peerId === renderingPeerId) {
         transformX[peerId] = calculateOffsetX({
           scale: slideSizes.scale,
@@ -201,10 +200,10 @@ function StorySlides({
         });
       } else {
         let isMoveThroughActiveSlide = false;
-        if (!isBackward && index > 0 && peerIds[index - 1] === renderingPeerId) {
+        if (!isBackward && index > 0 && renderingPeerList[index - 1] === renderingPeerId) {
           isMoveThroughActiveSlide = true;
         }
-        if (isBackward && index < peerIds.length - 1 && peerIds[index + 1] === renderingPeerId) {
+        if (isBackward && index < renderingPeerList.length - 1 && renderingPeerList[index + 1] === renderingPeerId) {
           isMoveThroughActiveSlide = true;
         }
 
@@ -269,7 +268,7 @@ function StorySlides({
       isNotPassive: true,
       withNativeDrag: true,
       withWheelDrag: true,
-      excludedClosestSelector: '.Composer',
+      excludedClosestSelector: SWIPE_EXCLUDED_SELECTOR,
       onDrag: (event, captureEvent, {
         dragOffsetX, dragOffsetY,
       }) => {
@@ -315,7 +314,9 @@ function StorySlides({
       if (!current) return;
 
       if (!getIsAnimating()) {
-        current.classList.remove(styles.slideAnimation, styles.slideAnimationToActive, styles.slideAnimationFromActive);
+        current.classList.remove(
+          styles.slideAnimation, styles.slideAnimationToActive, styles.slideAnimationFromActive, styles.slideRemoved,
+        );
         current.style.setProperty('--slide-translate-x', '0px');
         current.style.setProperty('--slide-translate-y', '0px');
         current.style.setProperty('--slide-translate-scale', '1');
@@ -338,6 +339,7 @@ function StorySlides({
       if (peerId === renderingPeerId) {
         offsetY = -ACTIVE_SLIDE_VERTICAL_CORRECTION_REM * slideSizes.fromActiveScale;
         current.classList.add(styles.slideAnimationFromActive);
+        current.classList.toggle(styles.slideRemoved, isRenderingPeerRemoved);
       }
       if (peerId === currentPeerId) {
         offsetY = ACTIVE_SLIDE_VERTICAL_CORRECTION_REM;
@@ -349,7 +351,7 @@ function StorySlides({
       current.style.setProperty('--slide-translate-y', `${offsetY}rem`);
       current.style.setProperty('--slide-translate-scale', getScale());
     });
-  }, [currentPeerId, getIsAnimating, renderingPeerId, slideSizes, isMobile]);
+  }, [currentPeerId, getIsAnimating, renderingPeerId, slideSizes, isMobile, isRenderingPeerRemoved]);
 
   const handleTransitionEnd = useLastCallback((event: React.TransitionEvent<HTMLDivElement>) => {
     // It is `target` that is needed here, not `currentTarget`
@@ -380,7 +382,6 @@ function StorySlides({
             dimensions={slideSizes.activeSlide}
             isPrivateStories={renderingIsPrivate}
             isArchivedStories={renderingIsArchive}
-            isReportModalOpen={isReportModalOpen}
             isDeleteModalOpen={isDeleteModalOpen}
             isSingleStory={isSingleStory}
             getIsAnimating={getIsAnimating}
@@ -438,7 +439,6 @@ function StorySlides({
           dimensions={slideSizes.activeSlide}
           isPrivateStories={renderingIsPrivate}
           isArchivedStories={renderingIsArchive}
-          isReportModalOpen={isReportModalOpen}
           isDeleteModalOpen={isDeleteModalOpen}
           isSingleStory={isSingleStory}
           getIsAnimating={getIsAnimating}
@@ -471,7 +471,7 @@ function StorySlides({
   );
 }
 
-export default memo(withGlobal<OwnProps>((global): StateProps => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const {
     storyViewer: {
       peerId: currentPeerId, storyId: currentStoryId, isSinglePeer, isSingleStory, isPrivate, isArchive, storyList,

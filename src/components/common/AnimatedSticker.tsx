@@ -1,6 +1,5 @@
-import type { RefObject } from 'react';
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import type { ElementRef } from '../../lib/teact/teact';
+import {
   getIsHeavyAnimating,
   memo,
   useEffect,
@@ -9,15 +8,16 @@ import React, {
   useUnmountCleanup,
 } from '../../lib/teact/teact';
 
-import type RLottieInstance from '../../lib/rlottie/RLottie';
+import type TLottieInstance from '../../lib/tlottie/TLottie';
+import type { EmojiFitzModifier } from '../../util/emoji/skinTone';
 
+import { buildColor, type Color } from '../../lib/color';
 import { requestMeasure } from '../../lib/fasterdom/fasterdom';
-import { ensureRLottie, getRLottie } from '../../lib/rlottie/RLottie.async';
+import { ensureTLottie, getTLottie } from '../../lib/tlottie/TLottie.async';
+import { IS_TAURI } from '../../util/browser/globalEnvironment';
 import buildClassName from '../../util/buildClassName';
 import buildStyle from '../../util/buildStyle';
 import generateUniqueId from '../../util/generateUniqueId';
-import { hexToRgb } from '../../util/switchTheme';
-import { IS_ELECTRON } from '../../util/windowEnvironment';
 
 import useColorFilter from '../../hooks/stickers/useColorFilter';
 import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
@@ -30,35 +30,41 @@ import { useStateRef } from '../../hooks/useStateRef';
 import useSyncEffect from '../../hooks/useSyncEffect';
 import useThrottledCallback from '../../hooks/useThrottledCallback';
 import useUniqueId from '../../hooks/useUniqueId';
+import useWindow from '../../hooks/useWindow';
 import useBackgroundMode, { isBackgroundModeActive } from '../../hooks/window/useBackgroundMode';
 
 export type OwnProps = {
-  ref?: RefObject<HTMLDivElement>;
+  ref?: ElementRef<HTMLDivElement>;
   renderId?: string;
   className?: string;
   style?: string;
   tgsUrl?: string;
   play?: boolean | string;
   playSegment?: [number, number];
+  seekToEnd?: boolean;
   speed?: number;
   noLoop?: boolean;
   size: number;
   quality?: number;
   color?: string;
+  fitzModifier?: EmojiFitzModifier;
   isLowPriority?: boolean;
   forceAlways?: boolean;
   forceOnHeavyAnimation?: boolean;
   sharedCanvas?: HTMLCanvasElement;
   sharedCanvasCoords?: { x: number; y: number };
   onClick?: NoneToVoidFunction;
+  onMouseEnter?: NoneToVoidFunction;
+  onMouseLeave?: NoneToVoidFunction;
   onLoad?: NoneToVoidFunction;
   onEnded?: NoneToVoidFunction;
   onLoop?: NoneToVoidFunction;
+  onFrame?: (index: number) => void;
 };
 
 const THROTTLE_MS = 150;
 
-const AnimatedSticker: FC<OwnProps> = ({
+const AnimatedSticker = ({
   ref,
   renderId,
   className,
@@ -67,31 +73,37 @@ const AnimatedSticker: FC<OwnProps> = ({
   play,
   playSegment,
   speed,
+  seekToEnd,
   noLoop,
   size,
   quality,
   isLowPriority,
   color,
+  fitzModifier,
   forceAlways,
   forceOnHeavyAnimation,
   sharedCanvas,
   sharedCanvasCoords,
   onClick,
+  onMouseEnter,
+  onMouseLeave,
   onLoad,
   onEnded,
   onLoop,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  let containerRef = useRef<HTMLDivElement>(null);
+  onFrame,
+}: OwnProps) => {
+  let containerRef = useRef<HTMLDivElement>();
   if (ref) {
     containerRef = ref;
   }
 
   const viewId = useUniqueId();
+  const targetWindow = useWindow();
+  const rendererId = renderId && fitzModifier ? `${renderId}_${fitzModifier}` : renderId;
 
-  const [animation, setAnimation] = useState<RLottieInstance>();
-  const animationRef = useRef<RLottieInstance>();
-  const isFirstRender = useRef(true);
+  const [animation, setAnimation] = useState<TLottieInstance>();
+  const animationRef = useRef<TLottieInstance>();
+  const isFirstRenderRef = useRef(true);
 
   const shouldUseColorFilter = !sharedCanvas && color;
   const colorFilter = useColorFilter(shouldUseColorFilter ? color : undefined);
@@ -100,24 +112,23 @@ const AnimatedSticker: FC<OwnProps> = ({
   const playRef = useStateRef(play);
   const playSegmentRef = useStateRef(playSegment);
 
-  const rgbColor = useRef<[number, number, number] | undefined>();
+  const colorRef = useRef<Color | undefined>();
 
   const shouldForceOnHeavyAnimation = forceAlways || forceOnHeavyAnimation;
   // Delay initialization until heavy animation ends
   const [
     canInitialize, markCanInitialize, unmarkCanInitialize,
   ] = useFlag(!getIsHeavyAnimating() || shouldForceOnHeavyAnimation);
-  useHeavyAnimation(unmarkCanInitialize, markCanInitialize, shouldForceOnHeavyAnimation);
+  useHeavyAnimation(unmarkCanInitialize, markCanInitialize, shouldForceOnHeavyAnimation || Boolean(animation));
   useEffect(() => {
     if (shouldForceOnHeavyAnimation) markCanInitialize();
   }, [shouldForceOnHeavyAnimation]);
 
   useSyncEffect(() => {
     if (color && !shouldUseColorFilter) {
-      const { r, g, b } = hexToRgb(color);
-      rgbColor.current = [r, g, b];
+      colorRef.current = buildColor(color);
     } else {
-      rgbColor.current = undefined;
+      colorRef.current = undefined;
     }
   }, [color, shouldUseColorFilter]);
 
@@ -142,26 +153,37 @@ const AnimatedSticker: FC<OwnProps> = ({
       return;
     }
 
-    const newAnimation = getRLottie().init(
+    const TLottie = getTLottie();
+    if (!TLottie) {
+      return;
+    }
+
+    const newAnimation = TLottie.init(
       tgsUrl,
       container,
-      renderId || generateUniqueId(),
+      rendererId || generateUniqueId(),
       {
         size,
         noLoop,
         quality,
         isLowPriority,
         coords: sharedCanvasCoords,
+        fitzModifier,
       },
       viewId,
-      rgbColor.current,
+      colorRef.current,
       onLoad,
       onEnded,
       onLoop,
+      onFrame,
     );
 
     if (speed) {
       newAnimation.setSpeed(speed);
+    }
+
+    if (seekToEnd) {
+      newAnimation.seekToEnd();
     }
 
     setAnimation(newAnimation);
@@ -170,10 +192,10 @@ const AnimatedSticker: FC<OwnProps> = ({
 
   useEffect(() => {
     if (!canInitialize) return;
-    if (getRLottie()) {
+    if (getTLottie()) {
       init();
     } else {
-      ensureRLottie().then(init);
+      ensureTLottie().then(init);
     }
   }, [init, tgsUrl, sharedCanvas, sharedCanvasCoords, canInitialize]);
 
@@ -181,10 +203,18 @@ const AnimatedSticker: FC<OwnProps> = ({
   useSharedIntersectionObserver(sharedCanvas, throttledInit);
 
   useEffect(() => {
-    if (!animation) return;
-
-    animation.setColor(rgbColor.current);
+    animation?.setColor(colorRef.current);
   }, [color, animation]);
+
+  useEffect(() => {
+    animation?.redrawView(viewId);
+  }, [animation, targetWindow, viewId]);
+
+  useEffect(() => {
+    if (typeof speed === 'number') {
+      animation?.setSpeed(speed);
+    }
+  }, [speed, animation]);
 
   useUnmountCleanup(() => {
     animationRef.current?.removeView(viewId);
@@ -194,13 +224,15 @@ const AnimatedSticker: FC<OwnProps> = ({
     if (
       !animation
       || !(playRef.current || playSegmentRef.current)
-      || isFrozen(forceAlways)
+      || isFrozen(forceAlways, forceOnHeavyAnimation)
     ) {
       return;
     }
 
     if (playSegmentRef.current) {
       animation.playSegment(playSegmentRef.current, shouldRestart, viewId);
+    } else if (seekToEnd) {
+      animation.seekToEnd();
     } else {
       animation.play(shouldRestart, viewId);
     }
@@ -244,14 +276,14 @@ const AnimatedSticker: FC<OwnProps> = ({
 
   useEffect(() => {
     if (animation) {
-      if (isFirstRender.current) {
-        isFirstRender.current = false;
+      if (isFirstRenderRef.current) {
+        isFirstRenderRef.current = false;
       } else if (tgsUrl) {
-        animation.changeData(tgsUrl);
+        animation.changeData(tgsUrl, fitzModifier);
         playAnimation();
       }
     }
-  }, [playAnimation, animation, tgsUrl]);
+  }, [playAnimation, animation, tgsUrl, fitzModifier]);
 
   useHeavyAnimation(pauseAnimation, playAnimation, !playKey || shouldForceOnHeavyAnimation);
   usePriorityPlaybackCheck(pauseAnimation, playAnimation, !playKey || forceAlways);
@@ -270,11 +302,13 @@ const AnimatedSticker: FC<OwnProps> = ({
       className={buildClassName('AnimatedSticker', className)}
       style={buildStyle(
         size !== undefined && `width: ${size}px; height: ${size}px;`,
-        onClick && !IS_ELECTRON && 'cursor: pointer',
+        onClick && !IS_TAURI && 'cursor: pointer',
         colorFilter,
         style,
       )}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
     />
   );
 };

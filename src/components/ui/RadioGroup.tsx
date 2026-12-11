@@ -1,6 +1,8 @@
 import type { ChangeEvent } from 'react';
-import type { FC, TeactNode } from '../../lib/teact/teact';
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import type { TeactNode } from '../../lib/teact/teact';
+import { memo, useCallback } from '../../lib/teact/teact';
+
+import buildClassName from '../../util/buildClassName';
 
 import useLastCallback from '../../hooks/useLastCallback';
 
@@ -12,6 +14,7 @@ export type IRadioOption<T = string> = {
   value: T;
   hidden?: boolean;
   className?: string;
+  isCanCheckedInDisabled?: boolean;
 };
 
 type OwnProps = {
@@ -27,9 +30,10 @@ type OwnProps = {
   withIcon?: boolean;
   subLabelClassName?: string;
   subLabel?: TeactNode;
+  className?: string;
 };
 
-const RadioGroup: FC<OwnProps> = ({
+const RadioGroup = ({
   id,
   name,
   options,
@@ -42,7 +46,8 @@ const RadioGroup: FC<OwnProps> = ({
   isLink,
   withIcon,
   subLabel,
-}) => {
+  className,
+}: OwnProps) => {
   const handleChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const { value } = event.currentTarget;
     onChange(value, event);
@@ -53,9 +58,10 @@ const RadioGroup: FC<OwnProps> = ({
   });
 
   return (
-    <div id={id} className="radio-group">
+    <div id={id} className={buildClassName('radio-group', className)}>
       {options.map((option) => (
         <Radio
+          key={option.value}
           name={name}
           label={option.label}
           subLabel={subLabel || option.subLabel}
@@ -63,6 +69,7 @@ const RadioGroup: FC<OwnProps> = ({
           value={option.value}
           checked={option.value === selected}
           hidden={option.hidden}
+          isCanCheckedInDisabled={option.isCanCheckedInDisabled}
           disabled={disabled}
           withIcon={withIcon}
           isLoading={loadingOption ? loadingOption === option.value : undefined}

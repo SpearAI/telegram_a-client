@@ -1,6 +1,9 @@
-import React, { memo, type TeactNode } from '../../../lib/teact/teact';
+import { memo, type TeactNode } from '../../../lib/teact/teact';
 
 import type { IconName } from '../../../types/icons';
+import type { OwnProps as ButtonProps } from '../../ui/Button';
+
+import buildClassName from '../../../util/buildClassName';
 
 import Icon from '../../common/icons/Icon';
 import Button from '../../ui/Button';
@@ -13,52 +16,74 @@ import styles from './TableAboutModal.module.scss';
 export type TableAboutData = [IconName | undefined, TeactNode, TeactNode][];
 
 type OwnProps = {
+  className?: string;
+  contentClassName?: string;
   isOpen?: boolean;
   listItemData?: TableAboutData;
-  headerIconName: IconName;
+  headerIconName?: IconName;
+  headerIconPremiumGradient?: boolean;
   header?: TeactNode;
   footer?: TeactNode;
-  buttonText?: string;
+  buttonText?: TeactNode;
+  hasBackdrop?: boolean;
+  absoluteCloseButtonColor?: ButtonProps['color'];
+  withSeparator?: boolean;
+  isNativeDialog?: boolean;
   onClose: NoneToVoidFunction;
   onButtonClick?: NoneToVoidFunction;
 };
 
 const TableAboutModal = ({
+  className,
   isOpen,
   listItemData,
   headerIconName,
+  headerIconPremiumGradient,
   header,
   footer,
   buttonText,
+  hasBackdrop,
+  absoluteCloseButtonColor,
+  withSeparator,
+  isNativeDialog,
+  contentClassName,
   onClose,
   onButtonClick,
 }: OwnProps) => {
   return (
     <Modal
       isOpen={isOpen}
-      className={styles.root}
-      contentClassName={styles.content}
+      className={buildClassName(styles.root, className)}
+      contentClassName={buildClassName(styles.content, contentClassName)}
+      hasAbsoluteCloseButton
+      isNativeDialog={isNativeDialog}
+      absoluteCloseButtonColor={absoluteCloseButtonColor || (hasBackdrop ? 'translucent-white' : undefined)}
       onClose={onClose}
     >
-      <div className={styles.topIcon}><Icon name={headerIconName} /></div>
+      {headerIconName && (
+        <div className={buildClassName(styles.topIcon, headerIconPremiumGradient && styles.premiumGradient)}>
+          <Icon name={headerIconName} />
+        </div>
+      )}
       {header}
-      <div>
+      <div className={styles.listItems}>
         {listItemData?.map(([icon, title, subtitle]) => {
           return (
             <ListItem
               isStatic
               multiline
               icon={icon}
+              className={styles.listItem}
             >
-              <span className="title">{title}</span>
+              <span className={buildClassName('title', styles.listItemTitle)}>{title}</span>
               <span className="subtitle">{subtitle}</span>
             </ListItem>
           );
         })}
       </div>
-      <Separator className={styles.separator} />
+      {withSeparator && <Separator className={styles.separator} />}
       {footer}
-      {buttonText && (
+      {Boolean(buttonText) && (
         <Button onClick={onButtonClick || onClose}>{buttonText}</Button>
       )}
     </Modal>

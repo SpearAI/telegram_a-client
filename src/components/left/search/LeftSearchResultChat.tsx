@@ -1,22 +1,34 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../lib/teact/teact';
-import { withGlobal } from '../../../global';
+import { memo, useCallback } from '@teact';
+import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiUser } from '../../../api/types';
-import { StoryViewerOrigin } from '../../../types';
+import { MAIN_THREAD_ID } from '../../../api/types';
+import { StoryViewerOrigin, type ThreadReadState } from '../../../types';
 
-import { isUserId, selectIsChatMuted } from '../../../global/helpers';
+import { UNMUTE_TIMESTAMP } from '../../../config';
+import { getIsChatMuted } from '../../../global/helpers/notifications';
 import {
-  selectChat, selectIsChatPinned, selectNotifyExceptions,
-  selectNotifySettings, selectUser,
+  selectChat,
+  selectIsChatPinned,
+  selectNotifyDefaults,
+  selectNotifyException,
+  selectTopicsInfo,
+  selectUser,
 } from '../../../global/selectors';
+import { selectThreadReadState } from '../../../global/selectors/threads';
+import { isUserId } from '../../../util/entities/ids';
+import { extractCurrentThemeParams } from '../../../util/themeStyle';
 
 import useChatContextActions from '../../../hooks/useChatContextActions';
 import useFlag from '../../../hooks/useFlag';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 import useSelectWithEnter from '../../../hooks/useSelectWithEnter';
+import useTopicsReadStates from '../main/hooks/useTopicsReadStates';
 
 import GroupChatInfo from '../../common/GroupChatInfo';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import Button from '../../ui/Button';
 import ListItem from '../../ui/ListItem';
 import ChatFolderModal from '../ChatFolderModal.async';
 import MuteChatModal from '../MuteChatModal.async';
@@ -24,27 +36,36 @@ import MuteChatModal from '../MuteChatModal.async';
 type OwnProps = {
   chatId: string;
   withUsername?: boolean;
+  withOpenAppButton?: boolean;
   onClick: (id: string) => void;
 };
 
 type StateProps = {
   chat?: ApiChat;
   user?: ApiUser;
+  listedTopicIds?: number[];
+  readState?: ThreadReadState;
   isPinned?: boolean;
   isMuted?: boolean;
   canChangeFolder?: boolean;
 };
 
-const LeftSearchResultChat: FC<OwnProps & StateProps> = ({
+const LeftSearchResultChat = ({
   chatId,
   withUsername,
-  onClick,
   chat,
   user,
+  listedTopicIds,
+  readState,
   isPinned,
   isMuted,
   canChangeFolder,
-}) => {
+  withOpenAppButton,
+  onClick,
+}: OwnProps & StateProps) => {
+  const { requestMainWebView, updateChatMutedState, openQuickPreview } = getActions();
+  const lang = useLang();
+
   const [isMuteModalOpen, openMuteModal, closeMuteModal] = useFlag();
   const [isChatFolderModalOpen, openChatFolderModal, closeChatFolderModal] = useFlag();
   const [shouldRenderChatFolderModal, markRenderChatFolderModal, unmarkRenderChatFolderModal] = useFlag();
@@ -60,28 +81,62 @@ const LeftSearchResultChat: FC<OwnProps & StateProps> = ({
     openMuteModal();
   }, [markRenderMuteModal, openMuteModal]);
 
+  const handleUnmute = useLastCallback(() => {
+    updateChatMutedState({ chatId, mutedUntil: UNMUTE_TIMESTAMP });
+  });
+
+  const topicsReadStates = useTopicsReadStates(chatId, listedTopicIds);
+
   const contextActions = useChatContextActions({
     chat,
     user,
     isPinned,
     isMuted,
     canChangeFolder,
+    chatReadState: readState,
+    topicsReadStates,
     handleMute,
+    handleUnmute,
     handleChatFolderChange,
   }, true);
 
-  const handleClick = useCallback(() => {
+  const handleClick = useLastCallback((e: React.MouseEvent) => {
+    if (e.altKey && chat && !chat.isForum) {
+      e.preventDefault();
+      openQuickPreview({ id: chatId });
+      return;
+    }
     onClick(chatId);
-  }, [chatId, onClick]);
+  });
 
-  const buttonRef = useSelectWithEnter(handleClick);
+  const handleOpenApp = useLastCallback((e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
+    e.stopPropagation();
+
+    const theme = extractCurrentThemeParams();
+    requestMainWebView({
+      botId: chatId,
+      peerId: chatId,
+      theme,
+    });
+  });
+
+  const handleFileHoverOpen = useLastCallback(() => {
+    onClick(chatId);
+  });
+
+  const buttonRef = useSelectWithEnter(() => {
+    onClick(chatId);
+  });
 
   return (
     <ListItem
       className="chat-item-clickable search-result"
-      onClick={handleClick}
+      testId={`search-chat-${chatId}`}
       contextActions={contextActions}
       buttonRef={buttonRef}
+      withPortalForMenu
+      onClick={handleClick}
+      onFileHoverOpen={handleFileHoverOpen}
     >
       {isUserId(chatId) ? (
         <PrivateChatInfo
@@ -99,6 +154,17 @@ const LeftSearchResultChat: FC<OwnProps & StateProps> = ({
           withStory
           storyViewerOrigin={StoryViewerOrigin.SearchResult}
         />
+      )}
+      {withOpenAppButton && user?.hasMainMiniApp && (
+        <Button
+          className="search-result-miniapp-button"
+          pill
+          fluid
+          size="tiny"
+          onClick={handleOpenApp}
+        >
+          {lang('BotChatMiniAppOpen')}
+        </Button>
       )}
       {shouldRenderMuteModal && (
         <MuteChatModal
@@ -121,13 +187,13 @@ const LeftSearchResultChat: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     const user = selectUser(global, chatId);
     const isPinned = selectIsChatPinned(global, chatId);
-    const isMuted = chat
-      ? selectIsChatMuted(chat, selectNotifySettings(global), selectNotifyExceptions(global))
-      : undefined;
+    const isMuted = chat && getIsChatMuted(chat, selectNotifyDefaults(global), selectNotifyException(global, chat.id));
+
+    const listedTopicIds = selectTopicsInfo(global, chatId)?.listedTopicIds;
 
     return {
       chat,
@@ -135,6 +201,8 @@ export default memo(withGlobal<OwnProps>(
       isPinned,
       isMuted,
       canChangeFolder: Boolean(global.chatFolders.orderedIds?.length),
+      listedTopicIds,
+      readState: selectThreadReadState(global, chatId, MAIN_THREAD_ID),
     };
   },
 )(LeftSearchResultChat));

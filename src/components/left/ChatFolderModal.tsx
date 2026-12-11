@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -8,8 +7,9 @@ import type { ApiChatFolder } from '../../api/types';
 
 import { ALL_FOLDER_ID } from '../../config';
 import buildClassName from '../../util/buildClassName';
+import { renderTextWithEntities } from '../common/helpers/renderTextWithEntities';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import Button from '../ui/Button';
 import CheckboxGroup from '../ui/CheckboxGroup';
@@ -29,17 +29,17 @@ type StateProps = {
   folderOrderedIds?: number[];
 };
 
-const ChatFolderModal: FC<OwnProps & StateProps> = ({
+const ChatFolderModal = ({
   isOpen,
   chatId,
   foldersById,
   folderOrderedIds,
   onClose,
   onCloseAnimationEnd,
-}) => {
+}: OwnProps & StateProps) => {
   const { editChatFolders } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const initialSelectedFolderIds = useMemo(() => {
     if (!foldersById) {
@@ -59,10 +59,19 @@ const ChatFolderModal: FC<OwnProps & StateProps> = ({
   const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>(initialSelectedFolderIds);
 
   const folders = useMemo(() => {
-    return folderOrderedIds?.filter((folderId) => folderId !== ALL_FOLDER_ID).map((folderId) => ({
-      label: foldersById ? foldersById[folderId].title : '',
-      value: String(folderId),
-    })) || [];
+    return folderOrderedIds?.filter((folderId) => folderId !== ALL_FOLDER_ID)
+      .map((folderId) => {
+        const folder = foldersById ? foldersById[folderId] : undefined;
+        const label = folder ? renderTextWithEntities({
+          text: folder.title.text,
+          entities: folder.title.entities,
+          noCustomEmojiPlayback: folder.noTitleAnimations,
+        }) : '';
+        return {
+          label,
+          value: String(folderId),
+        };
+      }) || [];
   }, [folderOrderedIds, foldersById]);
 
   const handleSubmit = useCallback(() => {
@@ -107,7 +116,7 @@ const ChatFolderModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const { byId: foldersById, orderedIds: folderOrderedIds } = global.chatFolders;
 
     return {

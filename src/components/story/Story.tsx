@@ -1,36 +1,47 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
-import { getActions, withGlobal } from '../../global';
+import { getActions, getGlobal, withGlobal } from '../../global';
 
 import type {
   ApiChat,
   ApiMediaAreaChannelPost,
   ApiPeer, ApiStealthMode, ApiStory, ApiTypeStory,
 } from '../../api/types';
-import type { IDimensions } from '../../global/types';
+import type { IDimensions } from '../../types';
+import type { IconName } from '../../types/icons';
+import type { AdvancedLangFnOptions, AdvancedLangFnParameters } from '../../util/localization/types';
 import type { Signal } from '../../util/signals';
 import { MAIN_THREAD_ID } from '../../api/types';
 
 import { EDITABLE_STORY_INPUT_CSS_SELECTOR, EDITABLE_STORY_INPUT_ID } from '../../config';
-import { getSenderTitle, isChatChannel, isUserId } from '../../global/helpers';
+import { isChatChannel } from '../../global/helpers';
+import { getPeerTitle } from '../../global/helpers/peers';
 import {
+  selectCanEditStory,
+  selectCanRepostStory,
   selectChat,
+  selectIsCurrentUserFrozen,
   selectIsCurrentUserPremium,
   selectPeer,
+  selectPeerPaidMessagesStars,
   selectPeerStory,
   selectPerformanceSettingsValue,
   selectTabState,
   selectUser,
+  selectUserFullInfo,
 } from '../../global/selectors';
+import { IS_SAFARI } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
 import captureKeyboardListeners from '../../util/captureKeyboardListeners';
-import { formatMediaDuration, formatRelativeTime } from '../../util/dates/dateFormat';
+import { formatMediaDuration } from '../../util/dates/duration';
 import download from '../../util/download';
+import { isUserId } from '../../util/entities/ids';
+import { getIsKeyboardShortcut } from '../../util/keyboardShortcuts';
+import { formatRecentTimestamp, secondsToDate } from '../../util/localization/dateFormat';
+import { formatStarsAsIcon } from '../../util/localization/format';
 import { round } from '../../util/math';
 import { getServerTime } from '../../util/serverTime';
-import { IS_SAFARI } from '../../util/windowEnvironment';
 import renderText from '../common/helpers/renderText';
 import { BASE_STORY_HEIGHT, BASE_STORY_WIDTH } from './helpers/dimensions';
 import { PRIMARY_VIDEO_MIME, SECONDARY_VIDEO_MIME } from './helpers/videoFormats';
@@ -41,10 +52,11 @@ import useCanvasBlur from '../../hooks/useCanvasBlur';
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
 import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useLongPress from '../../hooks/useLongPress';
 import useMediaTransitionDeprecated from '../../hooks/useMediaTransitionDeprecated';
-import useOldLang from '../../hooks/useOldLang';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 import { useStreaming } from '../../hooks/useStreaming';
 import useBackgroundMode from '../../hooks/window/useBackgroundMode';
@@ -63,6 +75,7 @@ import Transition from '../ui/Transition';
 import MediaAreaOverlay from './mediaArea/MediaAreaOverlay';
 import StoryCaption from './StoryCaption';
 import StoryFooter from './StoryFooter';
+import StoryMusic from './StoryMusic';
 import StoryProgress from './StoryProgress';
 
 import styles from './StoryViewer.module.scss';
@@ -71,9 +84,7 @@ interface OwnProps {
   peerId: string;
   storyId: number;
   dimensions: IDimensions;
-  // eslint-disable-next-line react/no-unused-prop-types
-  isReportModalOpen?: boolean;
-  // eslint-disable-next-line react/no-unused-prop-types
+
   isDeleteModalOpen?: boolean;
   isPrivateStories?: boolean;
   isArchivedStories?: boolean;
@@ -89,22 +100,31 @@ interface StateProps {
   forwardSender?: ApiPeer;
   fromPeer?: ApiPeer;
   story?: ApiTypeStory;
+  isLeaving?: boolean;
   isMuted: boolean;
   orderedIds?: number[];
   shouldForcePause?: boolean;
   storyChangelogUserId?: string;
   viewersExpirePeriod: number;
   isChatExist?: boolean;
-  areChatSettingsLoaded?: boolean;
+  arePeerSettingsLoaded?: boolean;
   isCurrentUserPremium?: boolean;
   stealthMode: ApiStealthMode;
   withHeaderAnimation?: boolean;
+  paidMessagesStars?: number;
+  isAccountFrozen?: boolean;
+  canEditStory?: boolean;
+  canRepostStory?: boolean;
 }
 
 const VIDEO_MIN_READY_STATE = IS_SAFARI ? 4 : 3;
-const SPACEBAR_CODE = 32;
 
 const STEALTH_MODE_NOTIFICATION_DURATION = 4000;
+const NOTIFICATION_OPTIONS = {
+  withNodes: true,
+  withMarkdown: true,
+  renderTextFilters: ['br', 'links'],
+} satisfies AdvancedLangFnOptions;
 
 function Story({
   peerId,
@@ -115,19 +135,24 @@ function Story({
   isMuted,
   isArchivedStories,
   isPrivateStories,
-  story,
-  orderedIds,
+  story: storyProp,
+  isLeaving,
+  orderedIds: orderedIdsProp,
   isSingleStory,
   dimensions,
   shouldForcePause,
   storyChangelogUserId,
   viewersExpirePeriod,
   isChatExist,
-  areChatSettingsLoaded,
+  arePeerSettingsLoaded,
   getIsAnimating,
   isCurrentUserPremium,
   stealthMode,
   withHeaderAnimation,
+  paidMessagesStars,
+  isAccountFrozen,
+  canEditStory,
+  canRepostStory,
   onDelete,
   onClose,
   onReport,
@@ -144,15 +169,23 @@ function Story({
     openChat,
     showNotification,
     openStoryPrivacyEditor,
-    loadChatSettings,
+    openStoryEditor,
+    openStoryPublisher,
+    closeStoryViewer,
+    loadPeerSettings,
     fetchChat,
     loadStoryViews,
-    toggleStealthModal,
+    openStealthModal,
   } = getActions();
   const serverTime = getServerTime();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeStoryViewer');
   const { isMobile } = useAppLayout();
+  const story = useCurrentOrPrev(
+    isLeaving && storyProp && 'isDeleted' in storyProp ? undefined : storyProp, true, !isLeaving,
+  );
+  const orderedIds = useCurrentOrPrev(orderedIdsProp, true, !isLeaving);
   const [isComposerHasFocus, markComposerHasFocus, unmarkComposerHasFocus] = useFlag(false);
   const [isStoryPlaybackRequested, playStory, pauseStory] = useFlag(false);
   const [isStoryPlaying, markStoryPlaying, unmarkStoryPlaying] = useFlag(false);
@@ -161,8 +194,7 @@ function Story({
   const [isPausedBySpacebar, setIsPausedBySpacebar] = useState(false);
   const [isPausedByLongPress, markIsPausedByLongPress, unmarkIsPausedByLongPress] = useFlag(false);
   const [isDropdownMenuOpen, markDropdownMenuOpen, unmarkDropdownMenuOpen] = useFlag(false);
-  // eslint-disable-next-line no-null/no-null
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement>();
   const {
     isDeletedStory,
     hasText,
@@ -186,6 +218,8 @@ function Story({
   const isChatStory = !isUserStory;
   const isChannelStory = isChatStory && isChatChannel(peer as ApiChat);
   const isOut = isLoadedStory && story.isOut;
+  const isUnsupportedStory = isLoadedStory && Object.keys(story.content).length === 0;
+  const music = isLoadedStory ? story.music : undefined;
 
   const canPinToProfile = useCurrentOrPrev(
     isOut ? !story.isInProfile : undefined,
@@ -196,17 +230,17 @@ function Story({
     true,
   );
   const areViewsExpired = Boolean(
-    isOut && (story!.date + viewersExpirePeriod) < getServerTime(),
+    isOut && (story.date + viewersExpirePeriod) < getServerTime(),
   );
 
-  const forwardSenderTitle = forwardSender ? getSenderTitle(lang, forwardSender)
+  const forwardSenderTitle = forwardSender ? getPeerTitle(lang, forwardSender)
     : (isLoadedStory && story.forwardInfo?.fromName);
 
   const canCopyLink = Boolean(
     isLoadedStory
     && story.isPublic
     && !isChangelog
-    && peer?.usernames?.length,
+    && peer?.hasUsername,
   );
 
   const canShare = Boolean(
@@ -218,7 +252,8 @@ function Story({
   );
 
   const canPlayStory = Boolean(
-    hasFullData && !shouldForcePause && isAppFocused && !isComposerHasFocus && !isCaptionExpanded
+    (hasFullData || isUnsupportedStory)
+    && !shouldForcePause && isAppFocused && !isComposerHasFocus && !isCaptionExpanded
     && !isPausedBySpacebar && !isPausedByLongPress,
   );
 
@@ -226,18 +261,18 @@ function Story({
     ? story.content.video.duration
     : undefined;
 
-  const shouldShowComposer = !(isOut && isUserStory) && !isChangelog && !isChannelStory;
+  const shouldShowComposer = !(isOut && isUserStory) && !isChangelog && !isChannelStory && !isAccountFrozen;
   const shouldShowFooter = isLoadedStory && !shouldShowComposer && (isOut || isChannelStory);
   const headerAnimation = isMobile && withHeaderAnimation ? 'slideFade' : 'none';
 
   const {
     shouldRender: shouldRenderSkeleton,
     transitionClassNames: skeletonTransitionClassNames,
-  } = useShowTransitionDeprecated(!hasFullData);
+  } = useShowTransitionDeprecated(!hasFullData && !isUnsupportedStory);
 
   const {
     transitionClassNames: mediaTransitionClassNames,
-  } = useShowTransitionDeprecated(Boolean(fullMediaData));
+  } = useShowTransitionDeprecated(Boolean(fullMediaData) && !isUnsupportedStory);
 
   const thumbRef = useCanvasBlur(thumbnail, !hasThumb);
   const previewTransitionClassNames = useMediaTransitionDeprecated(previewBlobUrl);
@@ -263,12 +298,6 @@ function Story({
   useStoryPreloader(peerId, storyId);
 
   useEffect(() => {
-    if (storyId) {
-      viewStory({ peerId, storyId });
-    }
-  }, [storyId, peerId]);
-
-  useEffect(() => {
     loadPeerSkippedStories({ peerId });
   }, [peerId]);
 
@@ -280,10 +309,10 @@ function Story({
     }
   }, [isChatExist, peerId]);
   useEffect(() => {
-    if (isChatExist && !areChatSettingsLoaded) {
-      loadChatSettings({ chatId: peerId });
+    if (isChatExist && !arePeerSettingsLoaded) {
+      loadPeerSettings({ peerId });
     }
-  }, [areChatSettingsLoaded, isChatExist, peerId]);
+  }, [arePeerSettingsLoaded, isChatExist, peerId]);
 
   const handlePauseStory = useLastCallback(() => {
     if (isVideo) {
@@ -329,17 +358,22 @@ function Story({
     onEnd: handleLongPressEnd,
   });
 
-  const isUnsupported = useUnsupportedMedia(
+  const isUnsupportedVideo = useUnsupportedMedia(
     videoRef,
     undefined,
     !isVideo || !fullMediaData || isStreamingSupported,
   );
 
   const hasAllData = fullMediaData && (!altMediaHash || altMediaData);
-  // Play story after media has been downloaded
   useEffect(() => {
-    if (hasAllData && !isUnsupported) handlePlayStory();
-  }, [hasAllData, isUnsupported]);
+    // Start progress to the nest slide after media has been downloaded or it is unsupported
+    if (hasAllData || isUnsupportedVideo || isUnsupportedStory) handlePlayStory();
+  }, [hasAllData, isUnsupportedVideo, isUnsupportedStory]);
+
+  const isStoryShown = isStoryPlaying && (hasFullData || isUnsupportedStory);
+  useEffect(() => {
+    if (isStoryShown) viewStory({ peerId, storyId });
+  }, [isStoryShown, peerId, storyId]);
 
   useBackgroundMode(unmarkAppFocused, markAppFocused);
 
@@ -377,10 +411,10 @@ function Story({
     }
 
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.keyCode === SPACEBAR_CODE) {
-        e.preventDefault();
-        setIsPausedBySpacebar(!isPausedBySpacebar);
-      }
+      if (!getIsKeyboardShortcut(e, 'toggleStoryPlayback')) return;
+
+      e.preventDefault();
+      setIsPausedBySpacebar(!isPausedBySpacebar);
     }
 
     document.addEventListener('keydown', handleKeyDown);
@@ -451,10 +485,22 @@ function Story({
     }
   });
 
+  const handleArrowKey = useLastCallback((e: KeyboardEvent) => {
+    if (getIsKeyboardShortcut(e, 'previousStory')) {
+      handleOpenPrevStory();
+    } else if (getIsKeyboardShortcut(e, 'nextStory')) {
+      handleOpenNextStory();
+    } else {
+      return false;
+    }
+
+    return true;
+  });
+
   useEffect(() => {
     return !getIsAnimating() && !isComposerHasFocus ? captureKeyboardListeners({
-      onRight: handleOpenNextStory,
-      onLeft: handleOpenPrevStory,
+      onRight: handleArrowKey,
+      onLeft: handleArrowKey,
     }) : undefined;
   }, [getIsAnimating, isComposerHasFocus]);
 
@@ -486,22 +532,31 @@ function Story({
     openStoryPrivacyEditor();
   });
 
+  const handleEditStoryClick = useLastCallback(() => {
+    closeStoryViewer();
+    openStoryEditor({ peerId, storyId });
+  });
+
+  const handleRepostStoryClick = useLastCallback(() => {
+    openStoryPublisher({ peerId: getGlobal().currentUserId!, repost: { peerId, storyId } });
+  });
+
   const handleInfoPrivacyClick = useLastCallback(() => {
     const visibility = !isLoadedStory || story.isPublic
       ? undefined
       : story.isForContacts ? 'contacts' : (story.isForCloseFriends ? 'closeFriends' : 'nobody');
 
-    let message;
-    const myName = getSenderTitle(lang, peer);
+    const variables = { user: getPeerTitle(lang, peer) };
+    let message: AdvancedLangFnParameters;
     switch (visibility) {
       case 'nobody':
-        message = lang('StorySelectedContactsHint', myName);
+        message = { key: 'StorySelectedContactsHint', variables, options: NOTIFICATION_OPTIONS };
         break;
       case 'contacts':
-        message = lang('StoryContactsHint', myName);
+        message = { key: 'StoryContactsHint', variables, options: NOTIFICATION_OPTIONS };
         break;
       case 'closeFriends':
-        message = lang('StoryCloseFriendsHint', myName);
+        message = { key: 'StoryCloseFriendsHint', variables, options: NOTIFICATION_OPTIONS };
         break;
       default:
         return;
@@ -512,7 +567,7 @@ function Story({
   const handleVolumeMuted = useLastCallback(() => {
     if (noSound) {
       showNotification({
-        message: lang('Story.TooltipVideoHasNoSound'),
+        message: { key: 'StoryTooltipVideoHasNoSound', options: NOTIFICATION_OPTIONS },
       });
       return;
     }
@@ -525,14 +580,18 @@ function Story({
     if (stealthMode.activeUntil && getServerTime() < stealthMode.activeUntil) {
       const diff = stealthMode.activeUntil - getServerTime();
       showNotification({
-        title: lang('StealthModeOn'),
-        message: lang('Story.ToastStealthModeActiveText', formatMediaDuration(diff)),
+        title: { key: 'StealthModeOnTitle' },
+        message: {
+          key: 'StealthModeOnHint',
+          variables: { time: formatMediaDuration(diff) },
+          options: NOTIFICATION_OPTIONS,
+        },
         duration: STEALTH_MODE_NOTIFICATION_DURATION,
       });
       return;
     }
 
-    toggleStealthModal({ isOpen: true });
+    openStealthModal({});
   });
 
   const handleDownload = useLastCallback(() => {
@@ -544,12 +603,12 @@ function Story({
     if (!isDeletedStory) return;
 
     showNotification({
-      message: lang('StoryNotFound'),
+      message: { key: 'StoryNotFound', options: NOTIFICATION_OPTIONS },
     });
-  }, [lang, isDeletedStory]);
+  }, [isDeletedStory]);
 
-  const MenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen }) => {
+  const MenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen }: { onTrigger: () => void; isOpen?: boolean }) => {
       return (
         <Button
           round
@@ -558,10 +617,9 @@ function Story({
           color="translucent-white"
           onClick={onTrigger}
           className={buildClassName(styles.button, isOpen && 'active')}
-          ariaLabel={lang('AccDescrOpenMenu2')}
-        >
-          <i className={buildClassName('icon icon-more')} aria-hidden />
-        </Button>
+          ariaLabel={lang('AriaLabelOpenMenu')}
+          iconName="more"
+        />
       );
     };
   }, [isMobile, lang]);
@@ -587,11 +645,11 @@ function Story({
   function renderStoryPrivacyButton() {
     if (!isUserStory) return undefined;
 
-    let privacyIcon = 'channel-filled';
+    let privacyIcon: IconName = 'megaphone-filled';
     const gradient: Record<string, [string, string]> = {
-      'channel-filled': ['#50ABFF', '#007AFF'],
+      'megaphone-filled': ['#50ABFF', '#007AFF'],
       'user-filled': ['#C36EFF', '#8B60FA'],
-      'favorite-filled': ['#88D93A', '#30B73B'],
+      'star-regular-filled': ['#88D93A', '#30B73B'],
       'group-filled': ['#FFB743', '#F69A36'],
     };
 
@@ -600,13 +658,13 @@ function Story({
 
       switch (visibility) {
         case 'everybody':
-          privacyIcon = 'channel-filled';
+          privacyIcon = 'megaphone-filled';
           break;
         case 'contacts':
           privacyIcon = 'user-filled';
           break;
         case 'closeFriends':
-          privacyIcon = 'favorite-filled';
+          privacyIcon = 'star-regular-filled';
           break;
         case 'nobody':
           privacyIcon = 'group-filled';
@@ -617,7 +675,7 @@ function Story({
       }
 
       privacyIcon = story.isForCloseFriends
-        ? 'favorite-filled'
+        ? 'star-regular-filled'
         : (story.isForContacts ? 'user-filled' : 'group-filled');
     }
 
@@ -627,8 +685,8 @@ function Story({
         onClick={isOut ? handleInfoPrivacyEdit : handleInfoPrivacyClick}
         style={`--color-from: ${gradient[privacyIcon][0]}; --color-to: ${gradient[privacyIcon][1]}`}
       >
-        <i className={`icon icon-${privacyIcon}`} aria-hidden />
-        {isOut && <i className="icon icon-next" aria-hidden />}
+        <Icon name={privacyIcon} />
+        {isOut && <Icon name="next" />}
       </div>
     );
   }
@@ -643,7 +701,7 @@ function Story({
         />
         <div className={styles.senderMeta}>
           <span onClick={handleOpenChat} className={styles.senderName}>
-            {renderText(getSenderTitle(lang, peer) || '')}
+            {renderText(getPeerTitle(lang, peer) || '')}
           </span>
           <div className={styles.storyMetaRow}>
             {forwardSenderTitle && (
@@ -668,15 +726,17 @@ function Story({
               >
                 <Avatar peer={fromPeer} size="micro" />
                 <span className={styles.headerTitle}>
-                  {renderText(getSenderTitle(lang, fromPeer) || '')}
+                  {renderText(getPeerTitle(lang, fromPeer) || '')}
                 </span>
               </span>
             )}
             {story && 'date' in story && (
-              <span className={styles.storyMeta}>{formatRelativeTime(lang, serverTime, story.date)}</span>
+              <span className={styles.storyMeta}>
+                {formatRecentTimestamp(lang, secondsToDate(story.date), { anchorDate: secondsToDate(serverTime) })}
+              </span>
             )}
             {isLoadedStory && story.isEdited && (
-              <span className={styles.storyMeta}>{lang('Story.HeaderEdited')}</span>
+              <span className={styles.storyMeta}>{lang('StoryHeaderEdited')}</span>
             )}
           </div>
         </div>
@@ -702,16 +762,9 @@ function Story({
               color="translucent-white"
               disabled={!hasFullData}
               onClick={handleVolumeMuted}
-              ariaLabel={lang('Volume')}
-            >
-              <i
-                className={buildClassName(
-                  'icon',
-                  isMuted || noSound ? 'icon-speaker-muted-story' : 'icon-speaker-story',
-                )}
-                aria-hidden
-              />
-            </Button>
+              ariaLabel={lang('AudioVolume')}
+              iconName={(isMuted || noSound) ? 'speaker-muted-story' : 'speaker-story'}
+            />
           )}
           <DropdownMenu
             className={styles.buttonMenu}
@@ -720,6 +773,13 @@ function Story({
             onOpen={handleDropdownMenuOpen}
             onClose={handleDropdownMenuClose}
           >
+            {canEditStory && <MenuItem icon="edit" onClick={handleEditStoryClick}>{lang('StoryEdit')}</MenuItem>}
+            {canRepostStory && (
+              <MenuItem icon="forward" onClick={handleRepostStoryClick}>{lang('StoryRepost')}</MenuItem>
+            )}
+            {isOut && isUserStory && (
+              <MenuItem icon="lock" onClick={handleInfoPrivacyEdit}>{lang('StoryEditPrivacy')}</MenuItem>
+            )}
             {canCopyLink && <MenuItem icon="copy" onClick={handleCopyStoryLink}>{lang('CopyLink')}</MenuItem>}
             {canPinToProfile && (
               <MenuItem icon="save-story" onClick={handlePinClick}>
@@ -733,31 +793,46 @@ function Story({
             )}
             {canDownload && (
               <MenuItem icon="download" disabled={!downloadMediaData} onClick={handleDownload}>
-                {lang('lng_media_download')}
+                {lang('MediaDownload')}
               </MenuItem>
             )}
             {!isOut && isUserStory && (
-              <MenuItem icon="eye-closed-outline" onClick={handleOpenStealthModal}>
-                {lang('StealthMode')}
+              <MenuItem icon="eye-crossed-outline" onClick={handleOpenStealthModal}>
+                {lang('StealthModeTitle')}
               </MenuItem>
             )}
-            {!isOut && <MenuItem icon="flag" onClick={handleReportStoryClick}>{lang('lng_report_story')}</MenuItem>}
-            {isOut && <MenuItem icon="delete" destructive onClick={handleDeleteStoryClick}>{lang('Delete')}</MenuItem>}
+            {!isOut && <MenuItem icon="flag" onClick={handleReportStoryClick}>{lang('ReportStory')}</MenuItem>}
+            {isOut && (
+              <MenuItem
+                icon="delete"
+                destructive
+                onClick={handleDeleteStoryClick}
+              >
+                {lang('Delete')}
+              </MenuItem>
+            )}
           </DropdownMenu>
           <Button
             className={buildClassName(styles.button, styles.closeButton)}
             round
             size="tiny"
             color="translucent-white"
-            ariaLabel={lang('Close')}
+            ariaLabel={closeLabel}
             onClick={onClose}
-          >
-            <i className={buildClassName('icon icon-close')} aria-hidden />
-          </Button>
+            iconName="close"
+          />
         </div>
       </div>
     );
   }
+
+  const inputPlaceholder = paidMessagesStars
+    ? lang('ComposerPlaceholderPaidReply', {
+      amount: formatStarsAsIcon(lang, paidMessagesStars, { asFont: true, className: 'placeholder-star-icon' }),
+    }, {
+      withNodes: true,
+    })
+    : lang(isChatStory ? 'ReplyToGroupStory' : 'ReplyPrivately');
 
   return (
     <div
@@ -788,7 +863,7 @@ function Story({
           />
         )}
         {shouldRenderSkeleton && (
-          <Skeleton className={buildClassName(skeletonTransitionClassNames, styles.fullSize)} />
+          <Skeleton className={buildClassName(skeletonTransitionClassNames, styles.fullSize)} animation="pulse" />
         )}
         {!isVideo && fullMediaData && (
           <img
@@ -821,13 +896,19 @@ function Story({
           </OptimizedVideo>
         )}
 
+        {isUnsupportedStory && (
+          <div className={buildClassName(styles.media, styles.unsupportedMedia)}>
+            <span>{lang('StoryUnsupported')}</span>
+          </div>
+        )}
+
         {!isPausedByLongPress && !isComposerHasFocus && (
           <>
             <button
               type="button"
               className={buildClassName(styles.navigate, styles.prev)}
               onClick={handleOpenPrevStory}
-              aria-label={lang('Previous')}
+              aria-label={lang('AccDescrPrevious')}
             />
             <button
               type="button"
@@ -853,7 +934,7 @@ function Story({
                 withStory
                 storyViewerMode="disabled"
               />
-              <div className={styles.name}>{renderText(getSenderTitle(lang, peer) || '')}</div>
+              <div className={styles.name}>{renderText(getPeerTitle(lang, peer) || '')}</div>
             </div>
           </div>
         )}
@@ -879,7 +960,17 @@ function Story({
           isExpanded={isCaptionExpanded}
           onExpand={expandCaption}
           onFold={foldCaption}
-          className={captionAppearanceAnimationClassNames}
+          className={buildClassName(captionAppearanceAnimationClassNames, music && styles.captionWithMusic)}
+        />
+      )}
+      {music && (
+        <StoryMusic
+          key={`music-${storyId}-${peerId}`}
+          audio={music}
+          isProtected={isLoadedStory && story.noForwards}
+          className={appearanceAnimationClassNames}
+          onMenuOpen={handleDropdownMenuOpen}
+          onMenuClose={handleDropdownMenuClose}
         />
       )}
       {shouldRenderComposer && (
@@ -895,7 +986,7 @@ function Story({
           editableInputId={EDITABLE_STORY_INPUT_ID}
           inputId="story-input-text"
           className={buildClassName(styles.composer, composerAppearanceAnimationClassNames)}
-          inputPlaceholder={lang(isChatStory ? 'ReplyToGroupStory' : 'ReplyPrivately')}
+          inputPlaceholder={inputPlaceholder}
           onForward={canShare ? handleForwardClick : undefined}
           onFocus={markComposerHasFocus}
           onBlur={unmarkComposerHasFocus}
@@ -908,32 +999,38 @@ function Story({
 export default memo(withGlobal<OwnProps>((global, {
   peerId,
   storyId,
-  isReportModalOpen,
   isDeleteModalOpen,
-}): StateProps => {
+}): Complete<StateProps> => {
   const { appConfig } = global;
   const user = selectUser(global, peerId);
   const chat = selectChat(global, peerId);
+  const userFullInfo = selectUserFullInfo(global, peerId);
   const tabState = selectTabState(global);
   const {
     storyViewer: {
+      peerId: currentPeerId,
       isMuted,
       viewModal,
       isPrivacyModalOpen,
-      isStealthModalOpen,
       storyList,
     },
     forwardMessages: { storyId: forwardedStoryId },
     premiumModal,
     safeLinkModalUrl,
     mapModal,
+    reportModal,
+    giftInfoModal,
+    paymentMessageConfirmDialogKey,
+    storyStealthModal,
   } = tabState;
   const { isOpen: isPremiumModalOpen } = premiumModal || {};
+  const isStealthModalOpen = Boolean(storyStealthModal);
   const story = selectPeerStory(global, peerId, storyId);
   const isLoadedStory = story && 'content' in story;
   const shouldForcePause = Boolean(
-    viewModal || forwardedStoryId || tabState.reactionPicker?.storyId || isReportModalOpen || isPrivacyModalOpen
-    || isPremiumModalOpen || isDeleteModalOpen || safeLinkModalUrl || isStealthModalOpen || mapModal,
+    paymentMessageConfirmDialogKey || tabState.paidMessageConfirmModal
+    || viewModal || forwardedStoryId || tabState.reactionPicker?.storyId || reportModal || isPrivacyModalOpen
+    || isPremiumModalOpen || isDeleteModalOpen || safeLinkModalUrl || isStealthModalOpen || mapModal || giftInfoModal,
   );
 
   const forwardInfo = isLoadedStory ? story.forwardInfo : undefined;
@@ -944,21 +1041,28 @@ export default memo(withGlobal<OwnProps>((global, {
   const withHeaderAnimation = selectPerformanceSettingsValue(global, 'mediaViewerAnimations');
 
   const fromPeer = isLoadedStory && story.fromId ? selectPeer(global, story.fromId) : undefined;
+  const paidMessagesStars = selectPeerPaidMessagesStars(global, peerId);
+  const isAccountFrozen = selectIsCurrentUserFrozen(global);
 
   return {
     peer: (user || chat)!,
     forwardSender,
     fromPeer,
     story,
+    isLeaving: currentPeerId !== peerId,
     orderedIds: storyList?.storyIdsByPeerId[peerId],
     isMuted,
     isCurrentUserPremium: selectIsCurrentUserPremium(global),
     shouldForcePause,
-    storyChangelogUserId: appConfig!.storyChangelogUserId,
-    viewersExpirePeriod: appConfig!.storyExpirePeriod + appConfig!.storyViewersExpirePeriod,
+    storyChangelogUserId: appConfig.storyChangelogUserId,
+    viewersExpirePeriod: appConfig.storyViewersExpirePeriod,
     isChatExist: Boolean(chat),
-    areChatSettingsLoaded: Boolean(chat?.settings),
+    arePeerSettingsLoaded: Boolean(userFullInfo?.settings),
     stealthMode: global.stories.stealthMode,
     withHeaderAnimation,
+    paidMessagesStars,
+    isAccountFrozen,
+    canEditStory: story ? selectCanEditStory(global, story) : undefined,
+    canRepostStory: story ? selectCanRepostStory(global, story) : undefined,
   };
 })(Story));

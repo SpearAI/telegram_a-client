@@ -1,6 +1,6 @@
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../../lib/teact/teact';
+import { memo, useMemo } from '../../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../../global';
 
 import type { OwnProps as PhotoProps } from '../Photo';
@@ -14,6 +14,8 @@ import buildClassName from '../../../../util/buildClassName';
 
 import useLastCallback from '../../../../hooks/useLastCallback';
 
+import Icon from '../../../common/icons/Icon';
+
 type OwnProps<T> =
   (PhotoProps<T> | VideoProps<T>) & {
     clickArg: number;
@@ -26,12 +28,10 @@ type StateProps = {
 };
 
 export default function withSelectControl(WrappedComponent: FC) {
-  // eslint-disable-next-line @typescript-eslint/comma-dangle
   const ComponentWithSelectControl = <T,>(props: OwnProps<T> & StateProps) => {
     const {
       isInSelectMode,
       isSelected,
-      dimensions,
       clickArg,
     } = props;
     const { toggleMessageSelection } = getActions();
@@ -42,16 +42,11 @@ export default function withSelectControl(WrappedComponent: FC) {
     });
 
     const newProps = useMemo(() => {
-      const { dimensions: dims, onClick } = props;
+      const { onClick } = props;
       return {
         ...props,
         isInSelectMode,
         isSelected,
-        dimensions: {
-          ...dims,
-          x: 0,
-          y: 0,
-        },
         onClick: isInSelectMode ? undefined : onClick,
       };
     }, [props, isInSelectMode, isSelected]);
@@ -59,17 +54,13 @@ export default function withSelectControl(WrappedComponent: FC) {
     return (
       <div
         className={buildClassName('album-item-select-wrapper', isSelected && 'is-selected')}
-        style={dimensions ? `left: ${dimensions.x}px; top: ${dimensions.y}px;` : ''}
         onClick={isInSelectMode ? handleMessageSelect : undefined}
       >
         {isInSelectMode && (
           <div className="message-select-control">
-            {isSelected && (
-              <i className="icon icon-select" />
-            )}
+            {isSelected && <Icon name="check" className="message-select-control-icon" />}
           </div>
         )}
-        {/* eslint-disable-next-line react/jsx-props-no-spreading */}
         <WrappedComponent {...newProps} />
       </div>
     );

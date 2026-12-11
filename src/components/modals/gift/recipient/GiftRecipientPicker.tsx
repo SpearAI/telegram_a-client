@@ -1,17 +1,15 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, {
+import {
   memo, useMemo, useState,
 } from '../../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../../global';
 
-import {
-  filterUsersByName, isUserBot,
-} from '../../../../global/helpers';
+import { filterPeersByQuery } from '../../../../global/helpers/peers';
+import { selectCanGift } from '../../../../global/selectors';
 import { unique } from '../../../../util/iteratees';
 import sortChatIds from '../../../common/helpers/sortChatIds';
 
+import useLang from '../../../../hooks/useLang';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
 
 import PeerPicker from '../../../common/pickers/PeerPicker';
 import PickerModal from '../../../common/pickers/PickerModal';
@@ -24,34 +22,29 @@ export type OwnProps = {
 
 interface StateProps {
   currentUserId?: string;
-  userSelectionLimit?: number;
   userIds?: string[];
 }
 
-const GiftRecipientPicker: FC<OwnProps & StateProps> = ({
+const GiftRecipientPicker = ({
   modal,
   currentUserId,
   userIds,
-}) => {
+}: OwnProps & StateProps) => {
   const { closeGiftRecipientPicker, openGiftModal } = getActions();
 
-  const oldLang = useOldLang();
+  const lang = useLang();
   const isOpen = modal;
 
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const displayedUserIds = useMemo(() => {
-    const usersById = getGlobal().users.byId;
-    const filteredContactIds = userIds ? filterUsersByName(userIds, usersById, searchQuery) : [];
+    const global = getGlobal();
+    const idsWithSelf = userIds ? userIds.concat(currentUserId!) : undefined;
+    const filteredPeerIds = idsWithSelf ? filterPeersByQuery({ ids: idsWithSelf, query: searchQuery }) : [];
 
-    return sortChatIds(unique(filteredContactIds).filter((userId) => {
-      const user = usersById[userId];
-      if (!user) {
-        return true;
-      }
-
-      return !isUserBot(user) && userId !== currentUserId;
-    }));
+    return sortChatIds(unique(filteredPeerIds).filter((peerId) => {
+      return selectCanGift(global, peerId);
+    }), undefined, [currentUserId!]);
   }, [currentUserId, searchQuery, userIds]);
 
   const handleSelectedUserIdsChange = useLastCallback((selectedId: string) => {
@@ -64,32 +57,32 @@ const GiftRecipientPicker: FC<OwnProps & StateProps> = ({
       className={styles.root}
       isOpen={isOpen}
       onClose={closeGiftRecipientPicker}
-      title={oldLang('GiftTelegramPremiumOrStarsTitle')}
+      title={lang('GiftTelegramPremiumOrStarsTitle')}
       hasCloseButton
-      shouldAdaptToSearch
       withFixedHeight
     >
       <PeerPicker
+        withIslands
         className={styles.picker}
         itemIds={displayedUserIds}
         filterValue={searchQuery}
-        filterPlaceholder={oldLang('Search')}
+        filterPlaceholder={lang('Search')}
         onSelectedIdChange={handleSelectedUserIdsChange}
         onFilterChange={setSearchQuery}
         isSearchable
         withDefaultPadding
         withStatus
+        forceShowSelf
       />
     </PickerModal>
   );
 };
 
-export default memo(withGlobal<OwnProps>((global): StateProps => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const { currentUserId } = global;
 
   return {
     currentUserId,
     userIds: global.contactList?.userIds,
-    userSelectionLimit: global.appConfig?.giveawayAddPeersMax,
   };
 })(GiftRecipientPicker));

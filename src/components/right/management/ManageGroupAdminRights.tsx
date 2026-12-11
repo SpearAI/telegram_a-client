@@ -1,6 +1,5 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useCallback, useEffect, useMemo, useState,
+import {
+  memo, useEffect, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
@@ -9,20 +8,29 @@ import type {
 } from '../../../api/types';
 import { ManagementScreens } from '../../../types';
 
-import { getUserFullName, isChatBasicGroup, isChatChannel } from '../../../global/helpers';
-import { selectChat, selectChatFullInfo } from '../../../global/selectors';
+import {
+  getHasAdminRight, getUserFullName, isChatBasicGroup, isChatChannel, isChatPublic, isUserBot,
+} from '../../../global/helpers';
+import {
+  selectCanEditRank, selectChat, selectChatFullInfo, selectUser,
+} from '../../../global/selectors';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
+import PasswordConfirmModal from '../../common/PasswordConfirmModal';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import CheckboxRow from '../../gili/layout/CheckboxRow';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
 import ListItem from '../../ui/ListItem';
-import Spinner from '../../ui/Spinner';
+import GuardReplaceBotModal from './GuardReplaceBotModal';
 
 type OwnProps = {
   chatId: string;
@@ -37,18 +45,34 @@ type OwnProps = {
 type StateProps = {
   chat: ApiChat;
   usersById: Record<string, ApiUser>;
-  adminMembersById?: Record<string, ApiChatMember>;
+  selectedAdminMember?: ApiChatMember;
   hasFullInfo: boolean;
   currentUserId?: string;
-  isChannel: boolean;
   isFormFullyDisabled: boolean;
-  isForum?: boolean;
   defaultRights?: ApiChatAdminRights;
+  canEditRank?: boolean;
+  guardBotId?: string;
+  guardBot?: ApiUser;
 };
 
 const CUSTOM_TITLE_MAX_LENGTH = 16;
 
-const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
+const GUARD_BOT_DEFAULT_ADMIN_RIGHTS: ApiChatAdminRights = {
+  changeInfo: true,
+  deleteMessages: true,
+  postStories: true,
+  editStories: true,
+  deleteStories: true,
+  banUsers: true,
+  inviteUsers: true,
+  manageRanks: true,
+  pinMessages: true,
+  manageCall: true,
+};
+
+const GUARD_BOT_LOCKED_ADMIN_RIGHTS: (keyof ApiChatAdminRights)[] = ['changeInfo', 'pinMessages'];
+
+const ManageGroupAdminRights = ({
   isActive,
   isNewAdmin,
   selectedUserId,
@@ -56,31 +80,44 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
   chat,
   usersById,
   currentUserId,
-  adminMembersById,
+  selectedAdminMember,
   hasFullInfo,
-  isChannel,
-  isForum,
   isFormFullyDisabled,
+  canEditRank,
+  guardBotId,
+  guardBot,
   onClose,
   onScreenSelect,
-}) => {
-  const { updateChatAdmin } = getActions();
+}: OwnProps & StateProps) => {
+  const {
+    updateChatAdmin, transferChatOwnership, showNotification,
+    openTwoFaCheckModal, verifyTransferOwnership,
+  } = getActions();
 
   const [permissions, setPermissions] = useState<ApiChatAdminRights>({});
   const [isTouched, setIsTouched] = useState(Boolean(isNewAdmin));
   const [isLoading, setIsLoading] = useState(false);
   const [isDismissConfirmationDialogOpen, openDismissConfirmationDialog, closeDismissConfirmationDialog] = useFlag();
-  const [customTitle, setCustomTitle] = useState('');
-  const lang = useOldLang();
+  const [isTransferDialogOpen, openTransferDialog, closeTransferDialog] = useFlag();
+  const [isPasswordModalOpen, openPasswordModal, closePasswordModal] = useFlag();
+  const [rank, setRank] = useState('');
+  const [isGuardBotEnabled, setIsGuardBotEnabled] = useState(!isNewAdmin && guardBotId === selectedUserId);
+  const [isGuardConfirmOpen, openGuardConfirm, closeGuardConfirm] = useFlag();
+  const [isReplaceBotOpen, openReplaceBot, closeReplaceBot] = useFlag();
+  const [pendingGuardBotEnabled, setPendingGuardBotEnabled] = useState(false);
+  const lang = useLang();
+
+  const isChannel = isChatChannel(chat);
+  const isForum = chat.isForum;
+  const hasDirectMessages = Boolean(chat.linkedMonoforumId);
+  const isAddingGuardBot = Boolean(isNewAdmin && selectedUserId && usersById[selectedUserId]?.isGuardBot);
 
   useHistoryBack({
     isActive,
     onBack: onClose,
   });
 
-  const selectedChatMember = useMemo(() => {
-    const selectedAdminMember = selectedUserId ? adminMembersById?.[selectedUserId] : undefined;
-
+  const selectedChatMember: ApiChatMember | undefined = useMemo(() => {
     // If `selectedAdminMember` variable is filled with a value, then we have already saved the administrator,
     // so now we need to return to the list of administrators
     if (isNewAdmin && (selectedAdminMember || !selectedUserId)) {
@@ -92,15 +129,17 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
 
       return user ? {
         userId: user.id,
-        adminRights: defaultRights,
-        customTitle: lang('ChannelAdmin'),
-        isOwner: false,
+        adminRights: user.isGuardBot ? getGrantableGuardBotRights(chat) : defaultRights,
+        rank: lang('ChannelAdmin'),
+        isOwner: undefined,
         promotedByUserId: undefined,
       } : undefined;
     }
 
     return selectedAdminMember;
-  }, [adminMembersById, defaultRights, isNewAdmin, lang, selectedUserId]);
+  }, [selectedAdminMember, defaultRights, isNewAdmin, lang, selectedUserId, chat]);
+
+  const isOwner = Boolean(selectedChatMember?.isOwner);
 
   useEffect(() => {
     if (hasFullInfo && selectedUserId && !selectedChatMember) {
@@ -110,12 +149,16 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
 
   useEffect(() => {
     setPermissions(selectedChatMember?.adminRights || {});
-    setCustomTitle((selectedChatMember?.customTitle || '').substr(0, CUSTOM_TITLE_MAX_LENGTH));
+    setRank((selectedChatMember?.rank || '').slice(0, CUSTOM_TITLE_MAX_LENGTH));
     setIsTouched(Boolean(isNewAdmin));
     setIsLoading(false);
-  }, [defaultRights, isNewAdmin, selectedChatMember]);
+  }, [isNewAdmin, selectedChatMember]);
 
-  const handlePermissionChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+  useEffect(() => {
+    setIsGuardBotEnabled(!isNewAdmin && guardBotId === selectedUserId);
+  }, [guardBotId, isNewAdmin, selectedUserId]);
+
+  const handlePermissionChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const { name } = e.target;
 
     function getUpdatedPermissionValue(value: true | undefined) {
@@ -127,23 +170,26 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
       [name]: getUpdatedPermissionValue(p[name as keyof ApiChatAdminRights]),
     }));
     setIsTouched(true);
-  }, []);
+  });
 
-  const handleSavePermissions = useCallback(() => {
+  const handleSavePermissions = useLastCallback(() => {
     if (!selectedUserId) {
       return;
     }
+    const hasRankChanged = rank !== selectedAdminMember?.rank;
+    const wasGuardBotEnabled = guardBotId === selectedUserId;
 
     setIsLoading(true);
     updateChatAdmin({
       chatId: chat.id,
       userId: selectedUserId,
       adminRights: permissions,
-      customTitle,
+      rank: hasRankChanged ? rank : undefined,
+      processJoinRequests: isGuardBotEnabled !== wasGuardBotEnabled ? isGuardBotEnabled : undefined,
     });
-  }, [selectedUserId, updateChatAdmin, chat.id, permissions, customTitle]);
+  });
 
-  const handleDismissAdmin = useCallback(() => {
+  const handleDismissAdmin = useLastCallback(() => {
     if (!selectedUserId) {
       return;
     }
@@ -154,23 +200,50 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
       adminRights: {},
     });
     closeDismissConfirmationDialog();
-  }, [chat.id, closeDismissConfirmationDialog, selectedUserId, updateChatAdmin]);
+  });
 
-  const getControlIsDisabled = useCallback((key: keyof ApiChatAdminRights) => {
-    if (isChatBasicGroup(chat)) {
-      return false;
+  const handleProcessJoinRequestsChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const isChecked = e.currentTarget.checked;
+    // Keep the checkbox in its current state until the dialog is confirmed
+    e.currentTarget.checked = isGuardBotEnabled;
+    setPendingGuardBotEnabled(isChecked);
+
+    const isReplacingGuardBot = isChecked && Boolean(guardBot) && guardBotId !== selectedUserId;
+    if (isReplacingGuardBot) {
+      openReplaceBot();
+    } else {
+      openGuardConfirm();
     }
+  });
 
-    if (isFormFullyDisabled || !chat.adminRights) {
+  const handleConfirmGuardToggle = useLastCallback(() => {
+    closeGuardConfirm();
+    setIsGuardBotEnabled(pendingGuardBotEnabled);
+    setIsTouched(true);
+  });
+
+  const handleConfirmReplaceBot = useLastCallback(() => {
+    closeReplaceBot();
+    setIsGuardBotEnabled(true);
+    setIsTouched(true);
+  });
+
+  const getControlIsDisabled = useLastCallback((key: keyof ApiChatAdminRights) => {
+    if (isFormFullyDisabled) {
       return true;
     }
 
-    if (chat.isCreator) {
-      return false;
+    if (isAddingGuardBot && GUARD_BOT_LOCKED_ADMIN_RIGHTS.includes(key)) {
+      return true;
     }
 
-    return !chat.adminRights![key];
-  }, [chat, isFormFullyDisabled]);
+    // Only supergroup owners can adjust their anonymity
+    if (isOwner && (key !== 'anonymous' || isChatBasicGroup(chat))) {
+      return true;
+    }
+
+    return !getHasAdminRight(chat, key);
+  });
 
   const memberStatus = useMemo(() => {
     if (isNewAdmin || !selectedChatMember) {
@@ -186,17 +259,67 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
       : undefined;
 
     if (promotedByUser) {
-      return lang('EditAdminPromotedBy', getUserFullName(promotedByUser));
+      return lang('EditAdminPromotedBy', { user: getUserFullName(lang, promotedByUser) });
     }
 
     return lang('ChannelAdmin');
   }, [isNewAdmin, selectedChatMember, usersById, lang]);
 
-  const handleCustomTitleChange = useCallback((e) => {
+  const handleRankChange = useLastCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const { value } = e.target;
-    setCustomTitle(value);
+    setRank(value);
     setIsTouched(true);
-  }, []);
+  });
+
+  const handleStartTransfer = useLastCallback(() => {
+    if (!selectedUserId) return;
+
+    verifyTransferOwnership({
+      chatId: chat.id,
+      userId: selectedUserId,
+      onSuccess: openTransferDialog,
+      onPasswordMissing: openTwoFaCheckModal,
+      onPasswordTooFresh: openTwoFaCheckModal,
+      onSessionTooFresh: openTwoFaCheckModal,
+    });
+  });
+
+  const handleConfirmTransfer = useLastCallback(() => {
+    closeTransferDialog();
+    openPasswordModal();
+  });
+
+  const handleTransferOwnership = useLastCallback((password: string) => {
+    if (!selectedUserId) return;
+
+    const user = usersById[selectedUserId];
+    const userName = user ? getUserFullName(lang, user) : '';
+
+    transferChatOwnership({
+      chatId: chat.id,
+      userId: selectedUserId,
+      password,
+      onSuccess: () => {
+        showNotification({
+          message: lang(
+            isChannel ? 'EditAdminTransferChannelOwnershipSuccess' : 'EditAdminTransferGroupOwnershipSuccess',
+            { user: userName },
+          ),
+        });
+      },
+    });
+
+    closePasswordModal();
+  });
+
+  const selectedUser = selectedUserId ? usersById[selectedUserId] : undefined;
+  const canTransferOwnership = Boolean(
+    chat.isOwner && selectedUser && !isUserBot(selectedUser) && selectedUserId !== currentUserId,
+  );
+  const canManageGuardBot = Boolean(selectedUser?.isGuardBot && !(isChannel && isChatPublic(chat)));
+  const canDismissAdmin = currentUserId !== selectedUserId && !isFormFullyDisabled && !isNewAdmin;
+  const shouldRenderAdminActions = !isChannel || canDismissAdmin;
+  const selectedAdminRights = { adminRights: permissions, isOwner };
 
   if (!selectedChatMember) {
     return undefined;
@@ -204,8 +327,8 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="Management">
-      <div className="custom-scroll">
-        <div className="section">
+      <div className="panel-content custom-scroll">
+        <Island>
           <ListItem inactive className="chat-item-clickable">
             <PrivateChatInfo
               userId={selectedChatMember.userId}
@@ -214,184 +337,255 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
             />
           </ListItem>
 
-          <h3 className="section-heading mt-4" dir="auto">{lang('EditAdminWhatCanDo')}</h3>
+        </Island>
 
-          <div className="ListItem">
+        <IslandTitle dir="auto">{lang('EditAdminWhatCanDo')}</IslandTitle>
+
+        <Island>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="changeInfo"
-              checked={Boolean(permissions.changeInfo)}
+              checked={getHasAdminRight(selectedAdminRights, 'changeInfo')}
               label={lang(isChannel ? 'EditAdminChangeChannelInfo' : 'EditAdminChangeGroupInfo')}
               blocking
               disabled={getControlIsDisabled('changeInfo')}
               onChange={handlePermissionChange}
             />
-          </div>
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+            <Checkbox
+              name="manageWelcomeMessages"
+              checked={getHasAdminRight(selectedAdminRights, 'manageWelcomeMessages')}
+              label={lang('EditAdminManageWelcomeMessages')}
+              blocking
+              disabled={getControlIsDisabled('manageWelcomeMessages')}
+              onChange={handlePermissionChange}
+            />
+          </CheckboxRow>
           {isChannel && (
-            <div className="ListItem">
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
                 name="postMessages"
-                checked={Boolean(permissions.postMessages)}
+                checked={getHasAdminRight(selectedAdminRights, 'postMessages')}
                 label={lang('EditAdminPostMessages')}
                 blocking
                 disabled={getControlIsDisabled('postMessages')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
           )}
           {isChannel && (
-            <div className="ListItem">
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
                 name="editMessages"
-                checked={Boolean(permissions.editMessages)}
+                checked={getHasAdminRight(selectedAdminRights, 'editMessages')}
                 label={lang('EditAdminEditMessages')}
                 blocking
                 disabled={getControlIsDisabled('editMessages')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
           )}
-          <div className="ListItem">
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="deleteMessages"
-              checked={Boolean(permissions.deleteMessages)}
+              checked={getHasAdminRight(selectedAdminRights, 'deleteMessages')}
               label={lang(isChannel ? 'EditAdminDeleteMessages' : 'EditAdminGroupDeleteMessages')}
               blocking
               disabled={getControlIsDisabled('deleteMessages')}
               onChange={handlePermissionChange}
             />
-          </div>
-          <div className="ListItem">
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="postStories"
-              checked={Boolean(permissions.postStories)}
+              checked={getHasAdminRight(selectedAdminRights, 'postStories')}
               label={lang('EditAdminPostStories')}
               blocking
               disabled={getControlIsDisabled('postStories')}
               onChange={handlePermissionChange}
             />
-          </div>
-          <div className="ListItem">
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="editStories"
-              checked={Boolean(permissions.editStories)}
+              checked={getHasAdminRight(selectedAdminRights, 'editStories')}
               label={lang('EditAdminEditStories')}
               blocking
               disabled={getControlIsDisabled('editStories')}
               onChange={handlePermissionChange}
             />
-          </div>
-          <div className="ListItem">
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="deleteStories"
-              checked={Boolean(permissions.deleteStories)}
+              checked={getHasAdminRight(selectedAdminRights, 'deleteStories')}
               label={lang('EditAdminDeleteStories')}
               blocking
               disabled={getControlIsDisabled('deleteStories')}
               onChange={handlePermissionChange}
             />
-          </div>
-          {!isChannel && (
-            <div className="ListItem">
+          </CheckboxRow>
+          {hasDirectMessages && (
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
-                name="banUsers"
-                checked={Boolean(permissions.banUsers)}
-                label={lang('EditAdminBanUsers')}
+                name="manageDirectMessages"
+                checked={getHasAdminRight(selectedAdminRights, 'manageDirectMessages')}
+                label={lang('EditAdminManageDirect')}
                 blocking
-                disabled={getControlIsDisabled('banUsers')}
+                disabled={getControlIsDisabled('manageDirectMessages')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
           )}
-          <div className="ListItem">
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+            <Checkbox
+              name="banUsers"
+              checked={getHasAdminRight(selectedAdminRights, 'banUsers')}
+              label={lang('EditAdminBanUsers')}
+              blocking
+              disabled={getControlIsDisabled('banUsers')}
+              onChange={handlePermissionChange}
+            />
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="inviteUsers"
-              checked={Boolean(permissions.inviteUsers)}
+              checked={getHasAdminRight(selectedAdminRights, 'inviteUsers')}
               label={lang('EditAdminAddUsers')}
               blocking
               disabled={getControlIsDisabled('inviteUsers')}
               onChange={handlePermissionChange}
             />
-          </div>
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+            <Checkbox
+              name="manageRanks"
+              checked={getHasAdminRight(selectedAdminRights, 'manageRanks')}
+              label={lang('EditAdminEditRank')}
+              blocking
+              disabled={getControlIsDisabled('manageRanks')}
+              onChange={handlePermissionChange}
+            />
+          </CheckboxRow>
           {!isChannel && (
-            <div className="ListItem">
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
                 name="pinMessages"
-                checked={Boolean(permissions.pinMessages)}
+                checked={getHasAdminRight(selectedAdminRights, 'pinMessages')}
                 label={lang('EditAdminPinMessages')}
                 blocking
                 disabled={getControlIsDisabled('pinMessages')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
           )}
-          <div className="ListItem">
-            <Checkbox
-              name="addAdmins"
-              checked={Boolean(permissions.addAdmins)}
-              label={lang('EditAdminAddAdmins')}
-              blocking
-              disabled={getControlIsDisabled('addAdmins')}
-              onChange={handlePermissionChange}
-            />
-          </div>
-          <div className="ListItem">
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
             <Checkbox
               name="manageCall"
-              checked={Boolean(permissions.manageCall)}
+              checked={getHasAdminRight(selectedAdminRights, 'manageCall')}
               label={lang('StartVoipChatPermission')}
               blocking
               disabled={getControlIsDisabled('manageCall')}
               onChange={handlePermissionChange}
             />
-          </div>
+          </CheckboxRow>
+          <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+            <Checkbox
+              name="addAdmins"
+              checked={getHasAdminRight(selectedAdminRights, 'addAdmins')}
+              label={lang('EditAdminAddAdmins')}
+              blocking
+              disabled={getControlIsDisabled('addAdmins')}
+              onChange={handlePermissionChange}
+            />
+          </CheckboxRow>
           {isForum && (
-            <div className="ListItem">
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
                 name="manageTopics"
-                checked={Boolean(permissions.manageTopics)}
-                label={lang('ManageTopicsPermission')}
+                checked={getHasAdminRight(selectedAdminRights, 'manageTopics')}
+                label={lang('EditAdminManageTopics')}
                 blocking
                 disabled={getControlIsDisabled('manageTopics')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
           )}
           {!isChannel && (
-            <div className="ListItem">
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
               <Checkbox
                 name="anonymous"
-                checked={Boolean(permissions.anonymous)}
+                checked={getHasAdminRight(selectedAdminRights, 'anonymous')}
                 label={lang('EditAdminSendAnonymously')}
                 blocking
                 disabled={getControlIsDisabled('anonymous')}
                 onChange={handlePermissionChange}
               />
-            </div>
+            </CheckboxRow>
+          )}
+
+          {canManageGuardBot && (
+            <CheckboxRow dividerInset={RowDividerInset.WideRegular}>
+              <Checkbox
+                name="guardBot"
+                checked={isGuardBotEnabled}
+                label={lang('GuardProcessJoinRequests')}
+                blocking
+                disabled={isFormFullyDisabled}
+                onChange={handleProcessJoinRequestsChange}
+              />
+            </CheckboxRow>
           )}
 
           {isFormFullyDisabled && (
-            <p className="section-info mb-4" dir="auto">
-              {lang('Channel.EditAdmin.CannotEdit')}
-            </p>
+            <IslandDescription className="mb-4" dir="auto">
+              {lang('EditAdminUnavailable')}
+            </IslandDescription>
           )}
+        </Island>
 
-          {!isChannel && (
-            <InputText
-              id="admin-title"
-              label={lang('EditAdminRank')}
-              onChange={handleCustomTitleChange}
-              value={customTitle}
-              disabled={isFormFullyDisabled}
-              maxLength={CUSTOM_TITLE_MAX_LENGTH}
-            />
-          )}
+        {canManageGuardBot && (
+          <IslandDescription dir="auto">
+            {lang('GuardProcessJoinRequestsInfo')}
+          </IslandDescription>
+        )}
 
-          {currentUserId !== selectedUserId && !isFormFullyDisabled && !isNewAdmin && (
-            <ListItem icon="delete" ripple destructive onClick={openDismissConfirmationDialog}>
-              {lang('EditAdminRemoveAdmin')}
-            </ListItem>
-          )}
-        </div>
+        {shouldRenderAdminActions && (
+          <Island>
+            {!isChannel && (
+              <InputText
+                id="admin-title"
+                label={lang('EditAdminRank')}
+                className="input-admin-title"
+                onChange={handleRankChange}
+                value={rank}
+                disabled={isFormFullyDisabled || !canEditRank}
+                maxLength={CUSTOM_TITLE_MAX_LENGTH}
+              />
+            )}
+
+            {canTransferOwnership && canDismissAdmin && (
+              <Row
+                before={<RowIcon name="key" />}
+                title={lang(isChannel ? 'EditAdminTransferChannelOwnership' : 'EditAdminTransferGroupOwnership')}
+                dividerInset={RowDividerInset.IconRegular}
+                ripple
+                onClick={handleStartTransfer}
+              />
+            )}
+            {canDismissAdmin && (
+              <Row
+                before={<RowIcon name="delete" />}
+                title={lang('EditAdminRemoveAdmin')}
+                dividerInset={RowDividerInset.IconRegular}
+                tone="destructive"
+                ripple
+                onClick={openDismissConfirmationDialog}
+              />
+            )}
+          </Island>
+        )}
       </div>
 
       <FloatingActionButton
@@ -399,48 +593,110 @@ const ManageGroupAdminRights: FC<OwnProps & StateProps> = ({
         onClick={handleSavePermissions}
         ariaLabel={lang('Save')}
         disabled={isLoading}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
 
       {!isNewAdmin && (
         <ConfirmDialog
           isOpen={isDismissConfirmationDialogOpen}
           onClose={closeDismissConfirmationDialog}
-          text="Are you sure you want to dismiss this admin?"
-          confirmLabel={lang('Channel.Admin.Dismiss')}
+          text={lang('EditAdminConfirmDismissText')}
+          confirmLabel={lang('EditAdminConfirmDismiss')}
           confirmHandler={handleDismissAdmin}
           confirmIsDestructive
+        />
+      )}
+      <ConfirmDialog
+        isOpen={isTransferDialogOpen}
+        onClose={closeTransferDialog}
+        title={lang(isChannel ? 'EditAdminTransferChannelOwnership' : 'EditAdminTransferGroupOwnership')}
+        textParts={lang('EditAdminTransferOwnershipText', {
+          chat: chat.title,
+          user: selectedUserId ? getUserFullName(lang, usersById[selectedUserId]) : '',
+        }, { withNodes: true, withMarkdown: true })}
+        confirmLabel={lang('EditAdminTransferChangeOwner')}
+        confirmHandler={handleConfirmTransfer}
+      />
+      <PasswordConfirmModal
+        isOpen={isPasswordModalOpen}
+        title={lang(isChannel ? 'EditAdminTransferChannelOwnership' : 'EditAdminTransferGroupOwnership')}
+        confirmLabel={lang('EditAdminTransferChangeOwner')}
+        onClose={closePasswordModal}
+        onSubmit={handleTransferOwnership}
+      />
+      <ConfirmDialog
+        isOpen={isGuardConfirmOpen}
+        onClose={closeGuardConfirm}
+        title={lang('GuardApproveNewMembers')}
+        text={lang.withRegular({
+          key: getGuardConfirmTextKey(pendingGuardBotEnabled, isChannel),
+          variables: { bot: selectedUser ? getUserFullName(lang, selectedUser) : '' },
+        })}
+        confirmLabel={lang(pendingGuardBotEnabled ? 'Enable' : 'Disable')}
+        confirmHandler={handleConfirmGuardToggle}
+      />
+      {guardBot && selectedUser && (
+        <GuardReplaceBotModal
+          isOpen={isReplaceBotOpen}
+          currentBot={guardBot}
+          newBot={selectedUser}
+          onConfirm={handleConfirmReplaceBot}
+          onClose={closeReplaceBot}
         />
       )}
     </div>
   );
 };
 
+// A non-owner admin can only grant the rights they hold themselves; seed the guard bot defaults
+// with the intersection so the save isn't rejected for rights the current admin can't assign
+function getGrantableGuardBotRights(chat: ApiChat): ApiChatAdminRights {
+  const result: ApiChatAdminRights = {};
+  (Object.keys(GUARD_BOT_DEFAULT_ADMIN_RIGHTS) as (keyof ApiChatAdminRights)[]).forEach((key) => {
+    if (getHasAdminRight(chat, key)) {
+      result[key] = true;
+    }
+  });
+
+  return result;
+}
+
+function getGuardConfirmTextKey(isEnabling: boolean, isChannel: boolean) {
+  if (isChannel) {
+    return isEnabling ? 'GuardProcessJoinRequestsEnableChannel' : 'GuardProcessJoinRequestsDisableChannel';
+  }
+  return isEnabling ? 'GuardProcessJoinRequestsEnableGroup' : 'GuardProcessJoinRequestsDisableGroup';
+}
+
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId, isPromotedByCurrentUser }): StateProps => {
+  (global, { chatId, isPromotedByCurrentUser, selectedUserId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId)!;
     const fullInfo = selectChatFullInfo(global, chatId);
     const { byId: usersById } = global.users;
     const { currentUserId } = global;
-    const isChannel = isChatChannel(chat);
-    const isFormFullyDisabled = !(chat.isCreator || isPromotedByCurrentUser);
-    const isForum = chat.isForum;
+    const isFormFullyDisabled = !(chat.isOwner || isPromotedByCurrentUser);
+    const adminMembersById = fullInfo?.adminMembersById;
+
+    const selectedAdminMember = selectedUserId ? adminMembersById?.[selectedUserId] : undefined;
+    const canEditRank = selectedAdminMember && selectCanEditRank(global, {
+      chatId,
+      userId: selectedAdminMember.userId,
+      isAdmin: selectedAdminMember.isAdmin,
+      isOwner: selectedAdminMember.isOwner,
+    });
 
     return {
       chat,
       usersById,
       currentUserId,
-      isChannel,
-      isForum,
       isFormFullyDisabled,
       defaultRights: chat.adminRights,
       hasFullInfo: Boolean(fullInfo),
-      adminMembersById: fullInfo?.adminMembersById,
+      selectedAdminMember,
+      canEditRank,
+      guardBotId: fullInfo?.guardBotId,
+      guardBot: fullInfo?.guardBotId ? selectUser(global, fullInfo?.guardBotId) : undefined,
     };
   },
   (global, { chatId }) => {

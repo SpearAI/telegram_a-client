@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
@@ -18,14 +17,14 @@ import {
 } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
 import { getServerTime } from '../../util/serverTime';
-import renderText from '../common/helpers/renderText';
 
 import useDebouncedCallback from '../../hooks/useDebouncedCallback';
 import useFlag from '../../hooks/useFlag';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 import useScrolledState from '../../hooks/useScrolledState';
 
+import Icon from '../common/icons/Icon';
 import Button from '../ui/Button';
 import DropdownMenu from '../ui/DropdownMenu';
 import InfiniteScroll from '../ui/InfiniteScroll';
@@ -43,7 +42,7 @@ interface StateProps {
   isLoading?: boolean;
   views?: ApiTypeStoryView[];
   nextOffset?: string;
-  viewersExpirePeriod: number;
+  viewersExpireDate?: number;
   isCurrentUserPremium?: boolean;
 }
 
@@ -51,7 +50,7 @@ const REFETCH_DEBOUNCE = 250;
 
 function StoryViewModal({
   story,
-  viewersExpirePeriod,
+  viewersExpireDate,
   views,
   nextOffset,
   isLoading,
@@ -61,14 +60,13 @@ function StoryViewModal({
     loadStoryViewList, closeStoryViewModal, clearStoryViews,
   } = getActions();
 
+  const lang = useLang();
   const [areJustContacts, markJustContacts, unmarkJustContacts] = useFlag(false);
   const [areReactionsFirst, markReactionsFirst, unmarkReactionsFirst] = useFlag(true);
   const [query, setQuery] = useState('');
 
-  const lang = useOldLang();
-
   const isOpen = Boolean(story);
-  const isExpired = Boolean(story?.date) && (story!.date + viewersExpirePeriod) < getServerTime();
+  const isExpired = Boolean(viewersExpireDate) && viewersExpireDate < getServerTime();
   const { viewsCount = 0, reactionsCount = 0 } = story?.views || {};
 
   const shouldShowJustContacts = story?.isPublic && viewsCount > STORY_VIEWS_MIN_CONTACTS_FILTER;
@@ -98,7 +96,7 @@ function StoryViewModal({
 
   const placeholderCount = !sortedViews?.length ? Math.min(viewsCount, 8) : 1;
 
-  const notAllAvailable = Boolean(sortedViews?.length) && sortedViews!.length < viewsCount && isExpired;
+  const notAllAvailable = Boolean(sortedViews?.length) && sortedViews.length < viewsCount && isExpired;
 
   const handleLoadMore = useLastCallback(() => {
     if (!story?.id || nextOffset === undefined) return;
@@ -118,8 +116,8 @@ function StoryViewModal({
     closeStoryViewModal();
   });
 
-  const MoreMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen: isMenuOpen }) => (
+  const MoreMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen: isMenuOpen }: { onTrigger: () => void; isOpen?: boolean }) => (
       <Button
         fluid
         size="tiny"
@@ -129,13 +127,8 @@ function StoryViewModal({
         onClick={onTrigger}
         ariaLabel={lang('SortBy')}
       >
-        <i className={buildClassName(
-          'icon',
-          areReactionsFirst ? 'icon-heart-outline' : 'icon-recent',
-          styles.iconSort,
-        )}
-        />
-        <i className={buildClassName('icon icon-down', styles.iconDown)} />
+        <Icon name={areReactionsFirst ? 'heart-outline' : 'clock'} className={styles.iconSort} />
+        <Icon name="down" className={styles.iconDown} />
       </Button>
     );
   }, [areReactionsFirst, lang]);
@@ -174,20 +167,20 @@ function StoryViewModal({
           )}
           {shouldShowSortByReactions && (
             <DropdownMenu
-              className={styles.sort}
+              className={buildClassName(styles.sort, 'with-menu-transitions')}
               trigger={MoreMenuButton}
               positionX="right"
             >
               <MenuItem icon="heart-outline" onClick={markReactionsFirst}>
                 {lang('SortByReactions')}
                 {areReactionsFirst && (
-                  <i className={buildClassName('icon icon-check', styles.check)} aria-hidden />
+                  <Icon name="check" className={styles.check} />
                 )}
               </MenuItem>
-              <MenuItem icon="recent" onClick={unmarkReactionsFirst}>
+              <MenuItem icon="clock" onClick={unmarkReactionsFirst}>
                 {lang('SortByTime')}
                 {!areReactionsFirst && (
-                  <i className={buildClassName('icon icon-check', styles.check)} aria-hidden />
+                  <Icon name="check" className={styles.check} />
                 )}
               </MenuItem>
             </DropdownMenu>
@@ -203,15 +196,14 @@ function StoryViewModal({
       >
         {isExpired && !isLoading && !query && Boolean(!sortedViews?.length) && (
           <div className={buildClassName(styles.info, styles.centeredInfo)}>
-            {renderText(
-              lang(isCurrentUserPremium ? 'ServerErrorViewers' : 'ExpiredViewsStub'),
-              ['simple_markdown', 'emoji'],
-            )}
+            {lang(isCurrentUserPremium ? 'ServerErrorViewers' : 'ExpiredViewsStub', undefined, {
+              withNodes: true, withMarkdown: true,
+            })}
           </div>
         )}
         {!isLoading && Boolean(query.length) && !sortedViews?.length && (
           <div className={styles.info}>
-            {lang('Story.ViewList.EmptyTextSearch')}
+            {lang('StoryViewListEmptyTextSearch')}
           </div>
         )}
         <InfiniteScroll
@@ -227,7 +219,7 @@ function StoryViewModal({
           })}
           {isLoading && Array.from({ length: placeholderCount }).map((_, i) => (
             <ListItem
-              // eslint-disable-next-line react/no-array-index-key
+
               key={`placeholder-${i}`}
               className="chat-item-clickable contact-list-item scroll-item small-icon"
               disabled
@@ -237,7 +229,7 @@ function StoryViewModal({
           ))}
           {notAllAvailable && (
             <div key="not-all-available" className={buildClassName(styles.info, styles.bottomInfo)}>
-              {lang('Story.ViewList.NotFullyRecorded')}
+              {lang('StoryViewListNotFullyRecorded')}
             </div>
           )}
         </InfiniteScroll>
@@ -272,22 +264,21 @@ function prepareComparator(areReactionsFirst?: boolean) {
   };
 }
 
-export default memo(withGlobal((global) => {
+export default memo(withGlobal((global): Complete<StateProps> => {
   const { appConfig } = global;
   const { storyViewer: { viewModal } } = selectTabState(global);
   const {
     storyId, views, nextOffset, isLoading,
   } = viewModal || {};
   const story = storyId ? selectPeerStory(global, global.currentUserId!, storyId) : undefined;
+  const storyExpireDate = story?.['@type'] === 'story' ? story.expireDate : undefined;
 
   return {
-    storyId,
     views,
-    viewersExpirePeriod: appConfig!.storyExpirePeriod + appConfig!.storyViewersExpirePeriod,
+    viewersExpireDate: storyExpireDate ? (storyExpireDate + appConfig.storyViewersExpirePeriod) : undefined,
     story: story && 'content' in story ? story : undefined,
     nextOffset,
     isLoading,
-    availableReactions: global.reactions.availableReactions,
     isCurrentUserPremium: selectIsCurrentUserPremium(global),
   };
 })(StoryViewModal));

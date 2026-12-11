@@ -1,10 +1,9 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
 import type { ApiSticker } from '../../../api/types';
-import type { ActiveEmojiInteraction } from '../../../global/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
+import type { ActiveEmojiInteraction } from '../../../types';
 
 import {
   selectAnimatedEmoji,
@@ -12,6 +11,7 @@ import {
   selectAnimatedEmojiSound,
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
+import { getEmojiFitzModifier } from '../../../util/emoji/skinTone';
 import { LIKE_STICKER_ID } from '../../common/helpers/mediaDimensions';
 
 import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
@@ -38,9 +38,8 @@ interface StateProps {
   soundId?: string;
 }
 
-const QUALITY = 1;
-
-const AnimatedEmoji: FC<OwnProps & StateProps> = ({
+const AnimatedEmoji = ({
+  emoji,
   isOwn,
   observeIntersection,
   forceLoadPreview,
@@ -50,20 +49,22 @@ const AnimatedEmoji: FC<OwnProps & StateProps> = ({
   sticker,
   effect,
   soundId,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     ref,
     size,
     style,
     handleClick,
-  } = useAnimatedEmoji(chatId, messageId, soundId, activeEmojiInteractions, isOwn, effect?.emoji);
+  } = useAnimatedEmoji(chatId, messageId, soundId, activeEmojiInteractions, isOwn, effect ? emoji : undefined);
   const isIntersecting = useIsIntersecting(ref, observeIntersection);
+  const fitzModifier = getEmojiFitzModifier(emoji);
 
   return (
     <AnimatedIconFromSticker
+      key={`${sticker?.id}_${fitzModifier}`}
       sticker={sticker}
+      fitzModifier={fitzModifier}
       size={size}
-      quality={QUALITY}
       noLoad={!isIntersecting}
       forcePreview={forceLoadPreview}
       play={isIntersecting}

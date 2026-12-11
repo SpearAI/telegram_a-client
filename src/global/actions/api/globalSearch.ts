@@ -1,43 +1,50 @@
 import type {
-  ApiChat, ApiGlobalMessageSearchType, ApiMessage, ApiPeer, ApiTopic,
+  ApiChat, ApiGlobalMessageSearchType, ApiMessage, ApiMessageSearchContext, ApiPeer, ApiSearchPostsFlood,
+  ApiTopicWithState,
   ApiUserStatus,
 } from '../../../api/types';
 import type { ActionReturnType, GlobalState, TabArgs } from '../../types';
 
 import { GLOBAL_SEARCH_SLICE, GLOBAL_TOPIC_SEARCH_SLICE } from '../../../config';
-import { timestampPlusDay } from '../../../util/dates/dateFormat';
+import { timestampPlusDay } from '../../../util/dates/dateMath';
 import { isDeepLink, tryParseDeepLink } from '../../../util/deepLinkParser';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
+import { getTranslationFn } from '../../../util/localization';
+import { formatStarsAsText } from '../../../util/localization/format';
 import { throttle } from '../../../util/schedulers';
 import { callApi } from '../../../api/gramjs';
-import { isChatChannel, isChatGroup, toChannelId } from '../../helpers/chats';
+import { addActionHandler, getActions, getGlobal, setGlobal } from '../..';
+import { isChatChannel, isChatGroup } from '../../helpers/chats';
 import { isApiPeerChat } from '../../helpers/peers';
-import { addActionHandler, getGlobal, setGlobal } from '../../index';
 import {
   addMessages,
   addUserStatuses,
   updateGlobalSearch,
   updateGlobalSearchFetchingStatus,
   updateGlobalSearchResults,
-  updateTopics,
+  updateTopicWithState,
 } from '../../reducers';
 import {
   selectChat, selectChatByUsername, selectChatMessage, selectCurrentGlobalSearchQuery, selectPeer, selectTabState,
 } from '../../selectors';
+import { selectPlaybackSource } from '../../selectors/audioPlayer';
 
 const searchThrottled = throttle((cb) => cb(), 500, false);
 
 addActionHandler('setGlobalSearchQuery', (global, actions, payload): ActionReturnType => {
-  const { query, tabId = getCurrentTabId() } = payload!;
+  const { query, tabId = getCurrentTabId() } = payload;
   const { chatId } = selectTabState(global, tabId).globalSearch;
 
   if (query && !chatId) {
     void searchThrottled(async () => {
-      const result = await callApi('searchChats', { query });
+      const [searchResult, sponsoredResult] = await Promise.all([
+        callApi('searchChats', { query }),
+        callApi('fetchSponsoredPeer', { query }),
+      ]);
 
       global = getGlobal();
       const currentSearchQuery = selectCurrentGlobalSearchQuery(global, tabId);
-      if (!result || !currentSearchQuery || (query !== currentSearchQuery)) {
+      if (!searchResult || !currentSearchQuery || (query !== currentSearchQuery)) {
         global = updateGlobalSearchFetchingStatus(global, { chats: false }, tabId);
         setGlobal(global);
         return;
@@ -45,7 +52,7 @@ addActionHandler('setGlobalSearchQuery', (global, actions, payload): ActionRetur
 
       const {
         accountResultIds, globalResultIds,
-      } = result;
+      } = searchResult;
 
       global = updateGlobalSearchFetchingStatus(global, { chats: false }, tabId);
       global = updateGlobalSearch(global, {
@@ -56,6 +63,7 @@ addActionHandler('setGlobalSearchQuery', (global, actions, payload): ActionRetur
           ...selectTabState(global, tabId).globalSearch.globalResults,
           peerIds: globalResultIds,
         },
+        sponsoredPeer: sponsoredResult,
       }, tabId);
 
       setGlobal(global);
@@ -64,7 +72,7 @@ addActionHandler('setGlobalSearchQuery', (global, actions, payload): ActionRetur
 });
 
 addActionHandler('setGlobalSearchDate', (global, actions, payload): ActionReturnType => {
-  const { date, tabId = getCurrentTabId() } = payload!;
+  const { date, tabId = getCurrentTabId() } = payload;
   const maxDate = date ? timestampPlusDay(date) : date;
 
   global = updateGlobalSearch(global, {
@@ -86,13 +94,22 @@ addActionHandler('setGlobalSearchDate', (global, actions, payload): ActionReturn
 });
 
 addActionHandler('searchMessagesGlobal', (global, actions, payload): ActionReturnType => {
-  const { type, tabId = getCurrentTabId() } = payload;
+  const {
+    type, context, shouldResetResultsByType, shouldCheckFetchingMessagesStatus, tabId = getCurrentTabId(),
+  } = payload;
+
+  if (shouldCheckFetchingMessagesStatus) {
+    global = updateGlobalSearchFetchingStatus(global, { messages: true }, tabId);
+    setGlobal(global);
+    global = getGlobal();
+  }
+
   const {
     query, resultsByType, chatId,
   } = selectTabState(global, tabId).globalSearch;
   const {
     totalCount, foundIds, nextOffsetId, nextOffsetPeerId, nextOffsetRate,
-  } = resultsByType?.[type] || {};
+  } = (!shouldResetResultsByType && resultsByType?.[type]) || {};
 
   // Stop loading if we have all the messages or server returned 0
   if (totalCount !== undefined && (!totalCount || (foundIds && foundIds.length >= totalCount))) {
@@ -105,6 +122,8 @@ addActionHandler('searchMessagesGlobal', (global, actions, payload): ActionRetur
   searchMessagesGlobal(global, {
     query,
     type,
+    context,
+    shouldResetResultsByType,
     offsetRate: nextOffsetRate,
     offsetId: nextOffsetId,
     offsetPeer,
@@ -142,9 +161,27 @@ addActionHandler('searchPopularBotApps', async (global, actions, payload): Promi
   setGlobal(global);
 });
 
+addActionHandler('checkSearchPostsFlood', async (global, actions, payload): Promise<void> => {
+  const { query, tabId = getCurrentTabId() } = payload;
+
+  const result = await callApi('checkSearchPostsFlood', query);
+
+  global = getGlobal();
+  if (!result) {
+    return;
+  }
+
+  global = updateGlobalSearch(global, {
+    searchFlood: result,
+  }, tabId);
+
+  setGlobal(global);
+});
+
 async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
   query?: string;
   type: ApiGlobalMessageSearchType;
+  context?: ApiMessageSearchContext;
   offsetRate?: number;
   offsetId?: number;
   offsetPeer?: ApiPeer;
@@ -152,22 +189,33 @@ async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
   maxDate?: number;
   minDate?: number;
   tabId: TabArgs<T>[0];
+  shouldResetResultsByType?: boolean;
 }) {
   const {
-    query = '', type, offsetRate, offsetId, offsetPeer, peer, maxDate, minDate, tabId = getCurrentTabId(),
+    query = '', type, context, offsetRate, offsetId, offsetPeer,
+    peer, maxDate, minDate, shouldResetResultsByType, tabId = getCurrentTabId(),
   } = params;
+
+  if (type === 'publicPosts') {
+    global = updateGlobalSearchFetchingStatus(global, { publicPosts: true }, tabId);
+    setGlobal(global);
+  }
+
   let result: {
     messages: ApiMessage[];
     userStatusesById?: Record<number, ApiUserStatus>;
-    topics?: ApiTopic[];
+    topics?: ApiTopicWithState[];
     totalTopicsCount?: number;
     totalCount: number;
     nextOffsetRate?: number;
     nextOffsetId?: number;
     nextOffsetPeerId?: string;
+    searchFlood?: ApiSearchPostsFlood;
   } | undefined;
 
   let messageLink: ApiMessage | undefined;
+
+  const previousSearchFlood = selectTabState(global, tabId).globalSearch.searchFlood;
 
   if (peer) {
     const inChatResultRequest = callApi('searchMessagesInChat', {
@@ -190,13 +238,13 @@ async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
 
     if (inChatResult) {
       const {
-        messages, totalCount, nextOffsetId,
+        messages, totalCount, nextOffsetId, topics: messagesTopics,
       } = inChatResult;
 
       const { topics: localTopics, count } = topics || {};
 
       result = {
-        topics: localTopics,
+        topics: messagesTopics.concat(localTopics || []),
         totalTopicsCount: count,
         messages,
         totalCount,
@@ -211,24 +259,40 @@ async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
       offsetPeer,
       limit: GLOBAL_SEARCH_SLICE,
       type,
+      context,
       maxDate,
       minDate,
     });
+
     if (isDeepLink(query)) {
       const link = tryParseDeepLink(query);
       if (link?.type === 'publicMessageLink') {
+        global = getGlobal();
         messageLink = await getMessageByPublicLink(global, link);
-      } else if (link?.type === 'privateMessageLink') {
+      }
+
+      if (link?.type === 'privateMessageLink') {
+        global = getGlobal();
         messageLink = await getMessageByPrivateLink(global, link);
       }
     }
   }
 
   global = getGlobal();
+
+  if (shouldResetResultsByType) {
+    global = updateGlobalSearch(global, {
+      resultsByType: {
+        ...(selectTabState(global, tabId).globalSearch || {}).resultsByType,
+        [type]: undefined,
+      },
+    }, tabId);
+  }
   const currentSearchQuery = selectCurrentGlobalSearchQuery(global, tabId);
   if (!result || (query !== '' && query !== currentSearchQuery)) {
-    global = updateGlobalSearchFetchingStatus(global, { messages: false }, tabId);
+    global = updateGlobalSearchFetchingStatus(global, { messages: false, publicPosts: false }, tabId);
     setGlobal(global);
+    settlePlayerStepForGlobalSearch(type, tabId, false);
     return;
   }
 
@@ -239,6 +303,8 @@ async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
   const {
     messages, userStatusesById, totalCount, nextOffsetRate, nextOffsetId, nextOffsetPeerId,
   } = result;
+
+  const searchFlood = result.searchFlood || previousSearchFlood;
 
   if (userStatusesById) {
     global = addUserStatuses(global, userStatusesById);
@@ -256,19 +322,44 @@ async function searchMessagesGlobal<T extends GlobalState>(global: T, params: {
     nextOffsetRate,
     nextOffsetId,
     nextOffsetPeerId,
+    searchFlood,
     tabId,
   );
 
-  if (result.topics) {
-    global = updateTopics(global, peer!.id, result.totalTopicsCount!, result.topics);
+  if (peer && result.topics?.length) {
+    result.topics.forEach((topicState) => {
+      global = updateTopicWithState(global, peer.id, topicState);
+    });
   }
 
-  const sortedTopics = result.topics?.map(({ id }) => id).sort((a, b) => b - a);
+  const sortedTopicIds = result.topics?.sort((a, b) => (
+    (b.lastMessageId || b.topic.id) - (a.lastMessageId || a.topic.id)
+  )).map(({ topic }) => topic.id);
   global = updateGlobalSearch(global, {
-    foundTopicIds: sortedTopics,
+    foundTopicIds: sortedTopicIds,
   }, tabId);
 
   setGlobal(global);
+
+  global = getGlobal();
+  if (global.audioPlayer.orderMode === 'shuffle' && selectPlaybackSource(global, tabId)?.type === 'globalSearch') {
+    getActions().loadShufflePlaylist({ tabId });
+  }
+  settlePlayerStepForGlobalSearch(type, tabId, true);
+
+  if (type === 'publicPosts' && searchFlood && !searchFlood.queryIsFree && !offsetId
+    && previousSearchFlood?.remains === 0) {
+    const lang = getTranslationFn();
+    getActions().showNotification({
+      icon: 'star',
+      message: {
+        key: 'NotificationPaidExtraSearch',
+        variables: {
+          stars: formatStarsAsText(lang, searchFlood.starsAmount),
+        },
+      },
+    });
+  }
 }
 
 async function getMessageByPublicLink(global: GlobalState, link: { username: string; messageId: number }) {
@@ -286,8 +377,7 @@ async function getMessageByPublicLink(global: GlobalState, link: { username: str
 
 function getMessageByPrivateLink(global: GlobalState, link: { channelId: string; messageId: number }) {
   const { channelId, messageId } = link;
-  const internalChannelId = toChannelId(channelId);
-  const chat = selectChat(global, internalChannelId);
+  const chat = selectChat(global, channelId);
   if (!chat) {
     return undefined;
   }
@@ -304,4 +394,12 @@ async function getChatGroupOrChannelMessage(global: GlobalState, chat: ApiChat, 
   }
   const result = await callApi('fetchMessage', { chat, messageId });
   return result === 'MESSAGE_DELETED' ? undefined : result?.message;
+}
+
+function settlePlayerStepForGlobalSearch(type: ApiGlobalMessageSearchType, tabId: number, shouldContinue: boolean) {
+  const global = getGlobal();
+  const source = selectPlaybackSource(global, tabId);
+  if (source?.type !== 'globalSearch' || source.mediaType !== type) return;
+
+  getActions().settlePendingPlaylistStep({ shouldContinue, tabId });
 }

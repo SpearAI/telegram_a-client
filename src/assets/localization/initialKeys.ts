@@ -1,4 +1,12 @@
-const INITIAL_KEYS = [
+import type { LangKey } from '../../types/language';
+
+const INITIAL_KEYS: LangKey[] = [
+  'TestServer',
+  'PageTitleInactive',
+  'AuthTitle',
+  'AuthKeepSignedIn',
+  'Code',
+  'Next',
   'WrongNumber',
   'SentAppCode',
   'LoginJustSentSms',
@@ -11,9 +19,9 @@ const INITIAL_KEYS = [
   'LoginQRTitle',
   'LoginQRHelp1',
   'LoginQRHelp2',
-  'LoginQR2Help2',
   'LoginQRHelp3',
   'LoginQRCancel',
+  'LoginPasskey',
   'YourName',
   'LoginRegisterDesc',
   'LoginRegisterFirstNamePlaceholder',
@@ -21,6 +29,14 @@ const INITIAL_KEYS = [
   'LoginSelectCountryTitle',
   'CountryNone',
   'PleaseEnterPassword',
+  'ErrorPhoneNumberInvalid',
+  'ErrorCodeInvalid',
+  'ErrorIncorrectPassword',
+  'ErrorPasswordFlood',
+  'ErrorPhoneBanned',
+  'ErrorFloodTime',
+  'ErrorUnexpected',
+  'ErrorUnexpectedMessage',
 ];
 
 export default INITIAL_KEYS;

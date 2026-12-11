@@ -1,11 +1,12 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo } from '../../../../lib/teact/teact';
+import { memo } from '../../../../lib/teact/teact';
 
 import type { IconName } from '../../../../types/icons';
 
 import buildClassName from '../../../../util/buildClassName';
 
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
+
+import Icon from '../../../common/icons/Icon';
 
 import styles from './PremiumLimitsCompare.module.scss';
 
@@ -17,20 +18,20 @@ type OwnProps = {
   rightStyle?: string;
 };
 
-const PremiumLimitsCompare: FC<OwnProps> = ({
+const PremiumLimitsCompare = ({
   leftValue,
   rightValue,
   className,
   floatingBadgeIcon,
   rightStyle,
-}) => {
-  const lang = useOldLang();
+}: OwnProps) => {
+  const lang = useLang();
 
   return (
     <div className={buildClassName(styles.root, className)}>
       {floatingBadgeIcon && (
         <div className={styles.floatingBadge}>
-          <i className={buildClassName(styles.floatingBadgeIcon, `icon-${floatingBadgeIcon}`, 'icon')} />
+          <Icon name={floatingBadgeIcon} className={styles.floatingBadgeIcon} />
           <div className={styles.floatingBadgeValue} dir={lang.isRtl ? 'rtl' : undefined}>{leftValue}</div>
           <div className={styles.floatingBadgeTriangle}>
             <svg width="26" height="9" viewBox="0 0 26 9" fill="none">

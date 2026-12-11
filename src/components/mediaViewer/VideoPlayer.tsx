@@ -1,26 +1,28 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useEffect, useRef, useState,
+import {
+  memo, useEffect, useRef, useSignal, useState,
 } from '../../lib/teact/teact';
 import { getActions } from '../../global';
 
-import type { ApiDimensions } from '../../api/types';
+import type { ApiDimensions, StoryboardInfo } from '../../api/types';
 
+import { IS_IOS, IS_TOUCH_ENV, IS_YA_BROWSER } from '../../util/browser/windowEnvironment';
+import getPointerPosition from '../../util/events/getPointerPosition';
+import { getIsKeyboardShortcut } from '../../util/keyboardShortcuts';
 import { clamp } from '../../util/math';
 import safePlay from '../../util/safePlay';
 import stopEvent from '../../util/stopEvent';
-import { IS_IOS, IS_TOUCH_ENV, IS_YA_BROWSER } from '../../util/windowEnvironment';
 
 import useUnsupportedMedia from '../../hooks/media/useUnsupportedMedia';
 import useAppLayout from '../../hooks/useAppLayout';
 import useBuffering from '../../hooks/useBuffering';
 import useCurrentTimeSignal from '../../hooks/useCurrentTimeSignal';
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import usePictureInPicture from '../../hooks/usePictureInPicture';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 import useVideoCleanup from '../../hooks/useVideoCleanup';
 import useFullscreen from '../../hooks/window/useFullscreen';
-import useControlsSignal from './hooks/useControlsSignal';
+import useControlsSignal, { isMouseInsideControls, registerPlayerElement } from './hooks/useControlsSignal';
 import useVideoWaitingSignal from './hooks/useVideoWaitingSignal';
 
 import Button from '../ui/Button';
@@ -31,12 +33,12 @@ import './VideoPlayer.scss';
 
 type OwnProps = {
   url?: string;
+  storyboardInfo?: StoryboardInfo;
   isGif?: boolean;
   posterData?: string;
   posterSize?: ApiDimensions;
   loadProgress?: number;
   fileSize: number;
-  isPreviewDisabled?: boolean;
   isMediaViewerOpen?: boolean;
   noPlay?: boolean;
   volume: number;
@@ -46,18 +48,21 @@ type OwnProps = {
   isProtected?: boolean;
   shouldCloseOnClick?: boolean;
   isForceMobileVersion?: boolean;
-  onClose: (e: React.MouseEvent<HTMLElement, MouseEvent>) => void;
   isClickDisabled?: boolean;
   isSponsoredMessage?: boolean;
+  timestamp?: number;
   handleSponsoredClick?: (isFromMedia?: boolean) => void;
+  onClose: (e: React.MouseEvent<HTMLElement, MouseEvent>) => void;
+  onVideoSizeLoad?: (size: ApiDimensions) => void;
 };
 
 const MAX_LOOP_DURATION = 30; // Seconds
 const MIN_READY_STATE = 4;
 const REWIND_STEP = 5; // Seconds
 
-const VideoPlayer: FC<OwnProps> = ({
+const VideoPlayer = ({
   url,
+  storyboardInfo,
   isGif,
   posterData,
   posterSize,
@@ -68,23 +73,26 @@ const VideoPlayer: FC<OwnProps> = ({
   volume,
   isMuted,
   playbackRate,
-  onClose,
   isForceMobileVersion,
   shouldCloseOnClick,
   isProtected,
   isClickDisabled,
-  isPreviewDisabled,
   isSponsoredMessage,
+  timestamp,
   handleSponsoredClick,
-}) => {
+  onClose,
+  onVideoSizeLoad,
+}: OwnProps) => {
   const {
     setMediaViewerVolume,
     setMediaViewerMuted,
     setMediaViewerPlaybackRate,
     setMediaViewerHidden,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const lang = useLang();
+
+  const rootRef = useRef<HTMLDivElement>();
+  const videoRef = useRef<HTMLVideoElement>();
   const [isPlaying, setIsPlaying] = useState(!IS_TOUCH_ENV || !IS_IOS);
   const [isFullscreen, setFullscreen, exitFullscreen] = useFullscreen(videoRef, setIsPlaying);
   const { isMobile } = useAppLayout();
@@ -109,16 +117,73 @@ const VideoPlayer: FC<OwnProps> = ({
   ] = usePictureInPicture(videoRef, handleEnterFullscreen, handleLeaveFullscreen);
 
   const [, toggleControls, lockControls] = useControlsSignal();
+  const [getIsSeeking, setIsSeeking] = useSignal(false);
+  const lastMousePositionRef = useRef<{ x: number; y: number }>();
+
+  useEffect(() => {
+    const updateMousePosition = (e: MouseEvent | TouchEvent) => {
+      lastMousePositionRef.current = getPointerPosition(e);
+    };
+
+    const clearMousePosition = () => {
+      lastMousePositionRef.current = undefined;
+    };
+
+    window.addEventListener('mousemove', updateMousePosition);
+    window.addEventListener('touchmove', updateMousePosition);
+    document.documentElement.addEventListener('mouseleave', clearMousePosition);
+
+    return () => {
+      window.removeEventListener('mousemove', updateMousePosition);
+      window.removeEventListener('touchmove', updateMousePosition);
+      document.documentElement.removeEventListener('mouseleave', clearMousePosition);
+    };
+  }, []);
+
+  useEffect(() => {
+    registerPlayerElement(videoRef.current, () => lastMousePositionRef.current);
+    return () => registerPlayerElement(undefined);
+  }, []);
+
+  const checkMousePositionAndToggleControls = useLastCallback((clientX: number, clientY: number) => {
+    const bounds = videoRef.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const isOutsideVideo = clientX <= bounds.left || clientX >= bounds.right
+      || clientY <= bounds.top || clientY >= bounds.bottom;
+    if (isOutsideVideo && !getIsSeeking() && !isMouseInsideControls()) {
+      toggleControls(false);
+    }
+  });
 
   const handleVideoMove = useLastCallback(() => {
-    toggleControls(true);
+    toggleControls(true, true);
   });
 
   const handleVideoLeave = useLastCallback((e) => {
-    const bounds = videoRef.current?.getBoundingClientRect();
-    if (!bounds) return;
-    if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) {
-      toggleControls(false);
+    checkMousePositionAndToggleControls(e.clientX, e.clientY);
+  });
+
+  const handleWindowMouseMove = useLastCallback((e: MouseEvent) => {
+    if (rootRef.current?.contains(e.target as Node)) return;
+    checkMousePositionAndToggleControls(e.clientX, e.clientY);
+  });
+
+  const shouldToggleControls = !IS_TOUCH_ENV && !isForceMobileVersion;
+
+  useEffect(() => {
+    if (!shouldToggleControls) return undefined;
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+    };
+  }, [shouldToggleControls]);
+
+  const handleSeekingChange = useLastCallback((isSeeking: boolean) => {
+    setIsSeeking(isSeeking);
+    if (!isSeeking && lastMousePositionRef.current) {
+      const { x, y } = lastMousePositionRef.current;
+      checkMousePositionAndToggleControls(x, y);
     }
   });
 
@@ -139,6 +204,9 @@ const VideoPlayer: FC<OwnProps> = ({
   } = useShowTransitionDeprecated(
     IS_IOS && !isPlaying && !shouldRenderSpinner && !isUnsupported, undefined, undefined, 'slow',
   );
+
+  const [, setCurrentTime] = useCurrentTimeSignal();
+  const [, setIsVideoWaiting] = useVideoWaitingSignal();
 
   useEffect(() => {
     lockControls(shouldRenderSpinner);
@@ -162,6 +230,12 @@ const VideoPlayer: FC<OwnProps> = ({
   useEffect(() => {
     videoRef.current!.playbackRate = playbackRate;
   }, [playbackRate]);
+
+  useEffect(() => {
+    if (!timestamp) return;
+    videoRef.current!.currentTime = timestamp;
+    setCurrentTime(timestamp);
+  }, [setCurrentTime, timestamp]);
 
   const togglePlayState = useLastCallback((e: React.MouseEvent<HTMLElement, MouseEvent> | KeyboardEvent) => {
     e.stopPropagation();
@@ -191,9 +265,6 @@ const VideoPlayer: FC<OwnProps> = ({
 
   useVideoCleanup(videoRef, bufferingHandlers);
 
-  const [, setCurrentTime] = useCurrentTimeSignal();
-  const [, setIsVideoWaiting] = useVideoWaitingSignal();
-
   const handleTimeUpdate = useLastCallback((e: React.SyntheticEvent<HTMLVideoElement>) => {
     const video = e.currentTarget;
     if (video.readyState >= MIN_READY_STATE) {
@@ -210,7 +281,7 @@ const VideoPlayer: FC<OwnProps> = ({
     if (isLooped) return;
     setCurrentTime(0);
     setIsPlaying(false);
-    toggleControls(true);
+    toggleControls(true, true);
   });
 
   const handleFullscreenChange = useLastCallback(() => {
@@ -242,56 +313,56 @@ const VideoPlayer: FC<OwnProps> = ({
   useEffect(() => {
     if (!isMediaViewerOpen) return undefined;
     const rewind = (dir: number) => {
-      if (!isFullscreen) return;
       const video = videoRef.current!;
       const newTime = clamp(video.currentTime + dir * REWIND_STEP, 0, video.duration);
       if (Number.isFinite(newTime)) {
         video.currentTime = newTime;
+        setCurrentTime(newTime);
+        toggleControls(true, true);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isInPictureInPicture) return;
-      switch (e.key) {
-        case ' ':
-        case 'Enter':
-          e.preventDefault();
-          togglePlayState(e);
-          break;
-        case 'Left': // IE/Edge specific value
-        case 'ArrowLeft':
-          e.preventDefault();
-          rewind(-1);
-          break;
-        case 'Right': // IE/Edge specific value
-        case 'ArrowRight':
-          e.preventDefault();
-          rewind(1);
-          break;
+
+      if (getIsKeyboardShortcut(e, 'toggleVideoPlayback')) {
+        e.preventDefault();
+        togglePlayState(e);
+      } else if (getIsKeyboardShortcut(e, 'seekVideo')) {
+        e.preventDefault();
+        rewind(e.key === 'ArrowLeft' ? -1 : 1);
+      } else if (getIsKeyboardShortcut(e, 'seekFullscreenVideo')) {
+        e.preventDefault();
+        if (isFullscreen) rewind(e.key === 'ArrowLeft' ? -1 : 1);
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown, false);
+    // A fullscreen video has native controls that toggle playback on the same keys,
+    // so the event is handled in the capture phase and never reaches them
+    document.addEventListener('keydown', handleKeyDown, isFullscreen);
 
     return () => {
-      document.removeEventListener('keydown', handleKeyDown, false);
+      document.removeEventListener('keydown', handleKeyDown, isFullscreen);
     };
-  }, [togglePlayState, isMediaViewerOpen, isFullscreen, isInPictureInPicture]);
+  }, [togglePlayState, isMediaViewerOpen, isFullscreen, isInPictureInPicture, setCurrentTime, toggleControls]);
+
+  const handleLoadedMetadata = useLastCallback(() => {
+    const { videoWidth: width, videoHeight: height } = videoRef.current!;
+    if (width && height) onVideoSizeLoad?.({ width, height });
+  });
 
   const wrapperStyle = posterSize && `width: ${posterSize.width}px; height: ${posterSize.height}px`;
   const videoStyle = `background-image: url(${posterData})`;
-  const shouldToggleControls = !IS_TOUCH_ENV && !isForceMobileVersion;
 
   return (
-    // eslint-disable-next-line jsx-a11y/mouse-events-have-key-events
     <div
+      ref={rootRef}
       className="VideoPlayer"
       onMouseMove={shouldToggleControls ? handleVideoMove : undefined}
-      onMouseOut={shouldToggleControls ? handleVideoLeave : undefined}
+      onMouseLeave={shouldToggleControls ? handleVideoLeave : undefined}
     >
       <div
         style={wrapperStyle}
       >
-        {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
         {isProtected && (
           <div
             onContextMenu={stopEvent}
@@ -310,12 +381,13 @@ const VideoPlayer: FC<OwnProps> = ({
           muted={isGif || isMuted}
           id="media-viewer-video"
           style={videoStyle}
+          onLoadedMetadata={handleLoadedMetadata}
           onWaiting={() => setIsVideoWaiting(true)}
           onPlay={() => setIsPlaying(true)}
           onEnded={handleEnded}
           onClick={!isMobile && !isFullscreen ? handleClick : undefined}
           onDoubleClick={!IS_TOUCH_ENV ? handleFullscreenChange : undefined}
-          // eslint-disable-next-line react/jsx-props-no-spreading
+
           {...bufferingHandlers}
           onPause={(e) => {
             setIsPlaying(false);
@@ -326,13 +398,11 @@ const VideoPlayer: FC<OwnProps> = ({
         />
       </div>
       {shouldRenderPlayButton && (
-        <Button round className={`play-button ${playButtonClassNames}`} onClick={togglePlayState}>
-          <i className="icon icon-play" />
-        </Button>
+        <Button round className={`play-button ${playButtonClassNames}`} onClick={togglePlayState} iconName="play" />
       )}
       {shouldRenderSpinner && (
         <div className={['spinner-container', spinnerClassNames].join(' ')}>
-          {!isBuffered && <div className="buffering">Buffering...</div>}
+          {!isBuffered && <div className="buffering">{lang('VideoPlayerBuffering')}</div>}
           <ProgressSpinner
             size="xl"
             progress={isBuffered ? 1 : loadProgress}
@@ -342,7 +412,7 @@ const VideoPlayer: FC<OwnProps> = ({
       )}
       {!isGif && !isSponsoredMessage && !isUnsupported && (
         <VideoPlayerControls
-          url={url}
+          storyboardInfo={storyboardInfo}
           isPlaying={isPlaying}
           bufferedRanges={bufferedRanges}
           bufferedProgress={bufferedProgress}
@@ -350,11 +420,9 @@ const VideoPlayer: FC<OwnProps> = ({
           isFullscreenSupported={Boolean(setFullscreen)}
           isPictureInPictureSupported={isPictureInPictureSupported}
           isFullscreen={isFullscreen}
-          isPreviewDisabled={isPreviewDisabled}
           fileSize={fileSize}
           duration={duration}
           isReady={isReady}
-          posterSize={posterSize}
           isForceMobileVersion={isForceMobileVersion}
           onSeek={handleSeek}
           onChangeFullscreen={handleFullscreenChange}
@@ -366,6 +434,7 @@ const VideoPlayer: FC<OwnProps> = ({
           onVolumeClick={handleVolumeMuted}
           onVolumeChange={handleVolumeChange}
           onPlaybackRateChange={handlePlaybackRateChange}
+          onSeekingChange={handleSeekingChange}
         />
       )}
     </div>

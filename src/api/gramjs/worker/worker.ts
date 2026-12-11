@@ -7,7 +7,7 @@ import type { OriginMessageEvent, WorkerPayload } from './types';
 import { DEBUG } from '../../../config';
 import { DEBUG_LEVELS } from '../../../util/debugConsole';
 import { throttleWithTickEnd } from '../../../util/schedulers';
-import { log } from '../helpers';
+import { buildApiError, log } from '../helpers/misc';
 import { callApi, cancelApiProgress, initApi } from '../methods/init';
 
 declare const self: WorkerGlobalScope;
@@ -20,7 +20,7 @@ const ORIGINAL_FUNCTIONS = DEBUG_LEVELS.reduce((acc, level) => {
 function enableDebugLog() {
   DEBUG_LEVELS.forEach((level) => {
     console[level] = (...args: any[]) => {
-      postMessage({
+      sendToOrigin({
         type: 'debugLog',
         level,
         args: JSON.parse(JSON.stringify(args, (key, value) => (typeof value === 'bigint'
@@ -54,14 +54,15 @@ onmessage = ({ data }: OriginMessageEvent) => {
     switch (payload.type) {
       case 'initApi': {
         const { messageId, args } = payload;
-        await initApi(onUpdate, args[0], args[1]);
-        if (messageId) {
-          sendToOrigin({
-            type: 'methodResponse',
-            messageId,
-            response: true,
-          });
-        }
+        initApi(onUpdate, args[0], args[1]).then(() => {
+          if (messageId) {
+            sendToOrigin({
+              type: 'methodResponse',
+              messageId,
+              response: true,
+            });
+          }
+        });
         break;
       }
       case 'callMethod': {
@@ -70,7 +71,7 @@ onmessage = ({ data }: OriginMessageEvent) => {
         } = payload;
         try {
           if (messageId && withCallback) {
-            const callback = (...callbackArgs: any[]) => {
+            const callback: ApiOnProgress = (...callbackArgs: any[]) => {
               const lastArg = callbackArgs[callbackArgs.length - 1];
 
               sendToOrigin({
@@ -79,6 +80,7 @@ onmessage = ({ data }: OriginMessageEvent) => {
                 callbackArgs,
               }, lastArg instanceof ArrayBuffer ? lastArg : undefined);
             };
+            callback.abortController = new AbortController();
 
             callbackState.set(messageId, callback);
 
@@ -109,7 +111,7 @@ onmessage = ({ data }: OriginMessageEvent) => {
             sendToOrigin({
               type: 'methodResponse',
               messageId,
-              error: { message: error.message },
+              error: buildApiError(error),
             });
           }
         }

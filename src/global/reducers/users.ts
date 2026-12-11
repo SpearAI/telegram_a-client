@@ -1,14 +1,24 @@
 import type {
-  ApiMissingInvitedUser, ApiUser, ApiUserCommonChats, ApiUserFullInfo, ApiUserStatus,
+  ApiInputSavedStarGift,
+  ApiMissingInvitedUser,
+  ApiSavedStarGift,
+  ApiStarGiftCollection,
+  ApiUser,
+  ApiUserCommonChats,
+  ApiUserFullInfo,
+  ApiUserSavedMusic,
+  ApiUserStatus,
 } from '../../api/types';
-import type { GlobalState, TabArgs, TabState } from '../types';
+import type { BotAppPermissions } from '../../types';
+import type { GlobalState, TabArgs } from '../types';
 
 import { areDeepEqual } from '../../util/areDeepEqual';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
-import { omit, unique } from '../../util/iteratees';
+import { mapValues, omitUndefined, pick, unique } from '../../util/iteratees';
 import { MEMO_EMPTY_ARRAY } from '../../util/memo';
-import { selectTabState } from '../selectors';
-import { updateChat } from './chats';
+import { areInputSavedGiftsEqual } from '../helpers/payments';
+import { getSavedGiftKey } from '../helpers/stars';
+import { selectActiveGiftsCollectionId, selectTabState } from '../selectors';
 import { updateTabState } from './tabs';
 
 export function replaceUsers<T extends GlobalState>(global: T, newById: Record<string, ApiUser>): T {
@@ -26,19 +36,30 @@ function updateContactList<T extends GlobalState>(global: T, updatedUsers: ApiUs
 
   if (!contactUserIds) return global;
 
-  const contactUserIdsFromUpdate = updatedUsers
-    .filter((user) => user?.isContact)
-    .map((user) => user.id);
+  const addedContactUserIds: string[] = [];
+  const removedContactUserIds = new Set<string>();
 
-  if (contactUserIdsFromUpdate.length === 0) return global;
+  updatedUsers.forEach(({ id, isContact }) => {
+    if (isContact) {
+      addedContactUserIds.push(id);
+    } else {
+      removedContactUserIds.add(id);
+    }
+  });
+
+  if (!addedContactUserIds.length && !removedContactUserIds.size) return global;
+
+  const updatedContactUserIds = unique([
+    ...addedContactUserIds,
+    ...contactUserIds,
+  ]).filter((id) => !removedContactUserIds.has(id));
+
+  if (areDeepEqual(contactUserIds, updatedContactUserIds)) return global;
 
   return {
     ...global,
     contactList: {
-      userIds: unique([
-        ...contactUserIdsFromUpdate,
-        ...contactUserIds,
-      ]),
+      userIds: updatedContactUserIds,
     },
   };
 }
@@ -51,7 +72,13 @@ export function updateUser<T extends GlobalState>(global: T, userId: string, use
     return global;
   }
 
-  global = updateContactList(global, [updatedUser]);
+  if ('isContact' in userUpdate) {
+    global = updateContactList(global, [updatedUser]);
+  }
+
+  if (updatedUser === byId[userId]) {
+    return global;
+  }
 
   return replaceUsers(global, {
     ...byId,
@@ -60,87 +87,74 @@ export function updateUser<T extends GlobalState>(global: T, userId: string, use
 }
 
 export function updateUsers<T extends GlobalState>(global: T, newById: Record<string, ApiUser>): T {
-  const updatedById = Object.keys(newById).reduce((acc: Record<string, ApiUser>, id) => {
-    const updatedUser = getUpdatedUser(global, id, newById[id]);
-    if (updatedUser) {
-      acc[id] = updatedUser;
-    }
-
-    return acc;
-  }, {});
-
-  global = replaceUsers(global, {
-    ...global.users.byId,
-    ...updatedById,
-  });
-
-  global = updateContactList(global, Object.values(updatedById));
-
-  return global;
+  return applyUsers(global, newById, Object.keys(newById));
 }
 
 // @optimization Allows to avoid redundant updates which cause a lot of renders
 export function addUsers<T extends GlobalState>(global: T, newById: Record<string, ApiUser>): T {
   const { byId } = global.users;
-  let isUpdated = false;
 
-  const addedById = Object.keys(newById).reduce<Record<string, ApiUser>>((acc, id) => {
+  const ids = Object.keys(newById).filter((id) => {
     const existingUser = byId[id];
     const newUser = newById[id];
 
-    if (existingUser && !existingUser.isMin && (newUser.isMin || existingUser.accessHash === newUser.accessHash)) {
-      return acc;
-    }
-
-    const updatedUser = getUpdatedUser(global, id, newUser);
-    if (updatedUser) {
-      acc[id] = updatedUser;
-      if (!isUpdated) {
-        isUpdated = true;
-      }
-    }
-
-    return acc;
-  }, {});
-
-  if (!isUpdated) {
-    return global;
-  }
-
-  global = replaceUsers(global, {
-    ...byId,
-    ...addedById,
+    return !existingUser || existingUser.isMin || (!newUser.isMin && existingUser.accessHash !== newUser.accessHash);
   });
 
-  global = updateContactList(global, Object.values(addedById));
+  return applyUsers(global, newById, ids);
+}
 
-  return global;
+// Contacts are synced with every user in `ids`, including the unchanged ones
+function applyUsers<T extends GlobalState>(global: T, newById: Record<string, ApiUser>, ids: string[]): T {
+  const { byId } = global.users;
+  const incomingUsers: ApiUser[] = [];
+  const updatedById: Record<string, ApiUser> = {};
+
+  ids.forEach((id) => {
+    const updatedUser = getUpdatedUser(global, id, newById[id]);
+    if (!updatedUser) return;
+
+    incomingUsers.push(updatedUser);
+    if (updatedUser !== byId[id]) {
+      updatedById[id] = updatedUser;
+    }
+  });
+
+  if (Object.keys(updatedById).length) {
+    global = replaceUsers(global, {
+      ...byId,
+      ...updatedById,
+    });
+  }
+
+  return updateContactList(global, incomingUsers);
 }
 
 // @optimization Don't spread/unspread global for each element, do it in a batch
 function getUpdatedUser(global: GlobalState, userId: string, userUpdate: Partial<ApiUser>) {
   const { byId } = global.users;
   const user = byId[userId];
-  const omitProps: (keyof ApiUser)[] = [];
 
   if (userUpdate.isMin && user && !user.isMin) {
     return undefined; // Do not apply updates from min constructor
   }
 
-  if (areDeepEqual(user?.usernames, userUpdate.usernames)) {
-    omitProps.push('usernames');
+  const changedKeys = (Object.keys(userUpdate) as (keyof ApiUser)[])
+    .filter((key) => !areDeepEqual(user?.[key], userUpdate[key]));
+  if (user && !changedKeys.length) {
+    return user;
   }
 
-  const updatedUser = {
+  const updatedUser: ApiUser = {
     ...user,
-    ...omit(userUpdate, omitProps),
-  } as ApiUser;
+    ...pick(userUpdate, changedKeys),
+  };
 
   if (!updatedUser.id || !updatedUser.type) {
     return undefined;
   }
 
-  return updatedUser;
+  return omitUndefined(updatedUser);
 }
 
 export function deleteContact<T extends GlobalState>(global: T, userId: string): T {
@@ -173,31 +187,9 @@ export function deleteContact<T extends GlobalState>(global: T, userId: string):
     },
   };
 
-  return updateChat(global, userId, {
+  return updateUserFullInfo(global, userId, {
     settings: undefined,
   });
-}
-
-export function updateUserSearch<T extends GlobalState>(
-  global: T,
-  searchStatePartial: Partial<TabState['userSearch']>,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-): T {
-  return updateTabState(global, {
-    userSearch: {
-      ...selectTabState(global, tabId).userSearch,
-      ...searchStatePartial,
-    },
-  }, tabId);
-}
-
-export function updateUserSearchFetchingStatus<T extends GlobalState>(
-  global: T, newState: boolean,
-  ...[tabId = getCurrentTabId()]: TabArgs<T>
-): T {
-  return updateUserSearch(global, {
-    fetchingStatus: newState,
-  }, tabId);
 }
 
 export function updateUserBlockedState<T extends GlobalState>(global: T, userId: string, isBlocked: boolean): T {
@@ -224,6 +216,14 @@ export function updateUserFullInfo<T extends GlobalState>(
   global: T, userId: string, fullInfo: Partial<ApiUserFullInfo>,
 ): T {
   const userFullInfo = global.users.fullInfoById[userId];
+  const updatedFullInfo = {
+    ...userFullInfo,
+    ...fullInfo,
+  };
+
+  if (areDeepEqual(userFullInfo, updatedFullInfo)) {
+    return global;
+  }
 
   return {
     ...global,
@@ -231,10 +231,7 @@ export function updateUserFullInfo<T extends GlobalState>(
       ...global.users,
       fullInfoById: {
         ...global.users.fullInfoById,
-        [userId]: {
-          ...userFullInfo,
-          ...fullInfo,
-        },
+        [userId]: updatedFullInfo,
       },
     },
   };
@@ -255,16 +252,34 @@ export function updateUserCommonChats<T extends GlobalState>(
   };
 }
 
+export function updateUserSavedMusic<T extends GlobalState>(
+  global: T, userId: string, savedMusic: ApiUserSavedMusic,
+): T {
+  return {
+    ...global,
+    users: {
+      ...global.users,
+      savedMusicByPeerId: {
+        ...global.users.savedMusicByPeerId,
+        [userId]: savedMusic,
+      },
+    },
+  };
+}
+
 // @optimization Allows to avoid redundant updates which cause a lot of renders
 export function addUserStatuses<T extends GlobalState>(global: T, newById: Record<string, ApiUserStatus>): T {
   const { statusesById } = global.users;
 
-  global = replaceUserStatuses(global, {
-    ...statusesById,
-    ...newById,
-  });
+  const changedIds = Object.keys(newById).filter((id) => !areDeepEqual(statusesById[id], newById[id]));
+  if (!changedIds.length) {
+    return global;
+  }
 
-  return global;
+  return replaceUserStatuses(global, {
+    ...statusesById,
+    ...pick(newById, changedIds),
+  });
 }
 
 export function closeNewContactDialog<T extends GlobalState>(
@@ -294,4 +309,109 @@ export function updateMissingInvitedUsers<T extends GlobalState>(
       chatId,
     },
   }, tabId);
+}
+
+export function updateBotAppPermissions<T extends GlobalState>(
+  global: T,
+  botId: string,
+  permissions: BotAppPermissions,
+): T {
+  const { botAppPermissionsById } = global.users;
+
+  return {
+    ...global,
+    users: {
+      ...global.users,
+      botAppPermissionsById: {
+        ...botAppPermissionsById,
+        [botId]: {
+          ...botAppPermissionsById[botId],
+          ...permissions,
+        },
+      },
+    },
+  };
+}
+
+export function replacePeerSavedGifts<T extends GlobalState>(
+  global: T,
+  peerId: string,
+  gifts: ApiSavedStarGift[],
+  nextOffset?: string,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+): T {
+  const tabState = selectTabState(global, tabId);
+
+  // Some non-unique gifts can be entirely identical and break `key`
+  const keyCounts = new Map<string, number>();
+  gifts.forEach((gift) => {
+    const id = getSavedGiftKey(gift, true);
+    const count = keyCounts.get(id) || 0;
+    if (count > 0) {
+      gift.localTag = count;
+    }
+    keyCounts.set(id, count + 1);
+  });
+
+  const activeCollectionId = selectActiveGiftsCollectionId(global, peerId, tabId);
+
+  return updateTabState(global, {
+    savedGifts: {
+      ...tabState.savedGifts,
+      collectionsByPeerId: {
+        ...tabState.savedGifts.collectionsByPeerId,
+        [peerId]: {
+          ...tabState.savedGifts.collectionsByPeerId[peerId],
+          [activeCollectionId]: {
+            gifts,
+            nextOffset,
+          },
+        },
+      },
+    },
+  }, tabId);
+}
+
+export function removePeerSavedGift<T extends GlobalState>(
+  global: T,
+  peerId: string,
+  inputGift: ApiInputSavedStarGift,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+): T {
+  const tabState = selectTabState(global, tabId);
+  const collections = tabState.savedGifts.collectionsByPeerId[peerId];
+  if (!collections) return global;
+
+  // `mapValues` widens numeric collection ids to string keys
+  const updatedCollections = mapValues(collections, ({ gifts, nextOffset }) => ({
+    gifts: gifts.filter((gift) => !gift.inputGift || !areInputSavedGiftsEqual(gift.inputGift, inputGift)),
+    nextOffset,
+  })) as typeof collections;
+
+  return updateTabState(global, {
+    savedGifts: {
+      ...tabState.savedGifts,
+      collectionsByPeerId: {
+        ...tabState.savedGifts.collectionsByPeerId,
+        [peerId]: updatedCollections,
+      },
+    },
+  }, tabId);
+}
+
+export function updatePeerStarGiftCollections<T extends GlobalState>(
+  global: T,
+  peerId: string,
+  collections: ApiStarGiftCollection[],
+): T {
+  return {
+    ...global,
+    starGiftCollections: {
+      ...global.starGiftCollections,
+      byPeerId: {
+        ...global.starGiftCollections?.byPeerId,
+        [peerId]: collections,
+      },
+    },
+  };
 }

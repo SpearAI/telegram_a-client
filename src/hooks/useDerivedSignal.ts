@@ -26,7 +26,7 @@ function useDerivedSignal<T>(resolverOrDependency: Resolver<T> | T, dependencies
   function runCurrentResolver() {
     const currentResolver = resolverRef.current;
     if (isAsync) {
-      (currentResolver as AsyncResolver<T>)(setValue);
+      currentResolver(setValue);
     } else {
       setValue((currentResolver as SyncResolver<T>)());
     }
@@ -35,8 +35,7 @@ function useDerivedSignal<T>(resolverOrDependency: Resolver<T> | T, dependencies
   // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
   useSyncEffect(runCurrentResolver, dependencies);
 
-  // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps
-  useSignalEffect(runCurrentResolver, dependencies);
+  useSignalEffect(runCurrentResolver, dependencies, !isAsync);
 
   return getValue as Signal<T>;
 }

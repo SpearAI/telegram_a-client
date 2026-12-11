@@ -1,27 +1,32 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
+import type { ApiMessage } from '../../../api/types';
+import type { MenuItemContextAction } from '../../ui/ListItem';
 import type { StateProps } from './helpers/createMapStateToProps';
 import { LoadMoreDirection, MediaViewerOrigin } from '../../../types';
 
 import { SLIDE_TRANSITION_DURATION } from '../../../config';
 import buildClassName from '../../../util/buildClassName';
+import { getGridCornerClassName } from '../../../util/gridCorners';
 import { parseSearchResultKey } from '../../../util/keys/searchResultKey';
 import { MEMO_EMPTY_ARRAY } from '../../../util/memo';
 import { throttle } from '../../../util/schedulers';
 import { createMapStateToProps } from './helpers/createMapStateToProps';
 
 import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 import useAsyncRendering from '../../right/hooks/useAsyncRendering';
 
 import Media from '../../common/Media';
 import NothingFound from '../../common/NothingFound';
+import Island from '../../gili/layout/Island';
 import InfiniteScroll from '../../ui/InfiniteScroll';
 import Loading from '../../ui/Loading';
+import Transition from '../../ui/Transition.tsx';
 import ChatMessage from './ChatMessage';
 
 export type OwnProps = {
@@ -33,22 +38,22 @@ const INTERSECTION_THROTTLE = 500;
 
 const runThrottled = throttle((cb) => cb(), 500, true);
 
-const MediaResults: FC<OwnProps & StateProps> = ({
+const MediaResults = ({
   searchQuery,
   isLoading,
   globalMessagesByChatId,
   foundIds,
   isChatProtected,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     searchMessagesGlobal,
     openMediaViewer,
+    focusMessage,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const { observe: observeIntersectionForMedia } = useIntersectionObserver({
     rootRef: containerRef,
@@ -86,17 +91,29 @@ const MediaResults: FC<OwnProps & StateProps> = ({
     });
   }, [openMediaViewer]);
 
+  const getMessageContextActions = useLastCallback((message: ApiMessage): MenuItemContextAction[] => {
+    return [{
+      title: lang('FocusMessage'),
+      icon: 'show-message',
+      handler: () => {
+        focusMessage({ chatId: message.chatId, messageId: message.id });
+      },
+    }];
+  });
+
   function renderGallery() {
     return (
       <div className="media-list" dir={lang.isRtl ? 'rtl' : undefined}>
-        {foundMessages.map((message) => (
+        {foundMessages.map((message, i) => (
           <Media
             key={`${message.chatId}-${message.id}`}
+            className={getGridCornerClassName(i, foundMessages.length)}
             idPrefix="search-media"
             message={message}
             isProtected={isChatProtected || message.isProtected}
             observeIntersection={observeIntersectionForMedia}
             onClick={handleSelectMedia}
+            contextActions={getMessageContextActions(message)}
           />
         ))}
       </div>
@@ -123,7 +140,13 @@ const MediaResults: FC<OwnProps & StateProps> = ({
   );
 
   return (
-    <div ref={containerRef} className="LeftSearch--content LeftSearch--media">
+    <Transition
+      ref={containerRef}
+      slideClassName="LeftSearch--content LeftSearch--media"
+      name="fade"
+      activeKey={canRenderContents ? 1 : 0}
+      shouldCleanup
+    >
       <InfiniteScroll
         className={classNames}
         items={canRenderContents ? foundMessages : undefined}
@@ -134,14 +157,22 @@ const MediaResults: FC<OwnProps & StateProps> = ({
         {!canRenderContents && <Loading />}
         {canRenderContents && (!foundIds || foundIds.length === 0) && (
           <NothingFound
-            text={lang('ChatList.Search.NoResults')}
-            description={lang('ChatList.Search.NoResultsDescription')}
+            withSticker
+            text={lang('ChatListSearchNoResults')}
+            description={lang('ChatListSearchNoResultsDescription')}
           />
         )}
         {isMediaGrid && renderGallery()}
-        {isMessageList && renderSearchResult()}
+        {isMessageList && (
+          <Island className="search-island search-section">
+            <h3 className="section-heading" dir={lang.isRtl ? 'auto' : undefined}>
+              {lang('SearchMessages')}
+            </h3>
+            {renderSearchResult()}
+          </Island>
+        )}
       </InfiniteScroll>
-    </div>
+    </Transition>
   );
 };
 

@@ -1,9 +1,19 @@
 import type {
-  ApiMessage, ApiPeer, ApiPeerPhotos, ApiSponsoredMessage,
+  ApiMessage, ApiPageCaption, ApiPeer, ApiPeerPhotos, ApiSponsoredMessage,
 } from '../../../api/types';
-import type { MediaViewerMedia } from '../../../types';
+import type { GlobalState } from '../../../global/types';
+import type { MediaViewerMedia, MediaViewerPageMedia } from '../../../types';
 
-import { getMessageContent, isDocumentPhoto, isDocumentVideo } from '../../../global/helpers';
+import {
+  getMessageContent,
+  getRichMediaMessage,
+  getRichMessageMediaBlocks,
+  isDocumentPhoto,
+  isDocumentVideo,
+  isRichMediaMessage,
+} from '../../../global/helpers';
+import { selectWebPageFromMessage } from '../../../global/selectors';
+import { getPageMediaBlockMedia } from '../../iv/helpers/pageMedia';
 
 export type MediaViewerItem = {
   type: 'message';
@@ -19,23 +29,29 @@ export type MediaViewerItem = {
   media: MediaViewerMedia[];
   mediaIndex: number;
 } | {
+  type: 'pageBlock';
+  pageMedia: MediaViewerPageMedia;
+  mediaIndex: number;
+} | {
   type: 'sponsoredMessage';
   message: ApiSponsoredMessage;
   mediaIndex?: number;
 };
 
-type ViewableMedia = {
+export type ViewableMedia = {
   media: MediaViewerMedia;
   isSingle?: boolean;
+  caption?: ApiPageCaption;
 };
 
 export function getMediaViewerItem({
-  message, avatarOwner, profilePhotos, standaloneMedia, mediaIndex, sponsoredMessage,
+  message, avatarOwner, profilePhotos, standaloneMedia, pageMedia, mediaIndex, sponsoredMessage,
 }: {
   message?: ApiMessage;
   avatarOwner?: ApiPeer;
   profilePhotos?: ApiPeerPhotos;
   standaloneMedia?: MediaViewerMedia[];
+  pageMedia?: MediaViewerPageMedia;
   sponsoredMessage?: ApiSponsoredMessage;
   mediaIndex?: number;
 }): MediaViewerItem | undefined {
@@ -51,7 +67,15 @@ export function getMediaViewerItem({
   if (standaloneMedia) {
     return {
       type: 'standalone',
-      media: standaloneMedia!,
+      media: standaloneMedia,
+      mediaIndex: mediaIndex!,
+    };
+  }
+
+  if (pageMedia) {
+    return {
+      type: 'pageBlock',
+      pageMedia,
       mediaIndex: mediaIndex!,
     };
   }
@@ -75,13 +99,29 @@ export function getMediaViewerItem({
   return undefined;
 }
 
-export default function getViewableMedia(params?: MediaViewerItem): ViewableMedia | undefined {
+export default function selectViewableMedia(
+  global: GlobalState, params?: MediaViewerItem,
+): ViewableMedia | undefined {
   if (!params) return undefined;
 
   if (params.type === 'standalone') {
+    const media = params.media[params.mediaIndex];
     return {
-      media: params.media[params.mediaIndex],
+      media,
       isSingle: params.media.length === 1,
+    };
+  }
+
+  if (params.type === 'pageBlock') {
+    const block = params.pageMedia.blocks[params.mediaIndex];
+    if (!block) {
+      return undefined;
+    }
+
+    return {
+      media: getPageMediaBlockMedia(block),
+      isSingle: params.pageMedia.blocks.length === 1,
+      caption: block.caption,
     };
   }
 
@@ -95,13 +135,29 @@ export default function getViewableMedia(params?: MediaViewerItem): ViewableMedi
     return undefined;
   }
 
+  if (params.type === 'message' && isRichMediaMessage(params.message)) {
+    const mediaIndex = params.mediaIndex || 0;
+    const mediaMessage = getRichMediaMessage(params.message, mediaIndex);
+    if (!mediaMessage) return undefined;
+
+    const { document, photo, video } = getMessageContent(mediaMessage);
+    const media = video || photo || (document && (isDocumentPhoto(document) || isDocumentVideo(document))
+      ? document : undefined);
+    if (!media) return undefined;
+
+    return {
+      media,
+      caption: getRichMessageMediaBlocks(params.message.content.richMessage!)[mediaIndex].caption,
+    };
+  }
+
   const {
-    action, document, photo, video, webPage, paidMedia,
+    action, document, photo, video, paidMedia,
   } = getMessageContent(params.message);
 
-  if (action?.photo) {
+  if (action?.type === 'chatEditPhoto' || action?.type === 'suggestProfilePhoto') {
     return {
-      media: action.photo,
+      media: action.photo!,
       isSingle: true,
     };
   }
@@ -112,7 +168,8 @@ export default function getViewableMedia(params?: MediaViewerItem): ViewableMedi
     };
   }
 
-  if (webPage) {
+  const webPage = selectWebPageFromMessage(global, params.message);
+  if (webPage?.webpageType === 'full') {
     const { photo: webPagePhoto, video: webPageVideo, document: webPageDocument } = webPage;
     const isDocumentMedia = webPageDocument && (isDocumentPhoto(webPageDocument) || isDocumentVideo(webPageDocument));
     const mediaDocument = isDocumentMedia ? webPageDocument : undefined;
@@ -140,7 +197,6 @@ export default function getViewableMedia(params?: MediaViewerItem): ViewableMedi
   if (media) {
     return {
       media,
-      isSingle: video?.isGif,
     };
   }
 

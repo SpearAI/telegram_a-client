@@ -1,23 +1,23 @@
-import type { ChangeEvent } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useState } from '../../../lib/teact/teact';
+import { memo, useCallback, useState } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiExportedInvite } from '../../../api/types';
 import { ManagementScreens } from '../../../types';
 
-import { selectTabState } from '../../../global/selectors';
-import { formatFullDate, formatTime } from '../../../util/dates/dateFormat';
+import { isChatChannel, isChatPublic } from '../../../global/helpers';
+import { selectChat, selectTabState } from '../../../global/selectors';
+import { formatDateTime } from '../../../util/localization/dateFormat';
 import { getServerTime } from '../../../util/serverTime';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 import useSyncEffect from '../../../hooks/useSyncEffect';
 
 import CalendarModal from '../../common/CalendarModal';
+import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import SwitchField from '../../gili/templates/SwitchField';
 import Button from '../../ui/Button';
-import Checkbox from '../../ui/Checkbox';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
 import RadioGroup from '../../ui/RadioGroup';
@@ -39,26 +39,32 @@ type OwnProps = {
 
 type StateProps = {
   editingInvite?: ApiExportedInvite;
+  isPublic: boolean;
+  isChannel: boolean;
 };
 
-const ManageInvite: FC<OwnProps & StateProps> = ({
+const ManageInvite = ({
   chatId,
   editingInvite,
+  isPublic,
+  isChannel,
   isActive,
   onClose,
   onScreenSelect,
-}) => {
+}: OwnProps & StateProps) => {
   const { editExportedChatInvite, exportChatInvite } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
   const [isCalendarOpened, openCalendar, closeCalendar] = useFlag();
   const [isRequestNeeded, setIsRequestNeeded] = useState(false);
   const [title, setTitle] = useState('');
-  const [customExpireDate, setCustomExpireDate] = useState<number>(Date.now() + DEFAULT_CUSTOM_EXPIRE_DATE);
+  const [customExpireDate, setCustomExpireDate] = useState<number>(() => Date.now() + DEFAULT_CUSTOM_EXPIRE_DATE);
   const [selectedExpireOption, setSelectedExpireOption] = useState('unlimited');
   const [customUsageLimit, setCustomUsageLimit] = useState<number | undefined>(10);
   const [selectedUsageOption, setSelectedUsageOption] = useState('0');
   const [isSubmitBlocked, setIsSubmitBlocked] = useState(false);
+
+  const effectiveIsRequestNeeded = !isPublic && isRequestNeeded;
 
   useHistoryBack({
     isActive,
@@ -94,15 +100,15 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
     }
   }, [editingInvite]);
 
-  const handleIsRequestChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    setIsRequestNeeded(e.target.checked);
+  const handleIsRequestChange = useCallback((isChecked: boolean) => {
+    setIsRequestNeeded(isChecked);
   }, []);
 
-  const handleTitleChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handleTitleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setTitle(e.target.value);
   }, []);
 
-  const handleCustomUsageLimitChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handleCustomUsageLimitChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setCustomUsageLimit(Number.parseInt(e.target.value, 10));
   }, []);
 
@@ -136,7 +142,7 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
         link: editingInvite.link,
         chatId,
         title,
-        isRequestNeeded,
+        isRequestNeeded: effectiveIsRequestNeeded,
         expireDate,
         usageLimit,
       });
@@ -144,7 +150,7 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
       exportChatInvite({
         chatId,
         title,
-        isRequestNeeded,
+        isRequestNeeded: effectiveIsRequestNeeded,
         expireDate,
         usageLimit,
       });
@@ -152,45 +158,54 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
     onScreenSelect(ManagementScreens.Invites);
   }, [
     chatId, customExpireDate, customUsageLimit, editExportedChatInvite, editingInvite,
-    exportChatInvite, isRequestNeeded, selectedExpireOption, selectedUsageOption, title, onScreenSelect,
+    exportChatInvite, effectiveIsRequestNeeded, selectedExpireOption, selectedUsageOption, title, onScreenSelect,
   ]);
 
   return (
     <div className="Management ManageInvite">
-      <div className="custom-scroll">
-        <div className="section">
-          <Checkbox
-            label={lang('ApproveNewMembers')}
-            subLabel={lang('ApproveNewMembersDescription')}
-            checked={isRequestNeeded}
-            onChange={handleIsRequestChange}
-          />
-        </div>
-        <div className="section">
+      <div className="panel-content custom-scroll">
+        {!(isPublic && isChannel) && (
+          <>
+            <Island>
+              <SwitchField
+                checked={effectiveIsRequestNeeded}
+                onChange={handleIsRequestChange}
+                label={lang('ApproveNewMembers')}
+                disabled={isPublic}
+              />
+            </Island>
+            <IslandDescription>
+              {isPublic
+                ? lang('ApproveNewMembersPublicUnavailable')
+                : lang('ApproveNewMembersDescription')}
+            </IslandDescription>
+          </>
+        )}
+        <Island>
           <InputText
             className="link-name"
             placeholder={lang('LinkNameHint')}
             value={title}
             onChange={handleTitleChange}
           />
-          <p className="text-muted hint">{lang('LinkNameHelp')}</p>
-        </div>
-        <div className="section">
-          <div className="section-header">{lang('LimitByPeriod')}</div>
+        </Island>
+        <IslandDescription>{lang('LinkNameHelp')}</IslandDescription>
+        <IslandTitle>{lang('LimitByPeriod')}</IslandTitle>
+        <Island>
           <RadioGroup
             name="expireOptions"
             options={[
               {
                 value: 'hour',
-                label: lang('Hours', 1),
+                label: lang('Hours', { count: 1 }, { pluralValue: 1 }),
               },
               {
                 value: 'day',
-                label: lang('Days', 1),
+                label: lang('Days', { count: 1 }, { pluralValue: 1 }),
               },
               {
                 value: 'week',
-                label: lang('Weeks', 1),
+                label: lang('Weeks', { count: 1 }, { pluralValue: 1 }),
               },
               {
                 value: 'unlimited',
@@ -198,7 +213,7 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
               },
               {
                 value: 'custom',
-                label: lang('lng_group_invite_expire_custom'),
+                label: lang('GroupInviteExpireCustom'),
               },
             ]}
             onChange={setSelectedExpireOption}
@@ -206,51 +221,52 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
           />
           {selectedExpireOption === 'custom' && (
             <Button className="expire-limit" isText onClick={openCalendar}>
-              {formatFullDate(lang, customExpireDate)} {formatTime(lang, customExpireDate)}
+              {formatDateTime(lang, new Date(customExpireDate), { date: 'numeric', time: 'short' })}
             </Button>
           )}
-          <p className="text-muted hint">{lang('TimeLimitHelp')}</p>
-        </div>
-        {!isRequestNeeded && (
-          <div className="section">
-            <div className="section-header">{lang('LimitNumberOfUses')}</div>
-            <RadioGroup
-              name="usageOptions"
-              options={[
-                ...DEFAULT_USAGE_LIMITS.map((n) => ({ value: n.toString(), label: n })),
-                {
-                  value: '0',
-                  label: lang('NoLimit'),
-                },
-                {
-                  value: 'custom',
-                  label: lang('lng_group_invite_usage_custom'),
-                },
-              ]}
-              onChange={setSelectedUsageOption}
-              selected={selectedUsageOption}
-            />
-            {selectedUsageOption === 'custom' && (
-              <input
-                className="form-control usage-limit"
-                type="number"
-                min="1"
-                max="99999"
-                value={customUsageLimit}
-                onChange={handleCustomUsageLimitChange}
+        </Island>
+        <IslandDescription>{lang('TimeLimitHelp')}</IslandDescription>
+        {!effectiveIsRequestNeeded && (
+          <>
+            <IslandTitle>{lang('LimitNumberOfUses')}</IslandTitle>
+            <Island>
+              <RadioGroup
+                name="usageOptions"
+                options={[
+                  ...DEFAULT_USAGE_LIMITS.map((n) => ({ value: n.toString(), label: n })),
+                  {
+                    value: '0',
+                    label: lang('NoLimit'),
+                  },
+                  {
+                    value: 'custom',
+                    label: lang('GroupInviteUsageCustom'),
+                  },
+                ]}
+                onChange={setSelectedUsageOption}
+                selected={selectedUsageOption}
               />
-            )}
-            <p className="text-muted hint">{lang('UsesLimitHelp')}</p>
-          </div>
+              {selectedUsageOption === 'custom' && (
+                <input
+                  className="form-control usage-limit"
+                  type="number"
+                  min="1"
+                  max="99999"
+                  value={customUsageLimit}
+                  onChange={handleCustomUsageLimitChange}
+                />
+              )}
+            </Island>
+            <IslandDescription>{lang('UsesLimitHelp')}</IslandDescription>
+          </>
         )}
         <FloatingActionButton
           isShown
           onClick={handleSaveClick}
           disabled={isSubmitBlocked}
           ariaLabel={editingInvite ? lang('SaveLink') : lang('CreateLink')}
-        >
-          <i className="icon icon-check" />
-        </FloatingActionButton>
+          iconName="check"
+        />
       </div>
       <CalendarModal
         isOpen={isCalendarOpened}
@@ -266,11 +282,14 @@ const ManageInvite: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const { editingInvite } = selectTabState(global).management.byChatId[chatId] || {};
+    const chat = selectChat(global, chatId);
 
     return {
       editingInvite,
+      isPublic: Boolean(chat && isChatPublic(chat)),
+      isChannel: Boolean(chat && isChatChannel(chat)),
     };
   },
 )(ManageInvite));

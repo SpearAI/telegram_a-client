@@ -1,23 +1,23 @@
-import type { FC } from '../../lib/teact/teact';
-import React, { memo, useCallback } from '../../lib/teact/teact';
+import { memo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
-import type { ApiChat } from '../../api/types';
+import type { ApiChat, ApiUser } from '../../api/types';
+import type { RegularLangKey } from '../../types/language';
 
 import {
   getChatTitle,
-  getPrivateChatUserId,
   getUserFirstOrLastName,
   isChatBasicGroup,
   isChatChannel,
   isChatSuperGroup,
   isUserBot,
-  isUserId,
 } from '../../global/helpers';
 import { selectIsChatWithSelf, selectUser } from '../../global/selectors';
+import { isUserId } from '../../util/entities/ids';
 import renderText from './helpers/renderText';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
+import useLastCallback from '../../hooks/useLastCallback';
 
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
@@ -42,10 +42,10 @@ type StateProps = {
   isSuperGroup: boolean;
   currentUserId: string | undefined;
   canDeleteForAll?: boolean;
-  contactName?: string;
+  contactUser?: ApiUser;
 };
 
-const DeleteChatModal: FC<OwnProps & StateProps> = ({
+const DeleteChatModal = ({
   isOpen,
   chat,
   isSavedDialog,
@@ -57,69 +57,70 @@ const DeleteChatModal: FC<OwnProps & StateProps> = ({
   isSuperGroup,
   currentUserId,
   canDeleteForAll,
-  contactName,
+  contactUser,
   onClose,
   onCloseAnimationEnd,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     leaveChannel,
+    leaveBasicGroup,
     deleteHistory,
     deleteSavedHistory,
     deleteChannel,
     deleteChatUser,
     blockUser,
+    deleteChat,
   } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const contactName = getUserFirstOrLastName(lang, contactUser);
   const chatTitle = getChatTitle(lang, chat);
 
-  const handleDeleteForAll = useCallback(() => {
+  const handleDeleteForAll = useLastCallback(() => {
     deleteHistory({ chatId: chat.id, shouldDeleteForAll: true });
 
     onClose();
-  }, [chat.id, onClose]);
+  });
 
-  const handleDeleteAndStop = useCallback(() => {
+  const handleDeleteAndStop = useLastCallback(() => {
     deleteHistory({ chatId: chat.id, shouldDeleteForAll: true });
     blockUser({ userId: chat.id });
 
     onClose();
-  }, [chat.id, onClose]);
+  });
 
-  const handleDeleteChat = useCallback(() => {
+  const handleDeleteChat = useLastCallback(() => {
     if (isSavedDialog) {
       deleteSavedHistory({ chatId: chat.id });
     } else if (isPrivateChat) {
       deleteHistory({ chatId: chat.id, shouldDeleteForAll: false });
     } else if (isBasicGroup) {
-      deleteChatUser({ chatId: chat.id, userId: currentUserId! });
-      deleteHistory({ chatId: chat.id, shouldDeleteForAll: false });
-    } else if ((isChannel || isSuperGroup) && !chat.isCreator) {
+      if (chat.isOwner) {
+        deleteHistory({ chatId: chat.id, shouldDeleteForAll: true });
+        deleteChat({ chatId: chat.id });
+      } else {
+        deleteHistory({ chatId: chat.id, shouldDeleteForAll: false });
+        deleteChatUser({ chatId: chat.id, userId: currentUserId! });
+      }
+    } else if ((isChannel || isSuperGroup) && !chat.isOwner) {
       leaveChannel({ chatId: chat.id });
-    } else if ((isChannel || isSuperGroup) && chat.isCreator) {
+    } else if ((isChannel || isSuperGroup) && chat.isOwner) {
       deleteChannel({ chatId: chat.id });
     }
     onClose();
-  }, [
-    isPrivateChat,
-    isBasicGroup,
-    isChannel,
-    isSuperGroup,
-    currentUserId,
-    chat.isCreator,
-    chat.id,
-    isSavedDialog,
-    onClose,
-  ]);
+  });
 
-  const handleLeaveChat = useCallback(() => {
+  const handleLeaveChat = useLastCallback(() => {
     if (isChannel || isSuperGroup) {
       leaveChannel({ chatId: chat.id });
+      onClose();
+    } else if (isBasicGroup && chat.isOwner) {
+      leaveBasicGroup({ chatId: chat.id });
       onClose();
     } else {
       handleDeleteChat();
     }
-  }, [chat.id, handleDeleteChat, isChannel, isSuperGroup, leaveChannel, onClose]);
+  });
 
   function renderHeader() {
     return (
@@ -134,24 +135,24 @@ const DeleteChatModal: FC<OwnProps & StateProps> = ({
     );
   }
 
-  function renderTitle() {
+  function renderTitle(): RegularLangKey {
     if (isSavedDialog) {
       return isChatWithSelf ? 'ClearHistoryMyNotesTitle' : 'ClearHistoryTitleSingle2';
     }
 
-    if (isChannel && !chat.isCreator) {
-      return 'LeaveChannel';
+    if (isChannel && !chat.isOwner) {
+      return 'ChannelLeave';
     }
 
-    if (isChannel && chat.isCreator) {
+    if (isChannel && chat.isOwner) {
       return 'ChannelDelete';
     }
 
     if (isBasicGroup || isSuperGroup) {
-      return 'Group.LeaveGroup';
+      return 'GroupLeaveGroup';
     }
 
-    return 'DeleteChatUser';
+    return 'DeleteChat';
   }
 
   function renderContent() {
@@ -159,44 +160,49 @@ const DeleteChatModal: FC<OwnProps & StateProps> = ({
       return (
         <p>
           {renderText(
-            isChatWithSelf ? lang('ClearHistoryMyNotesMessage') : lang('ClearHistoryMessageSingle', chatTitle),
+            isChatWithSelf ? lang('ClearHistoryMyNotesMessage')
+              : lang('ClearHistoryMessageSingle', { chat: chatTitle }),
             ['simple_markdown', 'emoji'],
           )}
         </p>
       );
     }
-    if (isChannel && chat.isCreator) {
+    if (isChannel && chat.isOwner) {
       return (
         <p>
-          {renderText(lang('ChatList.DeleteAndLeaveGroupConfirmation', chatTitle), ['simple_markdown', 'emoji'])}
+          {renderText(lang('ChatListDeleteAndLeaveGroupConfirmation', {
+            chat: chatTitle,
+          }), ['simple_markdown', 'emoji'])}
         </p>
       );
     }
 
-    if ((isChannel && !chat.isCreator) || isBasicGroup || isSuperGroup) {
-      return <p>{renderText(lang('ChannelLeaveAlertWithName', chatTitle), ['simple_markdown', 'emoji'])}</p>;
+    if ((isChannel && !chat.isOwner) || isBasicGroup || isSuperGroup) {
+      return <p>{renderText(lang('ChannelLeaveAlertWithName', { chat: chatTitle }), ['simple_markdown', 'emoji'])}</p>;
     }
 
-    return <p>{renderText(lang('ChatList.DeleteChatConfirmation', contactName), ['simple_markdown', 'emoji'])}</p>;
+    return (
+      <p>{renderText(lang('ChatListDeleteChatConfirmation', { chat: contactName }), ['simple_markdown', 'emoji'])}</p>
+    );
   }
 
-  function renderActionText() {
+  function renderActionText(): RegularLangKey {
     if (isSavedDialog) {
       return 'Delete';
     }
 
-    if (isChannel && !chat.isCreator) {
-      return 'LeaveChannel';
+    if (isChannel && !chat.isOwner) {
+      return 'ChannelLeave';
     }
-    if (isChannel && chat.isCreator) {
-      return 'Chat.Input.Delete';
+    if (isChannel && chat.isOwner) {
+      return 'Delete';
     }
 
     if (isBasicGroup || isSuperGroup) {
-      return 'Group.LeaveGroup';
+      return 'GroupLeaveGroup';
     }
 
-    return canDeleteForAll ? 'ChatList.DeleteForCurrentUser' : 'Delete';
+    return canDeleteForAll ? 'ChatListDeleteForCurrentUser' : 'Delete';
   }
 
   return (
@@ -216,10 +222,10 @@ const DeleteChatModal: FC<OwnProps & StateProps> = ({
         )}
         {canDeleteForAll && (
           <Button color="danger" className="confirm-dialog-button" isText onClick={handleDeleteForAll}>
-            {contactName ? renderText(lang('ChatList.DeleteForEveryone', contactName)) : lang('DeleteForAll')}
+            {contactName ? renderText(lang('ChatListDeleteForEveryone', { user: contactName })) : lang('DeleteForAll')}
           </Button>
         )}
-        {!isPrivateChat && chat.isCreator && !isSavedDialog && (
+        {!isPrivateChat && chat.isOwner && !isSavedDialog && (
           <Button color="danger" className="confirm-dialog-button" isText onClick={handleDeleteChat}>
             {lang('DeleteForAll')}
           </Button>
@@ -239,15 +245,13 @@ const DeleteChatModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chat, isSavedDialog }): StateProps => {
+  (global, { chat, isSavedDialog }): Complete<StateProps> => {
     const isPrivateChat = isUserId(chat.id);
     const isChatWithSelf = selectIsChatWithSelf(global, chat.id);
-    const user = isPrivateChat && selectUser(global, getPrivateChatUserId(chat)!);
+    const user = selectUser(global, chat.id);
     const isBot = user && isUserBot(user) && !chat.isSupport;
     const canDeleteForAll = (isPrivateChat && !isChatWithSelf && !isBot && !isSavedDialog);
-    const contactName = isPrivateChat
-      ? getUserFirstOrLastName(selectUser(global, getPrivateChatUserId(chat)!))
-      : undefined;
+    const contactUser = isPrivateChat ? user : undefined;
 
     return {
       isPrivateChat,
@@ -258,7 +262,7 @@ export default memo(withGlobal<OwnProps>(
       isSuperGroup: isChatSuperGroup(chat),
       currentUserId: global.currentUserId,
       canDeleteForAll,
-      contactName,
+      contactUser,
     };
   },
 )(DeleteChatModal));

@@ -1,11 +1,14 @@
 @use '../../../../styles/mixins';
 
 .root {
+  cursor: var(--custom-cursor, pointer);
+
   display: flex;
   gap: 0.75rem;
-  padding: 0.25rem 0.75rem 0.25rem 0.25rem;
+
+  padding: 0.5rem 0.75rem 0.4375rem 0.5rem;
   border-radius: 0.5rem;
-  cursor: var(--custom-cursor, pointer);
+
   transition: background-color 0.25s ease-out;
 
   &:hover {
@@ -27,26 +30,36 @@
 }
 
 .statusPricing {
-  display: flex;
-  align-items: center;
   flex-shrink: 0;
-  gap: 0.25rem;
 }
 
 .amount {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
-.title, .description {
+.title, .description, .subtitle {
   margin-bottom: 0;
+  line-height: 1.25rem;
 }
 
 .title {
   font-size: 1rem;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3125rem;
+}
+
+.subtitle,
+.description {
+  font-size: 0.875rem;
+}
+
+.subtitle {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
 }
 
 .description, .statusPeriod, .statusEnded {
-  font-size: 0.875rem;
   color: var(--color-text-secondary);
 }
 
@@ -56,14 +69,15 @@
 
 .preview {
   position: relative;
-  align-self: flex-start;
+  width: 2.625rem;
+  height: 2.625rem;
 }
 
 .subscriptionStar {
   position: absolute;
+  z-index: 1;
   right: 0;
   bottom: 0;
-  z-index: 1;
 
   @include mixins.filter-outline(1px, var(--color-background));
 }

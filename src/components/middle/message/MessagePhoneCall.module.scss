@@ -4,36 +4,28 @@
 
 .button {
   margin-inline-end: 0.5rem;
-  color: var(--color-accent) !important;
-
-  :global(.own) & {
-    color: var(--color-accent-own) !important;
-  }
+  color: var(--message-text) !important;
 }
 
 .info {
-  margin-inline-end: 0.5rem;
+  user-select: none;
   display: flex;
   flex-direction: column;
-  user-select: none;
+  margin-inline-end: 0.5rem;
 }
 
 .reason {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .arrow {
-  font-size: 1.125rem;
-  display: inline-block;
   transform: rotateZ(-45deg);
-  color: #4fae4e;
+  display: inline-block;
+  font-size: 1.125rem;
+  color: var(--message-call-success);
 
   &.incoming {
     transform: rotateZ(135deg);
-  }
-
-  :global(.own) & {
-    color: var(--color-accent-own);
   }
 
   &.missed, &.canceled {

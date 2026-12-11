@@ -1,13 +1,10 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useRef, useState,
-} from '../../../lib/teact/teact';
+import {
+  memo, useLayoutEffect, useMemo, useRef, useState,
+} from '@teact';
 import { getActions } from '../../../global';
 
-import type { ApiSession } from '../../../api/types';
 import type { GlobalState } from '../../../global/types';
 import type { FolderEditDispatch } from '../../../hooks/reducers/useFoldersReducer';
-import type { SettingsScreens } from '../../../types';
 import { LeftColumnContent } from '../../../types';
 
 import {
@@ -16,22 +13,23 @@ import {
   ARCHIVED_FOLDER_ID,
   CHAT_HEIGHT_PX,
   CHAT_LIST_SLICE,
-  FRESH_AUTH_PERIOD,
   SAVED_FOLDER_ID,
 } from '../../../config';
 import buildClassName from '../../../util/buildClassName';
 import { getOrderKey, getPinnedChatsCount } from '../../../util/folderManager';
-import { getServerTime } from '../../../util/serverTime';
-import { IS_APP, IS_MAC_OS } from '../../../util/windowEnvironment';
+import resetScroll from '../../../util/resetScroll';
+import { ARCHIVE_ANIMATION_ID } from './hooks';
 
 import usePeerStoriesPolling from '../../../hooks/polling/usePeerStoriesPolling';
 import useTopOverscroll from '../../../hooks/scroll/useTopOverscroll';
-import useDebouncedCallback from '../../../hooks/useDebouncedCallback';
-import { useFolderManagerForOrderedIds } from '../../../hooks/useFolderManager';
-import { useHotkeys } from '../../../hooks/useHotkeys';
+import {
+  useFolderManagerForOrderedIds, useFolderManagerForUnreadOrderedIds,
+} from '../../../hooks/useFolderManager';
 import useInfiniteScroll from '../../../hooks/useInfiniteScroll';
 import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
+import useKeyboardShortcuts from '../../../hooks/useKeyboardShortcuts';
 import useLastCallback from '../../../hooks/useLastCallback';
+import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 import useOrderDiff from './hooks/useOrderDiff';
 
 import InfiniteScroll from '../../ui/InfiniteScroll';
@@ -39,49 +37,63 @@ import Loading from '../../ui/Loading';
 import Archive from './Archive';
 import Chat from './Chat';
 import EmptyFolder from './EmptyFolder';
-import UnconfirmedSession from './UnconfirmedSession';
+import ChatListPanes from './panes/ChatListPanes';
 
 type OwnProps = {
   className?: string;
   folderType: 'all' | 'archived' | 'saved' | 'folder';
   folderId?: number;
+  isUnreadOnly?: boolean;
   isActive: boolean;
   canDisplayArchive?: boolean;
   archiveSettings?: GlobalState['archiveSettings'];
   isForumPanelOpen?: boolean;
-  sessions?: Record<string, ApiSession>;
+  isMainList?: boolean;
+  withTags?: boolean;
+  isFoldersSidebarShown?: boolean;
+  isStoryRibbonShown?: boolean;
   foldersDispatch?: FolderEditDispatch;
-  onSettingsScreenSelect?: (screen: SettingsScreens) => void;
-  onLeftColumnContentChange?: (content: LeftColumnContent) => void;
+  noAbsolutePositioning?: boolean;
+  noVirtualization?: boolean;
+  noScrollRestore?: boolean;
+  noFastList?: boolean;
+  scrollContainerClosest?: string;
+  onScroll?: (e: React.UIEvent<HTMLDivElement>) => void;
 };
 
 const INTERSECTION_THROTTLE = 200;
-const DRAG_ENTER_DEBOUNCE = 500;
-const RESERVED_HOTKEYS = new Set(['9', '0']);
 
-const ChatList: FC<OwnProps> = ({
+const ChatList = ({
   className,
   folderType,
   folderId,
+  isUnreadOnly,
   isActive,
   isForumPanelOpen,
   canDisplayArchive,
   archiveSettings,
-  sessions,
+  isMainList,
+  withTags,
+  isFoldersSidebarShown,
+  isStoryRibbonShown,
   foldersDispatch,
-  onSettingsScreenSelect,
-  onLeftColumnContentChange,
-}) => {
+  noAbsolutePositioning,
+  noVirtualization,
+  noScrollRestore,
+  noFastList,
+  scrollContainerClosest,
+  onScroll,
+}: OwnProps) => {
   const {
     openChat,
     openNextChat,
     closeForumPanel,
+    closeCommunityPanel,
     toggleStoryRibbon,
+    openLeftColumnContent,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
-  const shouldIgnoreDragRef = useRef(false);
-  const [unconfirmedSessionHeight, setUnconfirmedSessionHeight] = useState(0);
+  const containerRef = useRef<HTMLDivElement>();
+  const [panesHeight, setPanesHeight] = useState(0);
 
   const isArchived = folderType === 'archived';
   const isAllFolder = folderType === 'all';
@@ -92,77 +104,59 @@ const ChatList: FC<OwnProps> = ({
 
   const shouldDisplayArchive = isAllFolder && canDisplayArchive && archiveSettings;
 
-  const orderedIds = useFolderManagerForOrderedIds(resolvedFolderId);
+  const folderOrderedIds = useFolderManagerForOrderedIds(resolvedFolderId);
+  const unreadOrderedIds = useFolderManagerForUnreadOrderedIds(resolvedFolderId, !isUnreadOnly);
+  const orderedIds = isUnreadOnly ? unreadOrderedIds : folderOrderedIds;
   usePeerStoriesPolling(orderedIds);
 
   const chatsHeight = (orderedIds?.length || 0) * CHAT_HEIGHT_PX;
   const archiveHeight = shouldDisplayArchive
     ? archiveSettings?.isMinimized ? ARCHIVE_MINIMIZED_HEIGHT : CHAT_HEIGHT_PX : 0;
 
-  const { orderDiffById, getAnimationType } = useOrderDiff(orderedIds);
+  const {
+    orderDiffById, shiftDiff, getAnimationType, onReorderAnimationEnd: onReorderAnimationEnd,
+  } = useOrderDiff(orderedIds, panesHeight);
 
-  const [viewportIds, getMore] = useInfiniteScroll(undefined, orderedIds, undefined, CHAT_LIST_SLICE);
+  const chatListSlice = noVirtualization
+    ? Math.max(CHAT_LIST_SLICE, orderedIds?.length || 0)
+    : CHAT_LIST_SLICE;
+  // Rows of the switched list do not match the scrolled ones, so it starts from the top
+  const prevIsUnreadOnly = usePreviousDeprecated(isUnreadOnly);
+  const isUnreadOnlySwitched = Boolean(prevIsUnreadOnly) !== Boolean(isUnreadOnly);
+  const [viewportIds, getMore] = useInfiniteScroll(
+    undefined, orderedIds, undefined, chatListSlice, isUnreadOnlySwitched ? orderedIds?.[0] : undefined,
+  );
 
-  const shouldShowUnconfirmedSessions = useMemo(() => {
-    const sessionsArray = Object.values(sessions || {});
-    const current = sessionsArray.find((session) => session.isCurrent);
-    if (!current || getServerTime() - current.dateCreated < FRESH_AUTH_PERIOD) return false;
+  useLayoutEffect(() => {
+    if (isUnreadOnlySwitched) resetScroll(containerRef.current!, 0);
+  }, [isUnreadOnly, isUnreadOnlySwitched]);
 
-    return isAllFolder && sessionsArray.some((session) => session.isUnconfirmed);
-  }, [isAllFolder, sessions]);
-
-  useEffect(() => {
-    if (!shouldShowUnconfirmedSessions) setUnconfirmedSessionHeight(0);
-  }, [shouldShowUnconfirmedSessions]);
-
-  // Support <Alt>+<Up/Down> to navigate between chats
-  useHotkeys(useMemo(() => (isActive && orderedIds?.length ? {
-    'Alt+ArrowUp': (e: KeyboardEvent) => {
-      e.preventDefault();
-      openNextChat({ targetIndexDelta: -1, orderedIds });
-    },
-    'Alt+ArrowDown': (e: KeyboardEvent) => {
-      e.preventDefault();
-      openNextChat({ targetIndexDelta: 1, orderedIds });
-    },
+  useKeyboardShortcuts(useMemo(() => (isActive && orderedIds?.length ? {
+    previousChat: () => openNextChat({ targetIndexDelta: -1, orderedIds }),
+    nextChat: () => openNextChat({ targetIndexDelta: 1, orderedIds }),
   } : undefined), [isActive, orderedIds]));
 
-  // Support <Cmd>+<Digit> to navigate between chats
-  useEffect(() => {
-    if (!isActive || isSaved || !orderedIds || !IS_APP) {
-      return undefined;
-    }
+  useKeyboardShortcuts(useMemo(() => (isActive && !isSaved && orderedIds ? {
+    openChatByNumber: (e: KeyboardEvent) => {
+      const [, digit] = e.code.match(/Digit(\d)/) || [];
+      const isArchiveInList = shouldDisplayArchive && archiveSettings && !archiveSettings.isMinimized;
 
-    function handleKeyDown(e: KeyboardEvent) {
-      if (((IS_MAC_OS && e.metaKey) || (!IS_MAC_OS && e.ctrlKey)) && e.code.startsWith('Digit')) {
-        const [, digit] = e.code.match(/Digit(\d)/) || [];
-        if (!digit || RESERVED_HOTKEYS.has(digit)) return;
+      const shift = isArchiveInList ? -1 : 0;
+      const position = Number(digit) + shift - 1;
 
-        const isArchiveInList = shouldDisplayArchive && archiveSettings && !archiveSettings.isMinimized;
+      if (isArchiveInList && position === -1) {
+        if (!isMainList) return false;
 
-        const shift = isArchiveInList ? -1 : 0;
-        const position = Number(digit) + shift - 1;
-
-        if (isArchiveInList && position === -1) {
-          onLeftColumnContentChange?.(LeftColumnContent.Archived);
-          return;
-        }
-
-        if (position > orderedIds!.length - 1) return;
-
-        openChat({ id: orderedIds![position], shouldReplaceHistory: true });
+        openLeftColumnContent({ contentKey: LeftColumnContent.Archived });
+        return true;
       }
-    }
 
-    document.addEventListener('keydown', handleKeyDown);
+      if (position > orderedIds.length - 1) return false;
 
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [
-    archiveSettings, isSaved, isActive, onLeftColumnContentChange, openChat, openNextChat, orderedIds,
-    shouldDisplayArchive,
-  ]);
+      openChat({ id: orderedIds[position], shouldReplaceHistory: true });
+      return true;
+    },
+  } : undefined), [archiveSettings, isActive, isMainList, isSaved, orderedIds, shouldDisplayArchive]));
 
   const { observe } = useIntersectionObserver({
     rootRef: containerRef,
@@ -170,32 +164,9 @@ const ChatList: FC<OwnProps> = ({
   });
 
   const handleArchivedClick = useLastCallback(() => {
-    onLeftColumnContentChange!(LeftColumnContent.Archived);
+    openLeftColumnContent({ contentKey: LeftColumnContent.Archived });
     closeForumPanel();
-  });
-
-  const handleArchivedDragEnter = useLastCallback(() => {
-    if (shouldIgnoreDragRef.current) {
-      shouldIgnoreDragRef.current = false;
-      return;
-    }
-    handleArchivedClick();
-  });
-
-  const handleDragEnter = useDebouncedCallback((chatId: string) => {
-    if (shouldIgnoreDragRef.current) {
-      shouldIgnoreDragRef.current = false;
-      return;
-    }
-    openChat({ id: chatId, shouldReplaceHistory: true });
-  }, [openChat], DRAG_ENTER_DEBOUNCE, true);
-
-  const handleDragLeave = useLastCallback((e: React.DragEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    if (x < rect.width || y < rect.y) return;
-    shouldIgnoreDragRef.current = true;
+    closeCommunityPanel();
   });
 
   const handleShowStoryRibbon = useLastCallback(() => {
@@ -206,16 +177,26 @@ const ChatList: FC<OwnProps> = ({
     toggleStoryRibbon({ isShown: false, isArchived });
   });
 
-  const renderedOverflowTrigger = useTopOverscroll(containerRef, handleShowStoryRibbon, handleHideStoryRibbon, isSaved);
+  useTopOverscroll({
+    containerRef,
+    onOverscroll: handleShowStoryRibbon,
+    onReset: handleHideStoryRibbon,
+    isDisabled: isSaved,
+    isOverscrolled: isStoryRibbonShown,
+  });
 
   function renderChats() {
     const viewportOffset = orderedIds!.indexOf(viewportIds![0]);
 
     const pinnedCount = getPinnedChatsCount(resolvedFolderId) || 0;
+    // The unread list skips read pinned chats, so its positions do not match the folder's
+    const pinnedIds = isUnreadOnly ? new Set(folderOrderedIds?.slice(0, pinnedCount)) : undefined;
 
     return viewportIds!.map((id, i) => {
-      const isPinned = viewportOffset + i < pinnedCount;
-      const offsetTop = unconfirmedSessionHeight + archiveHeight + (viewportOffset + i) * CHAT_HEIGHT_PX;
+      const isPinned = pinnedIds ? pinnedIds.has(id) : viewportOffset + i < pinnedCount;
+      const offsetTop = noAbsolutePositioning
+        ? undefined
+        : panesHeight + archiveHeight + (viewportOffset + i) * CHAT_HEIGHT_PX;
 
       return (
         <Chat
@@ -227,13 +208,18 @@ const ChatList: FC<OwnProps> = ({
           isSavedDialog={isSaved}
           animationType={getAnimationType(id)}
           orderDiff={orderDiffById[id]}
+          shiftDiff={shiftDiff}
+          onReorderAnimationEnd={onReorderAnimationEnd}
           offsetTop={offsetTop}
           observeIntersection={observe}
-          onDragEnter={handleDragEnter}
+          withTags={withTags}
+          isFoldersSidebarShown={isFoldersSidebarShown}
         />
       );
     });
   }
+
+  const totalHeight = chatsHeight + archiveHeight + panesHeight;
 
   return (
     <InfiniteScroll
@@ -242,17 +228,20 @@ const ChatList: FC<OwnProps> = ({
       items={viewportIds}
       itemSelector=".ListItem:not(.chat-item-archive)"
       preloadBackwards={CHAT_LIST_SLICE}
-      withAbsolutePositioning
-      beforeChildren={renderedOverflowTrigger}
-      maxHeight={chatsHeight + archiveHeight + unconfirmedSessionHeight}
+      withAbsolutePositioning={!noAbsolutePositioning}
+      maxHeight={!noAbsolutePositioning ? totalHeight : undefined}
+      scrollContainerClosest={scrollContainerClosest}
+      noScrollRestore={noScrollRestore}
+      noFastList={noFastList}
       onLoadMore={getMore}
-      onDragLeave={handleDragLeave}
+      onScroll={onScroll}
     >
-      {shouldShowUnconfirmedSessions && (
-        <UnconfirmedSession
-          key="unconfirmed"
-          sessions={sessions!}
-          onHeightChange={setUnconfirmedSessionHeight}
+      {!isSaved && (
+        <ChatListPanes
+          key="panes"
+          noBanners={!isAllFolder}
+          unreadOnlyFolderId={isUnreadOnly ? resolvedFolderId : undefined}
+          onHeightChange={setPanesHeight}
         />
       )}
       {shouldDisplayArchive && (
@@ -260,7 +249,8 @@ const ChatList: FC<OwnProps> = ({
           key="archive"
           archiveSettings={archiveSettings}
           onClick={handleArchivedClick}
-          onDragEnter={handleArchivedDragEnter}
+          animationType={getAnimationType(ARCHIVE_ANIMATION_ID)}
+          offsetTop={panesHeight}
         />
       )}
       {viewportIds?.length ? (
@@ -270,8 +260,8 @@ const ChatList: FC<OwnProps> = ({
           <EmptyFolder
             folderId={folderId}
             folderType={folderType}
+            isUnreadOnly={isUnreadOnly}
             foldersDispatch={foldersDispatch!}
-            onSettingsScreenSelect={onSettingsScreenSelect!}
           />
         )
       ) : (

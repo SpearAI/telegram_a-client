@@ -1,13 +1,10 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../lib/teact/teact';
+import { memo, useCallback } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiUser, ApiWebSession } from '../../../api/types';
 
-import buildClassName from '../../../util/buildClassName';
-
 import useCurrentOrPrev from '../../../hooks/useCurrentOrPrev';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import Avatar from '../../common/Avatar';
 import FullNameTitle from '../../common/FullNameTitle';
@@ -27,14 +24,14 @@ type StateProps = {
   bot?: ApiUser;
 };
 
-const SettingsActiveWebsite: FC<OwnProps & StateProps> = ({
+const SettingsActiveWebsite = ({
   isOpen,
   session,
   bot,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { terminateWebAuthorization } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   const renderingSession = useCurrentOrPrev(session, true);
   const renderingBot = useCurrentOrPrev(bot, true);
@@ -51,20 +48,19 @@ const SettingsActiveWebsite: FC<OwnProps & StateProps> = ({
   function renderHeader() {
     return (
       <div className="modal-header-condensed" dir={lang.isRtl ? 'rtl' : undefined}>
-        <Button round color="translucent" size="smaller" ariaLabel={lang('Close')} onClick={onClose}>
-          <i className="icon icon-close" />
-        </Button>
-        <div className="modal-title">{lang('WebSessionsTitle')}</div>
         <Button
-          color="danger"
-          onClick={handleTerminateSessionClick}
-          className={buildClassName('modal-action-button', styles.headerButton)}
-        >
-          {lang('AuthSessions.LogOut')}
-        </Button>
+          round
+          color="translucent"
+          size="tiny"
+          ariaLabel={lang('Close')}
+          onClick={onClose}
+          iconName="close"
+        />
+        <div className="modal-title">{lang('WebSessionsTitle')}</div>
       </div>
     );
   }
+
   return (
     <Modal
       header={renderHeader()}
@@ -84,23 +80,33 @@ const SettingsActiveWebsite: FC<OwnProps & StateProps> = ({
       </div>
 
       <dl className={styles.box}>
-        <dt>{lang('AuthSessions.View.Browser')}</dt>
+        <dt>{lang('AuthSessionsViewBrowser')}</dt>
         <dd>
           {renderingSession?.browser}
         </dd>
 
-        <dt>{lang('SessionPreview.Ip')}</dt>
+        <dt>{lang('SessionPreviewIp')}</dt>
         <dd>{renderingSession?.ip}</dd>
 
-        <dt>{lang('SessionPreview.Location')}</dt>
+        <dt>{lang('SessionPreviewLocation')}</dt>
         <dd>{renderingSession?.region}</dd>
       </dl>
-      <p className={styles.note}>{lang('AuthSessions.View.LocationInfo')}</p>
+      <p className={styles.note}>{lang('AuthSessionsViewLocationInfo')}</p>
+      <div className="dialog-buttons mt-2">
+        <Button
+          color="danger"
+          className="confirm-dialog-button"
+          isText
+          onClick={handleTerminateSessionClick}
+        >
+          {lang('AuthSessionsLogOut')}
+        </Button>
+      </div>
     </Modal>
   );
 };
 
-export default memo(withGlobal<OwnProps>((global, { hash }): StateProps => {
+export default memo(withGlobal<OwnProps>((global, { hash }): Complete<StateProps> => {
   const session = hash ? global.activeWebSessions.byHash[hash] : undefined;
   const bot = session ? global.users.byId[session.botId] : undefined;
 

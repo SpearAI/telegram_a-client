@@ -1,122 +1,154 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useRef } from '../../../lib/teact/teact';
+import { memo, useMemo, useRef } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
-import type { ApiMessage, ApiTypeStory } from '../../../api/types';
+import type { ApiMessage, ApiMessageWebPage, ApiTypeStory, ApiWebPage, ApiWebPageFull } from '../../../api/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
-import { AudioOrigin, type ISettings } from '../../../types';
+import type { ThemeKey, WebPageMediaSize } from '../../../types';
 
-import { getMessageWebPage } from '../../../global/helpers';
+import { getPhotoFullDimensions } from '../../../global/helpers';
 import buildClassName from '../../../util/buildClassName';
-import trimText from '../../../util/trimText';
+import { tryParseDeepLink } from '../../../util/deepLinkParser';
+import trimText from '../../../util/text/trimText';
 import renderText from '../../common/helpers/renderText';
-import { calculateMediaDimensions } from './helpers/mediaDimensions';
-import { getWebpageButtonText } from './helpers/webpageType';
+import { getWebpageButtonIcon, getWebpageButtonLangKey } from './helpers/webpageType';
 
 import useDynamicColorListener from '../../../hooks/stickers/useDynamicColorListener';
-import useAppLayout from '../../../hooks/useAppLayout';
 import useEnsureStory from '../../../hooks/useEnsureStory';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import Audio from '../../common/Audio';
+import CustomEmoji from '../../common/CustomEmoji';
 import Document from '../../common/Document';
 import EmojiIconBackground from '../../common/embedded/EmojiIconBackground';
+import Icon from '../../common/icons/Icon';
+import PeerColorWrapper from '../../common/PeerColorWrapper';
 import SafeLink from '../../common/SafeLink';
 import StickerView from '../../common/StickerView';
 import Button from '../../ui/Button';
 import BaseStory from './BaseStory';
 import Photo from './Photo';
 import Video from './Video';
+import WebPageStarGiftAuction from './WebPageStarGiftAuction';
+import WebPageUniqueGift from './WebPageUniqueGift';
 
 import './WebPage.scss';
 
 const MAX_TEXT_LENGTH = 170; // symbols
 const WEBPAGE_STORY_TYPE = 'telegram_story';
+const WEBPAGE_GIFT_TYPE = 'telegram_nft';
+const WEBPAGE_AUCTION_TYPE = 'telegram_auction';
+const WEBPAGE_AI_TONE_TYPE = 'telegram_aicomposetone';
 const STICKER_SIZE = 80;
 const EMOJI_SIZE = 38;
 
 type OwnProps = {
-  message: ApiMessage;
-  observeIntersectionForLoading?: ObserveFn;
-  observeIntersectionForPlaying?: ObserveFn;
+  messageWebPage: ApiMessageWebPage;
+  webPage: ApiWebPage;
+  message?: ApiMessage;
   noAvatars?: boolean;
   canAutoLoad?: boolean;
   canAutoPlay?: boolean;
-  inPreview?: boolean;
-  asForwarded?: boolean;
   isDownloading?: boolean;
   isProtected?: boolean;
   isConnected?: boolean;
   backgroundEmojiId?: string;
-  theme: ISettings['theme'];
+  theme: ThemeKey;
   story?: ApiTypeStory;
-  shouldWarnAboutSvg?: boolean;
+  shouldWarnAboutFiles?: boolean;
   autoLoadFileMaxSizeMb?: number;
+  lastPlaybackTimestamp?: number;
+  observeIntersectionForLoading?: ObserveFn;
+  observeIntersectionForPlaying?: ObserveFn;
   onAudioPlay?: NoneToVoidFunction;
   onMediaClick?: NoneToVoidFunction;
+  onDocumentClick?: NoneToVoidFunction;
   onCancelMediaTransfer?: NoneToVoidFunction;
   onContainerClick?: ((e: React.MouseEvent) => void);
-  isEditing?: boolean;
 };
 
-const WebPage: FC<OwnProps> = ({
+const WebPage = ({
+  messageWebPage,
+  webPage,
   message,
-  observeIntersectionForLoading,
-  observeIntersectionForPlaying,
   noAvatars,
   canAutoLoad,
   canAutoPlay,
-  inPreview,
-  asForwarded,
   isDownloading = false,
   isProtected,
   isConnected,
   story,
   theme,
   backgroundEmojiId,
-  shouldWarnAboutSvg,
+  shouldWarnAboutFiles,
   autoLoadFileMaxSizeMb,
+  lastPlaybackTimestamp,
+  observeIntersectionForLoading,
+  observeIntersectionForPlaying,
   onMediaClick,
+  onDocumentClick,
   onContainerClick,
   onAudioPlay,
   onCancelMediaTransfer,
-  isEditing,
-}) => {
-  const { openTelegramLink } = getActions();
-  const webPage = getMessageWebPage(message);
-  const { isMobile } = useAppLayout();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const stickersRef = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  const { openBrowserTab, openUrl, openTelegramLink } = getActions();
+  const stickersRef = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const handleMediaClick = useLastCallback(() => {
     onMediaClick!();
   });
+
   const handleContainerClick = useLastCallback((e: React.MouseEvent) => {
     onContainerClick?.(e);
   });
 
-  const handleQuickButtonClick = useLastCallback(() => {
-    if (!webPage) return;
-    openTelegramLink({
-      url: webPage.url,
-    });
-  });
+  const fullWebPage = webPage?.webpageType === 'full' ? webPage : undefined;
 
-  const { story: storyData, stickers } = webPage || {};
+  const { story: storyData, stickers } = fullWebPage || {};
+  const cachedPage = fullWebPage?.cachedPage;
 
   useEnsureStory(storyData?.peerId, storyData?.id, story);
 
   const hasCustomColor = stickers?.isWithTextColor || stickers?.documents?.[0]?.shouldUseTextColor;
-  const customColor = useDynamicColorListener(stickersRef, !hasCustomColor);
+  const customColor = useDynamicColorListener(stickersRef, undefined, !hasCustomColor);
 
-  if (!webPage) {
-    return undefined;
-  }
+  const linkTimestamp = useMemo(() => {
+    const parsedLink = webPage?.url && tryParseDeepLink(webPage?.url);
+    if (!parsedLink || !('timestamp' in parsedLink)) return undefined;
+    return parsedLink.timestamp;
+  }, [webPage?.url]);
+
+  const handleArticleClick = useLastCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    // The nested site-name `SafeLink` handles its own clicks (including modifier clicks)
+    if ((e.target as HTMLElement).closest('a')) return;
+
+    openUrl({
+      url: webPage.url!,
+      shouldSkipModal: messageWebPage.isSafe,
+      tryInstant: Boolean(cachedPage),
+      previewId: webPage.id,
+    });
+  });
+
+  const handleOpenTelegramLink = useLastCallback(() => {
+    openTelegramLink({
+      url: webPage.url!,
+    });
+  });
+
+  const handleQuickButtonClick = useLastCallback(() => {
+    if (cachedPage) {
+      openBrowserTab({ tab: { type: 'instantView', webPageId: webPage.id } });
+      return;
+    }
+
+    handleOpenTelegramLink();
+  });
+
+  if (webPage?.webpageType !== 'full') return undefined;
 
   const {
     siteName,
@@ -129,62 +161,77 @@ const WebPage: FC<OwnProps> = ({
     audio,
     type,
     document,
-    mediaSize,
   } = webPage;
+  const { mediaSize } = messageWebPage;
   const isStory = type === WEBPAGE_STORY_TYPE;
+  const isGift = type === WEBPAGE_GIFT_TYPE;
+  const isAuction = type === WEBPAGE_AUCTION_TYPE;
+  const isAiTone = type === WEBPAGE_AI_TONE_TYPE;
   const isExpiredStory = story && 'isDeleted' in story;
-  const quickButtonLangKey = !inPreview && !isExpiredStory ? getWebpageButtonText(type) : undefined;
+
+  const resultType = stickers?.isEmoji ? 'telegram_emojiset' : type;
+  const auctionEndDate = isAuction && webPage.auction ? webPage.auction.endDate : undefined;
+  const quickButtonLangKey = !isExpiredStory
+    ? getWebpageButtonLangKey(resultType, { auctionEndDate, cachedPage: fullWebPage?.cachedPage })
+    : undefined;
+  const quickButtonTitle = quickButtonLangKey && lang(quickButtonLangKey);
+  const quickButtonIcon = getWebpageButtonIcon(resultType, { cachedPage: fullWebPage?.cachedPage });
+
   const truncatedDescription = trimText(description, MAX_TEXT_LENGTH);
+  const aiToneEmojiId = isAiTone ? webPage.aiComposeToneEmojiId : undefined;
   const isArticle = Boolean(truncatedDescription || title || siteName);
-  let isSquarePhoto = Boolean(stickers);
+  let isSquarePhoto = Boolean(stickers) || Boolean(aiToneEmojiId);
   if (isArticle && webPage?.photo && !webPage.video && !webPage.document) {
-    const { width, height } = calculateMediaDimensions({
-      media: webPage.photo,
-      isOwn: message.isOutgoing,
-      isInWebPage: true,
-      asForwarded,
-      noAvatars,
-      isMobile,
-    });
-    isSquarePhoto = (width === height || mediaSize === 'small') && mediaSize !== 'large';
+    isSquarePhoto = getIsSmallPhoto(webPage, mediaSize);
   }
-  const isMediaInteractive = (photo || video) && onMediaClick && !isSquarePhoto;
+  const hasWideMedia = Boolean((photo || video) && !isSquarePhoto);
+  const isMediaInteractive = hasWideMedia && Boolean(onMediaClick);
 
   const className = buildClassName(
     'WebPage',
-    inPreview && 'in-preview',
-    !isEditing && inPreview && 'interactive',
     isSquarePhoto && 'with-square-photo',
-    !photo && !video && !inPreview && 'without-media',
+    !photo && !video && 'without-media',
     video && 'with-video',
     !isArticle && 'no-article',
     document && 'with-document',
-    quickButtonLangKey && 'with-quick-button',
+    quickButtonTitle && 'with-quick-button',
+    (isGift || isAuction) && 'with-gift',
+    isAiTone && 'WebPage--ai-tone',
   );
 
-  function renderQuickButton(langKey: string) {
+  function renderQuickButton() {
     return (
       <Button
         className="WebPage--quick-button"
         size="tiny"
         color="translucent"
         isRectangular
+        inline
+        noForcedUpperCase={!isAuction}
         onClick={handleQuickButtonClick}
       >
-        {lang(langKey)}
+        {quickButtonIcon && <Icon name={quickButtonIcon} className="in-text-icon" />}
+        {quickButtonTitle}
       </Button>
     );
   }
 
   return (
-    <div
-      ref={ref}
+    <PeerColorWrapper
       className={className}
       data-initial={(siteName || displayUrl)[0]}
+      data-testid="message-webpage"
       dir={lang.isRtl ? 'rtl' : 'auto'}
       onClick={handleContainerClick}
     >
-      <div className={buildClassName('WebPage--content', isStory && 'is-story')}>
+      <div className={buildClassName(
+        'WebPage--content',
+        hasWideMedia && 'has-adaptive-width',
+        hasWideMedia && 'with-wide-media',
+        isStory && 'is-story',
+        (isGift || isAuction) && 'is-gift',
+      )}
+      >
         {backgroundEmojiId && (
           <EmojiIconBackground
             emojiDocumentId={backgroundEmojiId}
@@ -194,16 +241,49 @@ const WebPage: FC<OwnProps> = ({
         {isStory && (
           <BaseStory story={story} isProtected={isProtected} isConnected={isConnected} isPreview />
         )}
-        {photo && !video && !document && (
+        {isGift && (
+          <WebPageUniqueGift
+            gift={webPage.gift!}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+            onClick={handleOpenTelegramLink}
+          />
+        )}
+        {isAuction && webPage.auction && (
+          <WebPageStarGiftAuction
+            auction={webPage.auction}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+            onClick={handleOpenTelegramLink}
+          />
+        )}
+        {isArticle && (
+          <div
+            className={buildClassName('WebPage-text', 'WebPage-text_interactive')}
+            onClick={handleArticleClick}
+          >
+            <SafeLink
+              className="site-name"
+              url={url}
+              text={siteName || displayUrl}
+              shouldSkipModal={messageWebPage.isSafe}
+              tryInstantView={Boolean(cachedPage)}
+              previewId={webPage.id}
+            />
+            {title && (
+              <p className="site-title">{renderText(title)}</p>
+            )}
+            {truncatedDescription && !isGift && !isAuction && (
+              <p className="site-description">{renderText(truncatedDescription, ['emoji', 'br'])}</p>
+            )}
+          </div>
+        )}
+        {photo && !isGift && !isAuction && !video && (
           <Photo
             photo={photo}
-            isOwn={message.isOutgoing}
-            isInWebPage
             observeIntersection={observeIntersectionForLoading}
-            noAvatars={noAvatars}
             canAutoLoad={canAutoLoad}
             size={isSquarePhoto ? 'pictogram' : 'inline'}
-            asForwarded={asForwarded}
             nonInteractive={!isMediaInteractive}
             isDownloading={isDownloading}
             isProtected={isProtected}
@@ -212,57 +292,44 @@ const WebPage: FC<OwnProps> = ({
             onCancelUpload={onCancelMediaTransfer}
           />
         )}
-        {isArticle && (
-          <div className="WebPage-text">
-            <SafeLink className="site-name" url={url} text={siteName || displayUrl} />
-            {!inPreview && title && (
-              <p className="site-title">{renderText(title)}</p>
-            )}
-            {truncatedDescription && (
-              <p className="site-description">{renderText(truncatedDescription, ['emoji', 'br'])}</p>
-            )}
-          </div>
-        )}
-        {!inPreview && video && (
+        {video && (
           <Video
             video={video}
-            isOwn={message.isOutgoing}
-            isInWebPage
-            observeIntersectionForLoading={observeIntersectionForLoading!}
-            noAvatars={noAvatars}
+            observeIntersectionForLoading={observeIntersectionForLoading}
             canAutoLoad={canAutoLoad}
             canAutoPlay={canAutoPlay}
-            asForwarded={asForwarded}
             isDownloading={isDownloading}
             isProtected={isProtected}
+            lastPlaybackTimestamp={lastPlaybackTimestamp || linkTimestamp}
             onClick={isMediaInteractive ? handleMediaClick : undefined}
             onCancelUpload={onCancelMediaTransfer}
           />
         )}
-        {!inPreview && audio && (
+        {audio && (
           <Audio
             theme={theme}
-            message={message}
-            origin={AudioOrigin.Inline}
+            message={message!}
+            variant="inline"
+            noPlaylist
             noAvatars={noAvatars}
             isDownloading={isDownloading}
             onPlay={onAudioPlay}
             onCancelUpload={onCancelMediaTransfer}
           />
         )}
-        {!inPreview && document && (
+        {document && !photo && (
           <Document
             document={document}
             message={message}
             observeIntersection={observeIntersectionForLoading}
             autoLoadFileMaxSizeMb={autoLoadFileMaxSizeMb}
-            onMediaClick={handleMediaClick}
+            onMediaClick={onDocumentClick}
             onCancelUpload={onCancelMediaTransfer}
             isDownloading={isDownloading}
-            shouldWarnAboutSvg={shouldWarnAboutSvg}
+            shouldWarnAboutFiles={shouldWarnAboutFiles}
           />
         )}
-        {!inPreview && stickers && (
+        {stickers && (
           <div
             ref={stickersRef}
             className={buildClassName(
@@ -284,16 +351,26 @@ const WebPage: FC<OwnProps> = ({
             ))}
           </div>
         )}
-        {inPreview && displayUrl && !isArticle && (
-          <div className="WebPage-text">
-            <p className="site-name">{displayUrl}</p>
-            <p className="site-description">{lang('Chat.Empty.LinkPreview')}</p>
+        {aiToneEmojiId && (
+          <div className="media-inner square-image WebPage--ai-tone-emoji">
+            <CustomEmoji documentId={aiToneEmojiId} size={STICKER_SIZE} />
           </div>
         )}
       </div>
-      {quickButtonLangKey && renderQuickButton(quickButtonLangKey)}
-    </div>
+      {quickButtonTitle && renderQuickButton()}
+    </PeerColorWrapper>
   );
 };
+
+function getIsSmallPhoto(webPage: ApiWebPageFull, mediaSize?: WebPageMediaSize) {
+  if (!webPage?.photo) return false;
+  if (mediaSize === 'small') return true;
+  if (mediaSize === 'large') return false;
+
+  const { width, height } = getPhotoFullDimensions(webPage.photo) || {};
+  if (!width || !height) return false;
+
+  return width === height && !webPage.hasLargeMedia;
+}
 
 export default memo(WebPage);

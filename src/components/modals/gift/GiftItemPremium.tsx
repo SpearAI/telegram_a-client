@@ -1,4 +1,4 @@
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
 import type {
@@ -10,7 +10,9 @@ import {
   selectCanPlayAnimatedEmojis,
   selectGiftStickerForDuration,
 } from '../../../global/selectors';
+import { getDays, MONTH } from '../../../util/dates/units';
 import { formatCurrencyAsString } from '../../../util/formatCurrency';
+import { formatStarsAsIcon } from '../../../util/localization/format';
 
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
@@ -23,6 +25,7 @@ import styles from './GiftItem.module.scss';
 
 export type OwnProps = {
   option: ApiPremiumGiftCodeOption;
+  optionByStars?: ApiPremiumGiftCodeOption;
   baseMonthAmount?: number;
   onClick: (gift: ApiPremiumGiftCodeOption) => void;
 };
@@ -35,7 +38,7 @@ export type StateProps = {
 const GIFT_STICKER_SIZE = 86;
 
 function GiftItemPremium({
-  sticker, canPlayAnimatedEmojis, baseMonthAmount, option, onClick,
+  sticker, canPlayAnimatedEmojis, baseMonthAmount, option, optionByStars, onClick,
 }: OwnProps & StateProps) {
   const {
     months, amount, currency,
@@ -81,19 +84,26 @@ function GiftItemPremium({
       <div className={styles.description}>
         {lang('PremiumGiftDescription')}
       </div>
-      <Button className={styles.buy} nonInteractive size="tiny" pill fluid>
+      <Button className={styles.buy} color="adaptive" nonInteractive size="tiny" pill fluid>
         {formatCurrencyAsString(amount, currency)}
       </Button>
+      {optionByStars && (
+        <div className={styles.starsPriceBlock}>
+          {lang('GiftPremiumStarsPrice', {
+            stars: (formatStarsAsIcon(lang, optionByStars.amount)),
+          }, { withNodes: true, withMarkdown: true })}
+        </div>
+      )}
       {Boolean(discount) && (
-        <GiftRibbon color="red" text={lang('GiftDiscount', { percent: discount })} />
+        <GiftRibbon color="purple" text={lang('GiftDiscount', { percent: discount })} />
       )}
     </div>
   );
 }
 
 export default memo(withGlobal<OwnProps>(
-  (global, { option }): StateProps => {
-    const sticker = selectGiftStickerForDuration(global, option.months);
+  (global, { option }): Complete<StateProps> => {
+    const sticker = selectGiftStickerForDuration(global, getDays(option.months * MONTH));
     const canPlayAnimatedEmojis = selectCanPlayAnimatedEmojis(global);
 
     return {

@@ -1,32 +1,53 @@
+import { SVG_NAMESPACE } from '../config';
+import { requestMutation } from '../lib/fasterdom/fasterdom';
+import jsxToHtml from './element/jsxToHtml';
 import generateUniqueId from './generateUniqueId';
 
-export const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const DEFINITION_MAP = new WeakMap<Document, Map<string, Element>>();
+const DEFS_BY_DOCUMENT = new WeakMap<Document, SVGElement>();
 
-const CONTAINER = document.createElementNS(SVG_NAMESPACE, 'svg');
-CONTAINER.setAttribute('width', '0');
-CONTAINER.setAttribute('height', '0');
-CONTAINER.setAttribute('viewBox', '0 0 1 1');
-CONTAINER.classList.add('svg-definitions');
-document.body.appendChild(CONTAINER);
+function init(targetDocument: Document) {
+  const existingDefs = DEFS_BY_DOCUMENT.get(targetDocument);
+  if (existingDefs) return existingDefs;
 
-const DEFS = document.createElementNS(SVG_NAMESPACE, 'defs');
-CONTAINER.appendChild(DEFS);
+  const container = targetDocument.createElementNS(SVG_NAMESPACE, 'svg');
+  container.setAttribute('width', '0');
+  container.setAttribute('height', '0');
+  container.setAttribute('viewBox', '0 0 1 1');
+  container.classList.add('svg-definitions');
+  targetDocument.body.appendChild(container);
 
-const DEFINITION_MAP = new Map<string, SVGElement>();
+  const defs = targetDocument.createElementNS(SVG_NAMESPACE, 'defs');
+  container.appendChild(defs);
+  DEFS_BY_DOCUMENT.set(targetDocument, defs);
+  return defs;
+}
 
-export function addSvgDefinition(element: SVGElement, id?: string) {
+function appendElement(element: Element, targetDocument: Document) {
+  requestMutation(() => {
+    init(targetDocument).appendChild(element);
+  });
+}
+
+export function addSvgDefinition(element: React.JSX.Element, id?: string, targetDocument = document) {
   id ??= generateUniqueId();
-  element.id = id;
+  element.props.id = id;
 
-  DEFS.appendChild(element);
-  DEFINITION_MAP.set(element.id, element);
+  const htmlElement = jsxToHtml(element)[0];
+  const definitions = DEFINITION_MAP.get(targetDocument) || new Map<string, Element>();
+  DEFINITION_MAP.set(targetDocument, definitions);
+  definitions.set(element.props.id, htmlElement);
+  appendElement(htmlElement, targetDocument);
   return id;
 }
 
-export function removeSvgDefinition(id: string) {
-  const element = DEFINITION_MAP.get(id);
+export function removeSvgDefinition(id: string, targetDocument = document) {
+  const definitions = DEFINITION_MAP.get(targetDocument);
+  const element = definitions?.get(id);
   if (element) {
-    element.remove();
-    DEFINITION_MAP.delete(id);
+    requestMutation(() => {
+      element.remove();
+    });
+    definitions!.delete(id);
   }
 }

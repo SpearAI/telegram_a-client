@@ -1,93 +1,100 @@
+@use "../../styles/mixins";
+
 .ListItem {
   position: relative;
 
   body.is-ios &,
   body.is-android & {
-    &::after {
-      content: "";
-      position: absolute;
-      bottom: 0;
-      left: 4.5rem;
-      right: 0;
-      height: 0.0625rem;
-      /* stylelint-disable-next-line plugin/whole-pixel */
-      box-shadow: inset 0 -0.03125rem 0 0 var(--color-dividers);
+    @include mixins.list-row-divider(calc(4.5rem + var(--divider-shift, 0rem)));
+
+    // Rows with an icon start their text 1rem closer to the edge, and the divider follows the text
+    &:has(> .ListItem-button > .ListItem-main-icon-slot, > .ListItem-button > .ListItem-main-icon) {
+      --divider-shift: -1rem;
     }
 
+    // Selected items and the item above the selected one have no divider
     &.selected::after,
-    &:last-of-type::after {
-      display: none;
-    }
-
-    // Conceal above item divider
-    &.selected::before {
-      content: "";
-      position: absolute;
-      top: -0.0625rem;
-      left: 4.5rem;
-      right: 0;
-      height: 0.0625rem;
-      /* stylelint-disable-next-line plugin/whole-pixel */
-      box-shadow: inset 0 -0.03125rem 0 0 var(--color-background);
-    }
-
-    &:last-of-type::after {
+    &:has(+ .selected)::after {
       display: none;
     }
 
     &.small-icon::after {
-      left: 3.875rem;
+      inset-inline-start: calc(3.875rem + var(--divider-shift, 0rem));
     }
 
     &.smaller-icon::after {
-      left: 3.25rem;
+      inset-inline-start: calc(3.25rem + var(--divider-shift, 0rem));
+    }
+
+    &.narrow::after {
+      inset-inline-start: calc(4.1875rem + var(--divider-shift, 0rem));
     }
 
     &.no-icon::after {
-      left: 0;
+      inset-inline-start: 1rem;
     }
   }
 
-  body.is-android &::after {
-    /* stylelint-disable-next-line plugin/whole-pixel */
-    box-shadow: inset 0 -0.03125rem 0 0 var(--color-dividers-android);
+  body.is-android & {
+    @include mixins.list-row-divider-android-color;
   }
 
   .ListItem-button {
-    width: 100%;
-    height: 100%;
-    background-color: var(--background-color);
-    border: none !important;
-    box-shadow: none !important;
-    outline: none !important;
+    --ripple-color: rgba(0, 0, 0, 0.08);
+
+    position: relative;
+
+    overflow: hidden;
     display: flex;
     align-items: center;
-    padding: 1rem 0.8125rem;
-    position: relative;
-    overflow: hidden;
-    white-space: nowrap;
+
+    min-height: 3.25rem;
+    padding: 0 1rem;
+    border: none !important;
+    border-radius: var(--border-radius-list-item);
+
     color: var(--color-text);
-    border-radius: var(--border-radius-default);
-    --ripple-color: rgba(0, 0, 0, 0.08);
     text-decoration: none;
+    white-space: nowrap;
+
+    background-color: var(--background-color);
+    outline: none !important;
+    box-shadow: none !important;
+
+    corner-shape: squircle;
 
     body.is-ios &,
     body.is-android & {
       border-radius: 0;
     }
 
+    &:where(:has(> .ListItem-main-icon-slot, > .ListItem-main-icon)) {
+      padding-inline-start: 0.75rem;
+    }
+
+    // Up to the height of a two-line row the icon is centered, in a taller row it stays at the top
+    > .ListItem-main-icon-slot {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      align-self: stretch;
+
+      max-height: 4rem;
+    }
+
+    > .ListItem-main-icon,
+    > :where(.ListItem-main-icon-slot) > .ListItem-main-icon {
+      margin-inline-end: 1rem;
+      font-size: 1.5rem;
+    }
+
+    > .Switcher,
+    > .Switch {
+      margin-inline-start: auto;
+    }
+
     @media (max-width: 600px) {
       border-radius: 0;
-    }
-
-    > .ListItem-main-icon {
-      font-size: 1.5rem;
-      margin-inline-end: 1.8125rem;
-      color: var(--color-text-secondary);
-    }
-
-    > .Switcher {
-      margin-left: auto;
     }
   }
 
@@ -97,25 +104,18 @@
     }
   }
 
-  .title, .subtitle {
-    line-height: 1.5rem;
-  }
-
-  .user-status,
-  .group-status,
   .title,
   .other-usernames,
   .subtitle {
-    text-align: initial;
     unicode-bidi: plaintext;
+    text-align: initial;
     text-overflow: ellipsis;
-    overflow: hidden;
   }
 
   .other-usernames {
     display: block;
-    white-space: normal;
     line-height: 1.25rem;
+    white-space: normal;
   }
 
   .username-link {
@@ -124,12 +124,13 @@
   }
 
   &.multiline {
-    .ListItem-button > .ListItem-main-icon {
+    .ListItem-button > .ListItem-main-icon,
+    .ListItem-button > :where(.ListItem-main-icon-slot) > .ListItem-main-icon {
       position: relative;
     }
   }
 
-  &.disabled:not(.click-allowed) {
+  &.disabled {
     pointer-events: none;
   }
 
@@ -160,30 +161,8 @@
     }
   }
 
-  @media (min-width: 600px) {
-    &:not(.has-ripple):not(.is-static),
-    body.no-page-transitions & {
-      .ListItem-button:active {
-        --background-color: var(--color-item-active) !important;
-      }
-    }
-  }
-
   &.has-menu-open .ListItem-button {
     --background-color: var(--color-chat-hover);
-  }
-
-  &.narrow {
-    margin-bottom: 0.75rem;
-
-    .ListItem-button {
-      padding: 0.5rem 1rem;
-      min-height: 3rem;
-    }
-
-    .ListItem-main-icon {
-      margin-inline-end: 1.75rem;
-    }
   }
 
   &.inactive {
@@ -194,16 +173,6 @@
     --background-color: var(--color-chat-hover);
   }
 
-  &.destructive {
-    .ListItem-button {
-      color: var(--color-error);
-
-      .ListItem-main-icon {
-        color: inherit;
-      }
-    }
-  }
-
   &-context-menu {
     position: absolute;
 
@@ -211,8 +180,8 @@
       width: auto;
 
       .MenuItem button {
-        padding-left: 1rem !important;
         padding-right: 2rem !important;
+        padding-left: 1rem !important;
       }
     }
   }
@@ -238,26 +207,27 @@
     }
 
     .Avatar {
-      margin-right: 0.5rem;
+      margin-inline-end: 0.5rem;
     }
 
     .info {
       flex: 1;
-      overflow: hidden;
+      min-width: 0;
     }
 
     .info-name-title {
       display: flex;
       align-items: center;
+      justify-content: space-between;
     }
 
     .info-row,
     .title,
     .subtitle {
-      overflow: hidden;
       display: flex;
-      justify-content: flex-start;
       align-items: center;
+      justify-content: flex-start;
+      min-width: 0;
     }
 
     .separator {
@@ -269,12 +239,14 @@
     .last-message,
     .status,
     .typing-status {
-      font-size: 1rem;
-      margin: 0;
       overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
+
+      margin: 0;
+
+      font-size: 1rem;
       text-align: initial;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     h3,
@@ -285,13 +257,13 @@
 
     .title {
       h3 {
-        font-weight: 500;
+        font-weight: var(--font-weight-semibold);
       }
     }
 
     .status-icon {
-      vertical-align: text-bottom;
       margin-inline-end: 0.125rem;
+      vertical-align: text-bottom;
     }
 
     .contact-phone,
@@ -303,9 +275,9 @@
 
     .ChatInfo {
       display: flex;
-      align-items: center;
       flex: 1;
-      overflow: hidden;
+      align-items: center;
+      min-width: 0;
 
       .info {
         display: flex;
@@ -314,36 +286,35 @@
       }
 
       .custom-title {
+        overflow: hidden;
+        flex-shrink: 0;
+
+        margin-inline-start: auto;
         padding-inline-start: 1rem;
+
         font-size: 0.875rem;
         color: var(--color-text-secondary);
-        overflow: hidden;
-        white-space: nowrap;
         text-overflow: ellipsis;
-        margin-inline-start: auto;
-        flex-shrink: 0;
+        white-space: nowrap;
+      }
+
+      .status {
+        color: var(--color-text-secondary);
+        &.online {
+          color: var(--color-primary);
+        }
       }
 
       .status,
       .typing-status {
+        display: inline-block;
         font-size: 0.875rem;
         line-height: 1.25rem;
-        color: var(--color-text-secondary);
-        display: inline-block;
-
-        &.online {
-          color: var(--color-primary);
-        }
 
         &[dir="rtl"],
         &[dir="auto"] {
-          text-align: initial;
           width: 100%;
-        }
-
-        .group-status:only-child,
-        .user-status:only-child {
-          display: flow-root;
+          text-align: initial;
         }
       }
     }
@@ -354,8 +325,8 @@
     .last-message,
     .status,
     .typing-status {
-      text-align: initial;
       unicode-bidi: plaintext;
+      text-align: initial;
     }
 
     .last-message,
@@ -368,68 +339,17 @@
     }
 
     &[dir="rtl"] {
-      .ListItem-button {
-        padding: 0.5625rem 0.5625rem 0.5625rem 0.6875rem;
-      }
-
-      .Avatar {
-        margin-left: 0.5rem;
-        margin-right: 0;
-      }
-
       .info > .status {
         width: 100%;
       }
     }
   }
 
-  &.picker-list-item {
-    margin: 0;
-
-    .ListItem-button {
-      padding-left: 0;
-      display: flex;
-      align-items: center;
-    }
-
-    .Avatar {
-      width: 3rem;
-      height: 3rem;
-    }
-
-    .Checkbox {
-      flex-shrink: 0;
-      height: 1.5rem;
-      margin: 0;
-      padding-left: 4rem;
-    }
-
-    .withSubLabel {
-      height: 2.5rem;
-    }
-
-    &[dir="rtl"] {
-      .Checkbox {
-        padding-left: 0;
-        padding-right: 4rem;
-      }
-    }
-  }
-
-  &.chat-item {
-    .ListItem-button {
-      padding: 0.5rem;
-    }
-
-    .Checkbox {
-      padding-left: 3rem;
-    }
-  }
-
   .multiline-item {
-    flex-grow: 1;
-    white-space: initial;
     overflow: hidden;
+    flex-grow: 1;
+    padding: 0.75rem 0 0.875rem 0;
+    white-space: initial;
 
     .word-break {
       overflow-wrap: break-word;
@@ -446,29 +366,31 @@
     }
 
     .title {
-      line-height: 1.25rem;
       overflow: hidden;
+      line-height: 1.25rem;
       text-overflow: ellipsis;
     }
 
     .subtitle {
+      margin-top: 0.125rem;
       font-size: 0.875rem;
-      line-height: 1.5rem;
+      line-height: 1rem;
       color: var(--color-text-secondary);
+    }
+  }
 
-      & + .subtitle {
-        margin-top: -0.25rem;
-      }
-
-      &.black {
-        color: var(--color-text);
+  @media (min-width: 600px) {
+    &:not(.has-ripple):not(.is-static),
+    body.no-page-transitions & {
+      .ListItem-button:active {
+        --background-color: var(--color-item-active) !important;
       }
     }
   }
 }
 
 .list-item-ellipsis {
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }

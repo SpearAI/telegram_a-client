@@ -1,19 +1,18 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useRef, useState,
 } from '../../../../lib/teact/teact';
 import { withGlobal } from '../../../../global';
 
 import type { ApiSticker } from '../../../../api/types';
 
-import { selectAnimatedEmoji } from '../../../../global/selectors';
-import { IS_TOUCH_ENV } from '../../../../util/windowEnvironment';
+import { selectAnimatedEmoji, selectTabState } from '../../../../global/selectors';
+import { IS_TOUCH_ENV } from '../../../../util/browser/windowEnvironment';
 
-import useAppLayout from '../../../../hooks/useAppLayout';
 import useHistoryBack from '../../../../hooks/useHistoryBack';
-import useOldLang from '../../../../hooks/useOldLang';
+import useLang from '../../../../hooks/useLang';
 
 import AnimatedIconFromSticker from '../../../common/AnimatedIconFromSticker';
+import Island from '../../../gili/layout/Island';
 import InputText from '../../../ui/InputText';
 import Loading from '../../../ui/Loading';
 
@@ -27,13 +26,14 @@ type OwnProps = {
 };
 
 type StateProps = {
-  animatedEmoji: ApiSticker;
-  codeLength: number;
+  animatedEmoji?: ApiSticker;
+  codeLength?: number;
+  recoveryEmail?: string;
 };
 
 const ICON_SIZE = 160;
 
-const SettingsTwoFaEmailCode: FC<OwnProps & StateProps> = ({
+const SettingsTwoFaEmailCode = ({
   animatedEmoji,
   codeLength,
   isLoading,
@@ -42,23 +42,19 @@ const SettingsTwoFaEmailCode: FC<OwnProps & StateProps> = ({
   onSubmit,
   isActive,
   onReset,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLInputElement>(null);
-  const { isMobile } = useAppLayout();
-  const focusDelayTimeoutMs = isMobile ? 550 : 400;
+  recoveryEmail,
+}: OwnProps & StateProps) => {
+  const inputRef = useRef<HTMLInputElement>();
 
   const [value, setValue] = useState<string>('');
 
   useEffect(() => {
-    if (!IS_TOUCH_ENV) {
-      setTimeout(() => {
-        inputRef.current!.focus();
-      }, focusDelayTimeoutMs);
+    if (!IS_TOUCH_ENV && isActive) {
+      inputRef.current!.focus();
     }
-  }, [focusDelayTimeoutMs]);
+  }, [isActive]);
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -84,9 +80,14 @@ const SettingsTwoFaEmailCode: FC<OwnProps & StateProps> = ({
     <div className="settings-content two-fa custom-scroll">
       <div className="settings-content-header no-border">
         <AnimatedIconFromSticker sticker={animatedEmoji} size={ICON_SIZE} className="settings-content-icon" />
+        {recoveryEmail && (
+          <p className="settings-item-description mb-3" dir="auto">
+            {lang('TwoStepAuthConfirmEmailDescription', { recoveryEmail })}
+          </p>
+        )}
       </div>
 
-      <div className="settings-item pt-0">
+      <Island>
         <InputText
           value={value}
           ref={inputRef}
@@ -96,14 +97,18 @@ const SettingsTwoFaEmailCode: FC<OwnProps & StateProps> = ({
           onChange={handleInputChange}
         />
         {isLoading && <Loading />}
-      </div>
+      </Island>
     </div>
   );
 };
 
-export default memo(withGlobal<OwnProps>((global) => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
+  const tabState = selectTabState(global);
+  const recoveryEmail = tabState.recoveryEmail;
+
   return {
     animatedEmoji: selectAnimatedEmoji(global, '💌'),
     codeLength: global.twoFaSettings.waitingEmailCodeLength,
+    recoveryEmail,
   };
 })(SettingsTwoFaEmailCode));

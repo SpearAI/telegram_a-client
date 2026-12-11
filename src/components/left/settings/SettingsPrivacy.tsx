@@ -1,23 +1,31 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useEffect } from '../../../lib/teact/teact';
+import { memo, useEffect, useMemo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
+import type { ApiPrivacySettings } from '../../../api/types';
 import type { GlobalState } from '../../../global/types';
-import type { ApiPrivacySettings } from '../../../types';
 import { SettingsScreens } from '../../../types';
 
-import { selectCanSetPasscode, selectIsCurrentUserPremium } from '../../../global/selectors';
+import { ACCOUNT_TTL_OPTIONS } from '../../../config';
+import {
+  selectCanSetPasscode, selectIsCurrentUserFrozen,
+  selectIsCurrentUserPremium,
+} from '../../../global/selectors';
+import { selectSharedSettings } from '../../../global/selectors/sharedState';
+import { formatCountdown } from '../../../util/dates/duration';
+import { getClosestEntry } from '../../../util/getClosestEntry';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
 import StarIcon from '../../common/icons/StarIcon';
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import Button from '../../ui/Button';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 
 type OwnProps = {
   isActive?: boolean;
-  onScreenSelect: (screen: SettingsScreens) => void;
   onReset: () => void;
 };
 
@@ -33,86 +41,155 @@ type StateProps = {
   canDisplayAutoarchiveSetting: boolean;
   shouldArchiveAndMuteNewNonContact?: boolean;
   shouldNewNonContactPeersRequirePremium?: boolean;
+  shouldChargeForMessages: boolean;
   canDisplayChatInTitle?: boolean;
+  isCurrentUserFrozen?: boolean;
+  needAgeVideoVerification?: boolean;
   privacy: GlobalState['settings']['privacy'];
+  accountDaysTtl?: number;
+  defaultHistoryTtl?: number;
+  passkeyCount?: number;
+  arePasskeysAvailable?: boolean;
 };
 
-const SettingsPrivacy: FC<OwnProps & StateProps> = ({
+const DAYS_PER_MONTH = 30;
+
+const SettingsPrivacy = ({
   isActive,
   isCurrentUserPremium,
   hasPassword,
   hasPasscode,
   blockedCount,
   webAuthCount,
+  passkeyCount,
+  arePasskeysAvailable,
   isSensitiveEnabled,
   canChangeSensitive,
   canDisplayAutoarchiveSetting,
   shouldArchiveAndMuteNewNonContact,
   shouldNewNonContactPeersRequirePremium,
+  shouldChargeForMessages,
   canDisplayChatInTitle,
   canSetPasscode,
+  needAgeVideoVerification,
   privacy,
-  onScreenSelect,
+  isCurrentUserFrozen,
+  accountDaysTtl,
+  defaultHistoryTtl,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const {
+    openDeleteAccountModal,
     loadPrivacySettings,
     loadBlockedUsers,
-    loadContentSettings,
     updateContentSettings,
+    loadDefaultHistoryTtl,
     loadGlobalPrivacySettings,
     updateGlobalPrivacySettings,
     loadWebAuthorizations,
-    setSettingOption,
+    setSharedSettingOption,
+    openSettingsScreen,
+    loadAccountDaysTtl,
+    openAgeVerificationModal,
+    loadPasskeys,
+    openPasskeyModal,
   } = getActions();
 
   useEffect(() => {
-    loadBlockedUsers();
-    loadPrivacySettings();
-    loadContentSettings();
-    loadWebAuthorizations();
-  }, []);
+    if (!isCurrentUserFrozen) {
+      loadBlockedUsers();
+      loadPrivacySettings({});
+      loadWebAuthorizations();
+      loadPasskeys();
+    }
+  }, [isCurrentUserFrozen]);
 
   useEffect(() => {
-    if (isActive) {
+    if (isActive && !isCurrentUserFrozen) {
+      loadDefaultHistoryTtl();
       loadGlobalPrivacySettings();
+      loadAccountDaysTtl();
     }
-  }, [isActive, loadGlobalPrivacySettings]);
+  }, [isActive, isCurrentUserFrozen]);
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const defaultHistoryTtlText = defaultHistoryTtl === undefined
+    ? lang('Loading')
+    : defaultHistoryTtl === 0
+      ? lang('SettingsItemPrivacyOff')
+      : formatCountdown(lang, defaultHistoryTtl);
 
   useHistoryBack({
     isActive,
     onBack: onReset,
   });
 
-  const handleArchiveAndMuteChange = useCallback((isEnabled: boolean) => {
+  const handleArchiveAndMuteChange = useLastCallback((isEnabled: boolean) => {
     updateGlobalPrivacySettings({
       shouldArchiveAndMuteNewNonContact: isEnabled,
     });
-  }, [updateGlobalPrivacySettings]);
+  });
 
-  const handleChatInTitleChange = useCallback((isChecked: boolean) => {
-    setSettingOption({
+  const handleChatInTitleChange = useLastCallback((isChecked: boolean) => {
+    setSharedSettingOption({
       canDisplayChatInTitle: isChecked,
     });
-  }, []);
+  });
 
-  const handleUpdateContentSettings = useCallback((isChecked: boolean) => {
-    updateContentSettings(isChecked);
-  }, [updateContentSettings]);
+  const handleUpdateContentSettings = useLastCallback((isChecked: boolean) => {
+    updateContentSettings({ isSensitiveEnabled: isChecked });
+  });
+
+  const handleAgeVerification = useLastCallback(() => {
+    openAgeVerificationModal();
+  });
+
+  const handleOpenDeleteAccountModal = useLastCallback(() => {
+    if (!accountDaysTtl) return;
+    openDeleteAccountModal({ days: accountDaysTtl });
+  });
+
+  const handleOpenPasskeys = useLastCallback(() => {
+    if (!arePasskeysAvailable || passkeyCount === undefined) return;
+    if (passkeyCount === 0) {
+      openPasskeyModal();
+      return;
+    }
+
+    openSettingsScreen({ screen: SettingsScreens.Passkeys });
+  });
+
+  const handleOpenAutoDeleteMessages = useLastCallback(() => {
+    if (defaultHistoryTtl === undefined) return;
+
+    openSettingsScreen({ screen: SettingsScreens.AutoDeleteMessages });
+  });
+
+  const dayOption = useMemo(() => {
+    if (!accountDaysTtl) return undefined;
+    return getClosestEntry(ACCOUNT_TTL_OPTIONS, accountDaysTtl / DAYS_PER_MONTH).toString();
+  }, [accountDaysTtl]);
 
   function getVisibilityValue(setting?: ApiPrivacySettings) {
     if (!setting) return lang('Loading');
 
-    const { visibility, shouldAllowPremium } = setting;
+    const { visibility, shouldAllowPremium, botsPrivacy } = setting;
+
+    const isAllowBots = botsPrivacy === 'allow';
+    const isVisibilityEverybody = visibility === 'everybody';
+    const shouldShowBotsString = isAllowBots && !isVisibilityEverybody;
+
     const blockCount = setting.blockChatIds.length + setting.blockUserIds.length;
     const allowCount = setting.allowChatIds.length + setting.allowUserIds.length;
     const total = [];
     if (blockCount) total.push(`-${blockCount}`);
-    if (allowCount) total.push(`+${allowCount}`);
+    if (allowCount && !isVisibilityEverybody) total.push(`+${allowCount}`);
 
-    const exceptionString = total.length ? `(${total.join(',')})` : '';
+    const botPrivacyString = shouldShowBotsString ? lang('PrivacyValueBots') : '';
+    const totalString = lang.conjunction(total);
+
+    const exceptionString = [botPrivacyString, totalString].filter(Boolean).join(' ');
+    if (shouldShowBotsString && !isVisibilityEverybody) return exceptionString;
 
     if (shouldAllowPremium) {
       return lang(exceptionString ? 'ContactsAndPremium' : 'PrivacyPremium');
@@ -134,253 +211,247 @@ const SettingsPrivacy: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="settings-content custom-scroll">
-      <div className="settings-item pt-3">
-        <ListItem
-          icon="delete-user"
-          narrow
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyBlockedUsers)}
-        >
-          {lang('BlockedUsers')}
-          <span className="settings-item__current-value">{blockedCount || ''}</span>
-        </ListItem>
+      <Island>
+        <Row
+          before={<RowIcon name="block-filled" color="red" />}
+          title={lang('BlockedUsers')}
+          after={blockedCount || undefined}
+          afterClassName="settings-item__current-value"
+          dividerInset={RowDividerInset.IconCompact}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyBlockedUsers })}
+        />
         {canSetPasscode && (
-          <ListItem
-            icon="key"
-            narrow
-            // eslint-disable-next-line react/jsx-no-bind
-            onClick={() => onScreenSelect(
-              hasPasscode ? SettingsScreens.PasscodeEnabled : SettingsScreens.PasscodeDisabled,
-            )}
-          >
-            <div className="multiline-menu-item">
-              <span className="title">{lang('Passcode')}</span>
-              <span className="subtitle" dir="auto">
-                {lang(hasPasscode ? 'PasswordOn' : 'PasswordOff')}
-              </span>
-            </div>
-          </ListItem>
+          <Row
+            before={<RowIcon name="lock-filled" color="blue" />}
+            title={lang('Passcode')}
+            subtitle={lang(hasPasscode ? 'SettingsItemPrivacyOn' : 'SettingsItemPrivacyOff')}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={() => openSettingsScreen({
+              screen: hasPasscode ? SettingsScreens.PasscodeEnabled : SettingsScreens.PasscodeDisabled,
+            })}
+          />
         )}
-        <ListItem
-          icon="lock"
-          narrow
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(
-            hasPassword ? SettingsScreens.TwoFaEnabled : SettingsScreens.TwoFaDisabled,
-          )}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('TwoStepVerification')}</span>
-            <span className="subtitle" dir="auto">
-              {lang(hasPassword ? 'PasswordOn' : 'PasswordOff')}
-            </span>
-          </div>
-        </ListItem>
+        <Row
+          before={<RowIcon name="2fa-filled" color="green" />}
+          title={lang('TwoStepVerification')}
+          subtitle={lang(hasPassword ? 'SettingsItemPrivacyOn' : 'SettingsItemPrivacyOff')}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.IconCompact}
+          onClick={() => openSettingsScreen({
+            screen: hasPassword ? SettingsScreens.TwoFaEnabled : SettingsScreens.TwoFaDisabled,
+          })}
+        />
+        {arePasskeysAvailable && (
+          <Row
+            before={<RowIcon name="key-filled" color="gray" />}
+            title={lang('SettingsItemPrivacyPasskeys')}
+            subtitle={lang(passkeyCount === undefined ? 'Loading'
+              : passkeyCount > 0 ? 'SettingsItemPrivacyOn' : 'SettingsItemPrivacyOff')}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={handleOpenPasskeys}
+          />
+        )}
         {webAuthCount > 0 && (
-          <ListItem
-            icon="web"
-            narrow
-            // eslint-disable-next-line react/jsx-no-bind
-            onClick={() => onScreenSelect(SettingsScreens.ActiveWebsites)}
-          >
-            {lang('PrivacySettings.WebSessions')}
-            <span className="settings-item__current-value">{webAuthCount}</span>
-          </ListItem>
+          <Row
+            before={<RowIcon name="web-filled" color="purple" />}
+            title={lang('PrivacySettingsWebSessions')}
+            after={webAuthCount}
+            afterClassName="settings-item__current-value"
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={() => openSettingsScreen({ screen: SettingsScreens.ActiveWebsites })}
+          />
         )}
-      </div>
+        {!isCurrentUserFrozen && (
+          <Row
+            before={<RowIcon name="timer-filled" color="orange" />}
+            title={lang('AutoDeleteMessages')}
+            subtitle={defaultHistoryTtlText}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconCompact}
+            disabled={defaultHistoryTtl === undefined}
+            onClick={handleOpenAutoDeleteMessages}
+          />
+        )}
+      </Island>
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('PrivacyTitle')}</h4>
-
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyPhoneNumber)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyPhoneTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.phoneNumber)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyLastSeen)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('LastSeenTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.lastSeen)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyProfilePhoto)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyProfilePhotoTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.profilePhoto)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyBio)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyBio')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.bio)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyBirthday)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyBirthday')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.birthday)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyForwarding)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyForwardsTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.forwards)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyPhoneCall)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('WhoCanCallMe')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.phoneCall)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          allowDisabledClick
-          rightElement={isCurrentUserPremium && <StarIcon size="big" type="premium" />}
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyVoiceMessages)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyVoiceMessagesTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.voiceMessages)}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          rightElement={isCurrentUserPremium && <StarIcon size="big" type="premium" />}
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyMessages)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('PrivacyMessagesTitle')}</span>
-            <span className="subtitle" dir="auto">
-              {shouldNewNonContactPeersRequirePremium
-                ? lang('PrivacyMessagesContactsAndPremium')
-                : lang('P2PEverybody')}
-            </span>
-          </div>
-        </ListItem>
-        <ListItem
-          narrow
-          className="no-icon"
-          // eslint-disable-next-line react/jsx-no-bind
-          onClick={() => onScreenSelect(SettingsScreens.PrivacyGroupChats)}
-        >
-          <div className="multiline-menu-item">
-            <span className="title">{lang('WhoCanAddMe')}</span>
-            <span className="subtitle" dir="auto">
-              {getVisibilityValue(privacy.chatInvite)}
-            </span>
-          </div>
-        </ListItem>
-      </div>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('PrivacyTitle')}</IslandTitle>
+      <Island>
+        <Row
+          title={lang('PrivacyPhoneTitle')}
+          subtitle={getVisibilityValue(privacy.phoneNumber)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyPhoneNumber })}
+        />
+        <Row
+          title={lang('LastSeenTitle')}
+          subtitle={getVisibilityValue(privacy.lastSeen)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyLastSeen })}
+        />
+        <Row
+          title={lang('PrivacyProfilePhotoTitle')}
+          subtitle={getVisibilityValue(privacy.profilePhoto)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyProfilePhoto })}
+        />
+        <Row
+          title={lang('PrivacyBio')}
+          subtitle={getVisibilityValue(privacy.bio)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyBio })}
+        />
+        <Row
+          title={lang('PrivacyBirthday')}
+          subtitle={getVisibilityValue(privacy.birthday)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyBirthday })}
+        />
+        <Row
+          title={lang('PrivacyGifts')}
+          subtitle={getVisibilityValue(privacy.gifts)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyGifts })}
+        />
+        <Row
+          title={lang('PrivacyMusic')}
+          subtitle={getVisibilityValue(privacy.savedMusic)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacySavedMusic })}
+        />
+        <Row
+          title={lang('PrivacyForwardsTitle')}
+          subtitle={getVisibilityValue(privacy.forwards)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyForwarding })}
+        />
+        <Row
+          title={lang('WhoCanCallMe')}
+          subtitle={getVisibilityValue(privacy.phoneCall)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyPhoneCall })}
+        />
+        <Row
+          title={lang('PrivacyVoiceMessagesTitle')}
+          subtitle={getVisibilityValue(privacy.voiceMessages)}
+          subtitleDir="auto"
+          after={isCurrentUserPremium && <StarIcon size="big" type="premium" />}
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyVoiceMessages })}
+        />
+        <Row
+          title={lang('PrivacyMessagesTitle')}
+          subtitle={shouldChargeForMessages ? lang('PrivacyPaidMessagesValue')
+            : shouldNewNonContactPeersRequirePremium
+              ? lang('PrivacyMessagesContactsAndPremium')
+              : lang('P2PEverybody')}
+          subtitleDir="auto"
+          after={isCurrentUserPremium && <StarIcon size="big" type="premium" />}
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyMessages })}
+        />
+        <Row
+          title={lang('WhoCanAddMe')}
+          subtitle={getVisibilityValue(privacy.chatInvite)}
+          subtitleDir="auto"
+          dividerInset={RowDividerInset.Edge}
+          onClick={() => openSettingsScreen({ screen: SettingsScreens.PrivacyGroupChats })}
+        />
+      </Island>
 
       {canChangeSensitive && (
-        <div className="settings-item">
-          <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-            {lang('lng_settings_sensitive_title')}
-          </h4>
-          <Checkbox
-            label={lang('lng_settings_sensitive_disable_filtering')}
-            subLabel={lang('lng_settings_sensitive_about')}
-            checked={Boolean(isSensitiveEnabled)}
-            disabled={!canChangeSensitive}
-            onCheck={handleUpdateContentSettings}
-          />
-        </div>
+        <>
+          <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+            {lang('SettingsSensitiveTitle')}
+          </IslandTitle>
+          <Island>
+            <Checkbox
+              label={lang('SettingsSensitiveDisableFiltering')}
+              subLabel={lang('SettingsSensitiveAbout')}
+              checked={Boolean(isSensitiveEnabled)}
+              disabled={!canChangeSensitive || (!isSensitiveEnabled && needAgeVideoVerification)}
+              onCheck={handleUpdateContentSettings}
+            />
+            {!isSensitiveEnabled && needAgeVideoVerification && (
+              <Button
+                color="primary"
+                noForcedUpperCase
+                className="settings-unlock-button"
+                onClick={handleAgeVerification}
+              >
+                <span className="settings-unlock-button-title">
+                  {lang('ButtonAgeVerification')}
+                </span>
+              </Button>
+            )}
+          </Island>
+        </>
       )}
 
       {canDisplayAutoarchiveSetting && (
-        <div className="settings-item">
-          <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
+        <>
+          <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
             {lang('NewChatsFromNonContacts')}
-          </h4>
-          <Checkbox
-            label={lang('ArchiveAndMute')}
-            subLabel={lang('ArchiveAndMuteInfo')}
-            checked={Boolean(shouldArchiveAndMuteNewNonContact)}
-            onCheck={handleArchiveAndMuteChange}
-          />
-        </div>
+          </IslandTitle>
+          <Island>
+            <Checkbox
+              label={lang('ArchiveAndMute')}
+              subLabel={lang('ArchiveAndMuteInfo')}
+              checked={Boolean(shouldArchiveAndMuteNewNonContact)}
+              onCheck={handleArchiveAndMuteChange}
+            />
+          </Island>
+        </>
       )}
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('lng_settings_window_system')}
-        </h4>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('SettingsWindowSystem')}
+      </IslandTitle>
+      <Island>
         <Checkbox
-          label={lang('lng_settings_title_chat_name')}
+          label={lang('SettingsTitleChatName')}
           checked={Boolean(canDisplayChatInTitle)}
           onCheck={handleChatInTitleChange}
         />
-      </div>
+      </Island>
+
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('DeleteMyAccount')}
+      </IslandTitle>
+      <Island>
+        <Row
+          title={lang('DeleteAccountIfAwayFor')}
+          after={lang('Months', { count: dayOption }, { pluralValue: 1 })}
+          afterClassName="settings-item__current-value"
+          dividerInset={RowDividerInset.WideCompact}
+          onClick={handleOpenDeleteAccountModal}
+        />
+      </Island>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     const {
       settings: {
         byKey: {
           hasPassword, isSensitiveEnabled, canChangeSensitive, shouldArchiveAndMuteNewNonContact,
-          canDisplayChatInTitle, shouldNewNonContactPeersRequirePremium,
+          shouldNewNonContactPeersRequirePremium, nonContactPeersPaidStars, defaultHistoryTtl,
         },
         privacy,
+        accountDaysTtl,
+        passkeys,
       },
       blocked,
       passcode: {
@@ -389,20 +460,32 @@ export default memo(withGlobal<OwnProps>(
       appConfig,
     } = global;
 
+    const { canDisplayChatInTitle } = selectSharedSettings(global);
+    const shouldChargeForMessages = Boolean(nonContactPeersPaidStars);
+    const isCurrentUserFrozen = selectIsCurrentUserFrozen(global);
+    const isCurrentUserPremium = selectIsCurrentUserPremium(global);
+
     return {
-      isCurrentUserPremium: selectIsCurrentUserPremium(global),
+      isCurrentUserPremium,
       hasPassword,
       hasPasscode: Boolean(hasPasscode),
       blockedCount: blocked.totalCount,
       webAuthCount: global.activeWebSessions.orderedHashes.length,
       isSensitiveEnabled,
-      canDisplayAutoarchiveSetting: Boolean(appConfig?.canDisplayAutoarchiveSetting),
+      canDisplayAutoarchiveSetting: appConfig.canDisplayAutoarchiveSetting || isCurrentUserPremium,
       shouldArchiveAndMuteNewNonContact,
       canChangeSensitive,
       shouldNewNonContactPeersRequirePremium,
+      shouldChargeForMessages,
+      needAgeVideoVerification: Boolean(appConfig.needAgeVideoVerification),
       privacy,
       canDisplayChatInTitle,
       canSetPasscode: selectCanSetPasscode(global),
+      isCurrentUserFrozen,
+      accountDaysTtl,
+      defaultHistoryTtl,
+      passkeyCount: passkeys?.length,
+      arePasskeysAvailable: appConfig.arePasskeysAvailable,
     };
   },
 )(SettingsPrivacy));

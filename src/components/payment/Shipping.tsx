@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect,
   useMemo,
 } from '../../lib/teact/teact';
@@ -9,7 +8,7 @@ import type { ShippingOption } from '../../types';
 
 import { formatCurrency } from '../../util/formatCurrency';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import RadioGroup from '../ui/RadioGroup';
 
@@ -22,13 +21,13 @@ export type OwnProps = {
   dispatch: FormEditDispatch;
 };
 
-const Shipping: FC<OwnProps> = ({
+const Shipping = ({
   state,
   shippingOptions,
   currency,
   dispatch,
-}) => {
-  const lang = useOldLang();
+}: OwnProps) => {
+  const lang = useLang();
 
   useEffect(() => {
     if (!shippingOptions || !shippingOptions.length || state.shipping) {
@@ -43,9 +42,9 @@ const Shipping: FC<OwnProps> = ({
 
   const options = useMemo(() => (shippingOptions.map(({ id: value, title: label, amount }) => ({
     label,
-    subLabel: formatCurrency(amount, currency, lang.code),
+    subLabel: formatCurrency(lang, amount, currency),
     value,
-  }))), [shippingOptions, currency, lang.code]);
+  }))), [shippingOptions, currency, lang]);
 
   return (
     <div className="Shipping">

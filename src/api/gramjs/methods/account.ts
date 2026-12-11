@@ -1,18 +1,24 @@
-import BigInt from 'big-integer';
 import { Api as GramJs } from '../../../lib/gramjs';
 
 import type {
-  ApiPeer, ApiPhoto, ApiReportReason,
+  ApiAudio, ApiPeer, ApiPhoto, ApiProfileTab, ApiReportReason,
 } from '../../types';
 
 import { buildApiChatLink } from '../apiBuilders/misc';
-import { buildInputPeer, buildInputPhoto, buildInputReportReason } from '../gramjsBuilders';
+import {
+  buildInputDocument,
+  buildInputPeer,
+  buildInputPhoto,
+  buildInputProfileTab,
+  buildInputReportReason,
+  DEFAULT_PRIMITIVES,
+} from '../gramjsBuilders';
 import { invokeRequest } from './client';
 
 export async function reportPeer({
   peer,
   reason,
-  description,
+  description = DEFAULT_PRIMITIVES.STRING,
 }: {
   peer: ApiPeer; reason: ApiReportReason; description?: string;
 }) {
@@ -29,7 +35,7 @@ export async function reportProfilePhoto({
   peer,
   photo,
   reason,
-  description,
+  description = DEFAULT_PRIMITIVES.STRING,
 }: {
   peer: ApiPeer; photo: ApiPhoto; reason: ApiReportReason; description?: string;
 }) {
@@ -73,7 +79,7 @@ export async function changeSessionTtl({
   return result;
 }
 
-export async function resolveBusinessChatLink({ slug } : { slug: string }) {
+export async function resolveBusinessChatLink({ slug }: { slug: string }) {
   const result = await invokeRequest(new GramJs.account.ResolveBusinessChatLink({
     slug,
   }), {
@@ -95,6 +101,66 @@ export function toggleSponsoredMessages({
 }) {
   return invokeRequest(new GramJs.account.ToggleSponsoredMessages({
     enabled,
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function buildApiAccountDays(ttl: GramJs.AccountDaysTTL): { days: number } {
+  return {
+    days: ttl.days,
+  };
+}
+
+export function buildApiAccountDaysTTL(days: number): GramJs.AccountDaysTTL {
+  return new GramJs.AccountDaysTTL({
+    days,
+  });
+}
+
+export async function fetchAccountTTL() {
+  const result = await invokeRequest(new GramJs.account.GetAccountTTL());
+  if (!result) return undefined;
+  return buildApiAccountDays(result);
+}
+
+export function setAccountTTL({ days }: { days: number }) {
+  return invokeRequest(new GramJs.account.SetAccountTTL({
+    ttl: buildApiAccountDaysTTL(days),
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function setAccountMainProfileTab({ tab }: { tab: ApiProfileTab }) {
+  return invokeRequest(new GramJs.account.SetMainProfileTab({
+    tab: buildInputProfileTab(tab),
+  }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export async function fetchSavedMusicIds() {
+  const result = await invokeRequest(new GramJs.account.GetSavedMusicIds({
+    hash: DEFAULT_PRIMITIVES.BIGINT,
+  }));
+  if (!(result instanceof GramJs.account.SavedMusicIds)) {
+    return undefined;
+  }
+
+  return result.ids.map(String);
+}
+
+export function saveMusic({ audio, shouldRemove, afterAudio }: {
+  audio: ApiAudio; shouldRemove?: boolean; afterAudio?: ApiAudio;
+}) {
+  const id = buildInputDocument(audio);
+  if (!id) return undefined;
+
+  return invokeRequest(new GramJs.account.SaveMusic({
+    id,
+    unsave: shouldRemove || undefined,
+    afterId: afterAudio ? buildInputDocument(afterAudio) : undefined,
   }), {
     shouldReturnTrue: true,
   });

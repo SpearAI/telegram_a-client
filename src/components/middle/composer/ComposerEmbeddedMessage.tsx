@@ -1,43 +1,45 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useEffect, useMemo, useRef,
 } from '../../../lib/teact/teact';
-import { getActions, withGlobal } from '../../../global';
+import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type {
-  ApiChat, ApiInputMessageReplyInfo, ApiMessage, ApiPeer,
+  ApiChat, ApiInputDraftReplyInfo, ApiInputSuggestedPostInfo, ApiMessage, ApiPeer,
 } from '../../../api/types';
-import type { MessageListType } from '../../../global/types';
-import type { ThreadId } from '../../../types/index';
+import type { MessageListType, ThemeKey, ThreadId } from '../../../types/index';
 
-import { isChatChannel, stripCustomEmoji } from '../../../global/helpers';
+import { canEditMediaInEditor, isChatChannel, stripCustomEmoji } from '../../../global/helpers';
 import {
   selectCanAnimateInterface,
   selectChat,
   selectChatMessage,
-  selectDraft,
-  selectEditingId,
+  selectChatMessageOrEphemeral,
   selectEditingMessage,
-  selectEditingScheduledId,
+  selectEphemeralMessage,
   selectForwardedSender,
   selectIsChatWithSelf,
   selectIsCurrentUserPremium,
-  selectPeer,
+  selectIsMessageProtected,
   selectSender,
   selectTabState,
+  selectTheme,
 } from '../../../global/selectors';
+import { selectIsMediaNsfw } from '../../../global/selectors/media';
+import { selectDraft, selectEditingId, selectEditingScheduledId } from '../../../global/selectors/threads';
 import buildClassName from '../../../util/buildClassName';
 import captureEscKeyListener from '../../../util/captureEscKeyListener';
-import { getPeerColorClass } from '../../common/helpers/peerColor';
+import { unique } from '../../../util/iteratees';
 
+import useAppLayout from '../../../hooks/useAppLayout';
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
 import useCurrentOrPrev from '../../../hooks/useCurrentOrPrev';
+import useFrozenProps from '../../../hooks/useFrozenProps';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import usePeerColor from '../../../hooks/usePeerColor';
 import useShowTransitionDeprecated from '../../../hooks/useShowTransitionDeprecated';
 
-import { ClosableEmbeddedMessage } from '../../common/embedded/EmbeddedMessage';
+import EmbeddedMessage from '../../common/embedded/EmbeddedMessage';
 import Icon from '../../common/icons/Icon';
 import Button from '../../ui/Button';
 import Menu from '../../ui/Menu';
@@ -47,7 +49,8 @@ import MenuSeparator from '../../ui/MenuSeparator';
 import './ComposerEmbeddedMessage.scss';
 
 type StateProps = {
-  replyInfo?: ApiInputMessageReplyInfo;
+  replyInfo?: ApiInputDraftReplyInfo;
+  suggestedPostInfo?: ApiInputSuggestedPostInfo;
   editingId?: number;
   message?: ApiMessage;
   sender?: ApiPeer;
@@ -56,6 +59,7 @@ type StateProps = {
   noAuthors?: boolean;
   noCaptions?: boolean;
   forwardsHaveCaptions?: boolean;
+  forwardsHaveWidgets?: boolean;
   isCurrentUserPremium?: boolean;
   isContextMenuDisabled?: boolean;
   isReplyToDiscussion?: boolean;
@@ -64,42 +68,46 @@ type StateProps = {
   senderChat?: ApiChat;
   isSenderChannel?: boolean;
   currentUserId?: string;
+  forwardMessageIds?: number[];
+  fromChatId?: string;
+  isMediaNsfw?: boolean;
+  isMessageProtected?: boolean;
+  theme: ThemeKey;
 };
 
 type OwnProps = {
-  onClear?: () => void;
   shouldForceShowEditing?: boolean;
+  isHidden?: boolean;
   chatId: string;
   threadId: ThreadId;
   messageListType: MessageListType;
+  onClear?: NoneToVoidFunction;
+  onIsOpenChange?: (isOpen: boolean) => void;
 };
 
 const CLOSE_DURATION = 350;
 
-const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
-  replyInfo,
-  editingId,
-  message,
-  sender,
-  shouldAnimate,
-  forwardedMessagesCount,
-  noAuthors,
-  noCaptions,
-  forwardsHaveCaptions,
-  shouldForceShowEditing,
-  isCurrentUserPremium,
-  isContextMenuDisabled,
-  isReplyToDiscussion,
-  onClear,
-  isInChangingRecipientMode,
-  shouldPreventComposerAnimation,
-  senderChat,
-  chatId,
-  currentUserId,
-  isSenderChannel,
-}) => {
+const ComposerEmbeddedMessage = (props: OwnProps & StateProps) => {
+  const {
+    shouldAnimate,
+    isMessageProtected,
+    isReplyToDiscussion,
+    isInChangingRecipientMode,
+    forwardMessageIds,
+    fromChatId,
+    replyInfo,
+    editingId,
+    suggestedPostInfo,
+    shouldForceShowEditing,
+    isHidden,
+    message,
+    forwardedMessagesCount,
+    onIsOpenChange,
+  } = props;
+
   const {
     resetDraftReplyInfo,
+    resetDraftSuggestedPostInfo,
     updateDraftReplyInfo,
     setEditingId,
     focusMessage,
@@ -109,29 +117,55 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
     setForwardNoCaptions,
     exitForwardMode,
     setShouldPreventComposerAnimation,
+    openSuggestMessageModal,
+    requestMessageMediaEditor,
   } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  const oldLang = useOldLang();
+  const ref = useRef<HTMLDivElement>();
+
   const lang = useLang();
+  const { isMobile } = useAppLayout();
 
   const isReplyToTopicStart = message?.content.action?.type === 'topicCreate';
-  const isShowingReply = replyInfo && !shouldForceShowEditing;
-  const isReplyWithQuote = Boolean(replyInfo?.quoteText);
-
+  const isShowingSuggestedPost = Boolean(suggestedPostInfo) && !shouldForceShowEditing;
   const isForwarding = Boolean(forwardedMessagesCount);
+
+  const selectSenderFromForwardedMessage = useLastCallback((forwardedMessage: ApiMessage) => {
+    const global = getGlobal();
+    let localSender = selectForwardedSender(global, forwardedMessage);
+    if (!localSender) {
+      localSender = selectSender(global, forwardedMessage);
+    }
+    return localSender;
+  });
+
+  const forwardSenders = useMemo(() => {
+    if (!isForwarding) return undefined;
+    const forwardedMessages = forwardMessageIds
+      ?.map((id) => selectChatMessageOrEphemeral(getGlobal(), fromChatId!, id))
+      .filter(Boolean);
+    const senders = forwardedMessages?.map((m) => selectSenderFromForwardedMessage(m)).filter(Boolean);
+    return senders ? unique(senders) : undefined;
+  }, [isForwarding, forwardMessageIds, fromChatId]);
 
   const isShown = (() => {
     if (isInChangingRecipientMode) return false;
     if (message && (replyInfo || editingId)) return true;
-    if (sender && isForwarding) return true;
+    if (replyInfo?.type === 'ephemeral') return true;
+    if (forwardSenders && isForwarding) return true;
+    if (isShowingSuggestedPost) return true;
     return false;
   })();
+  const isOpen = isShown && !isReplyToTopicStart && !isReplyToDiscussion && !isHidden;
+
+  useEffect(() => {
+    onIsOpenChange?.(isOpen);
+    return () => onIsOpenChange?.(false);
+  }, [isOpen, onIsOpenChange]);
 
   const {
-    shouldRender, transitionClassNames,
+    shouldRender, transitionClassNames, isClosing,
   } = useShowTransitionDeprecated(
-    isShown && !isReplyToTopicStart && !isReplyToDiscussion,
+    isOpen,
     undefined,
     !shouldAnimate,
     undefined,
@@ -139,6 +173,40 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
     CLOSE_DURATION,
     !shouldAnimate,
   );
+
+  const {
+    chatId,
+    threadId,
+    currentUserId,
+    theme,
+    onClear,
+    isCurrentUserPremium,
+    isContextMenuDisabled,
+    shouldPreventComposerAnimation,
+    sender,
+    senderChat,
+    isMediaNsfw,
+    noAuthors,
+    noCaptions,
+    forwardsHaveCaptions,
+    forwardsHaveWidgets,
+    forwardedMessagesCount: frozenForwardedMessagesCount,
+    message: frozenMessage,
+    shouldForceShowEditing: frozenShouldForceShowEditing,
+    suggestedPostInfo: frozenSuggestedPostInfo,
+    replyInfo: frozenReplyInfo,
+    editingId: frozenEditingId,
+    isSenderChannel,
+  } = useFrozenProps(props, isClosing);
+
+  const isForwardingRendering = Boolean(frozenForwardedMessagesCount);
+  const isShowingReplyRendering = Boolean(frozenReplyInfo) && !frozenShouldForceShowEditing;
+  const isReplyWithQuoteRendering = frozenReplyInfo?.type === 'message'
+    && Boolean(frozenReplyInfo.quoteText || frozenReplyInfo.quoteRich?.length);
+  const isShowingSuggestedPostRendering = Boolean(frozenSuggestedPostInfo) && !frozenShouldForceShowEditing;
+
+  const canMediaBeEdited = frozenMessage && canEditMediaInEditor(frozenMessage) && !isMobile && !isMessageProtected;
+
   useEffect(() => {
     if (shouldPreventComposerAnimation) {
       setShouldPreventComposerAnimation({ shouldPreventComposerAnimation: false });
@@ -146,17 +214,22 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
   });
 
   const clearEmbedded = useLastCallback(() => {
-    if (editingId) {
+    if (frozenEditingId) {
       setEditingId({ messageId: undefined });
-    } else if (forwardedMessagesCount) {
+    } else if (frozenForwardedMessagesCount) {
       exitForwardMode();
-    } else if (replyInfo && !shouldForceShowEditing) {
-      resetDraftReplyInfo();
+    } else if (isShowingSuggestedPostRendering) {
+      resetDraftSuggestedPostInfo();
+      resetDraftReplyInfo({ chatId, threadId });
+    } else if (frozenReplyInfo && !frozenShouldForceShowEditing) {
+      resetDraftReplyInfo({ chatId, threadId });
     }
     onClear?.();
   });
 
-  useEffect(() => (isShown ? captureEscKeyListener(clearEmbedded) : undefined), [isShown, clearEmbedded]);
+  useEffect(() => (isShown && !isHidden ? captureEscKeyListener(clearEmbedded) : undefined), [
+    isShown, isHidden, clearEmbedded,
+  ]);
 
   const {
     isContextMenuOpen, contextMenuAnchor, handleContextMenu,
@@ -164,10 +237,22 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
   } = useContextMenuHandlers(ref);
 
   const focusMessageFromDraft = () => {
-    focusMessage({ chatId: message!.chatId, messageId: message!.id, noForumTopicPanel: true });
+    focusMessage({ chatId: frozenMessage!.chatId, messageId: frozenMessage!.id, noForumTopicPanel: true });
   };
   const handleMessageClick = useLastCallback((e: React.MouseEvent): void => {
+    if (frozenSuggestedPostInfo) {
+      openSuggestMessageModal({ chatId });
+      return;
+    }
     handleContextMenu(e);
+  });
+
+  const handlePictogramClick = useLastCallback((e: React.MouseEvent): void => {
+    e.stopPropagation();
+    if ((frozenEditingId || frozenReplyInfo?.type === 'message') && canMediaBeEdited) {
+      requestMessageMediaEditor({ chatId: frozenMessage.chatId, messageId: frozenMessage.id });
+      return;
+    }
   });
 
   const handleClearClick = useLastCallback((e: React.MouseEvent<HTMLButtonElement, MouseEvent>): void => {
@@ -184,7 +269,7 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
   const handleForwardToAnotherChatClick = useLastCallback(buildAutoCloseMenuItemHandler(changeRecipient));
   const handleShowMessageClick = useLastCallback(buildAutoCloseMenuItemHandler(focusMessageFromDraft));
   const handleRemoveQuoteClick = useLastCallback(buildAutoCloseMenuItemHandler(
-    () => updateDraftReplyInfo({ quoteText: undefined }),
+    () => updateDraftReplyInfo({ quoteText: undefined, quoteRich: undefined, quoteOffset: undefined }),
   ));
   const handleChangeReplyRecipientClick = useLastCallback(buildAutoCloseMenuItemHandler(changeRecipient));
   const handleReplyInSenderChat = useLastCallback(() => {
@@ -193,6 +278,13 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
     openChatOrTopicWithReplyInDraft({ chatId: sender.id });
   });
   const handleDoNotReplyClick = useLastCallback(buildAutoCloseMenuItemHandler(clearEmbedded));
+
+  const handleIconKeyDown = useLastCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleContextMenu(e as unknown as React.MouseEvent);
+    }
+  });
 
   const getTriggerElement = useLastCallback(() => ref.current);
   const getRootElement = useLastCallback(() => ref.current!);
@@ -205,43 +297,52 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
     }
   }, [handleContextMenuClose, handleContextMenuHide, shouldRender]);
 
-  const className = buildClassName('ComposerEmbeddedMessage', transitionClassNames);
-  const renderingSender = useCurrentOrPrev(sender, true);
-  const innerClassName = buildClassName(
-    'ComposerEmbeddedMessage_inner',
-    getPeerColorClass(renderingSender),
-  );
+  const className = buildClassName('ComposerEmbeddedMessage', transitionClassNames, shouldAnimate && 'animated');
+
+  const { className: peerColorClass, style: peerColorStyle } = usePeerColor({
+    peer: sender,
+    theme,
+  });
+  const innerClassName = buildClassName('ComposerEmbeddedMessage_inner', peerColorClass);
 
   const leftIcon = useMemo(() => {
-    if (editingId) {
+    if (frozenEditingId) {
       return 'edit';
     }
-    if (isForwarding) {
+    if (isShowingSuggestedPostRendering) {
+      return 'cash-circle';
+    }
+    if (isForwardingRendering) {
       return 'forward';
     }
-    if (isShowingReply) {
+    if (isShowingReplyRendering) {
       return 'reply';
     }
 
     return undefined;
-  }, [editingId, isForwarding, isShowingReply]);
+  }, [frozenEditingId, isForwardingRendering, isShowingReplyRendering, isShowingSuggestedPostRendering]);
 
-  const customText = forwardedMessagesCount && forwardedMessagesCount > 1
-    ? oldLang('ForwardedMessageCount', forwardedMessagesCount)
-    : undefined;
+  const customText = !frozenMessage && frozenReplyInfo?.type === 'ephemeral'
+    ? lang('EphemeralReplyUnavailable')
+    : frozenForwardedMessagesCount && frozenForwardedMessagesCount > 1
+      ? lang('PreviewForwardedMessage', { count: frozenForwardedMessagesCount }, {
+        pluralValue: frozenForwardedMessagesCount,
+      })
+      : undefined;
 
   const strippedMessage = useMemo(() => {
-    if (!message || !isForwarding || !message.content.text || !noAuthors || isCurrentUserPremium) return message;
+    if (!frozenMessage || !isForwardingRendering || !frozenMessage.content.text
+      || !noAuthors || isCurrentUserPremium) return frozenMessage;
 
-    const strippedText = stripCustomEmoji(message.content.text);
+    const strippedText = stripCustomEmoji(frozenMessage.content.text);
     return {
-      ...message,
+      ...frozenMessage,
       content: {
-        ...message.content,
+        ...frozenMessage.content,
         text: strippedText,
       },
     };
-  }, [isCurrentUserPremium, isForwarding, message, noAuthors]);
+  }, [isCurrentUserPremium, isForwardingRendering, frozenMessage, noAuthors]);
 
   const renderingLeftIcon = useCurrentOrPrev(leftIcon, true);
 
@@ -249,28 +350,41 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
     return undefined;
   }
 
-  const canReplyInSenderChat = sender && !isSenderChannel && chatId !== sender.id && sender.id !== currentUserId;
+  const canReplyInSenderChat = sender && !isSenderChannel
+    && chatId !== sender.id && sender.id !== currentUserId;
 
   return (
     <div className={className} ref={ref} onContextMenu={handleContextMenu}>
-      <div className={innerClassName}>
-        <div className="embedded-left-icon" onClick={handleContextMenu}>
+      <div className={innerClassName} style={peerColorStyle}>
+        <div
+          className="embedded-left-icon"
+          role="button"
+          tabIndex={0}
+          onClick={handleContextMenu}
+          onKeyDown={handleIconKeyDown}
+        >
           {renderingLeftIcon && <Icon name={renderingLeftIcon} />}
-          {Boolean(replyInfo?.quoteText) && (
+          {isReplyWithQuoteRendering && (
             <Icon name="quote" className="quote-reply" />
           )}
         </div>
-        <ClosableEmbeddedMessage
+        <EmbeddedMessage
           isOpen={isShown}
           className="inside-input"
-          replyInfo={replyInfo}
+          replyInfo={frozenReplyInfo}
+          suggestedPostInfo={frozenSuggestedPostInfo}
+          isMediaNsfw={isMediaNsfw}
           isInComposer
           message={strippedMessage}
           sender={!noAuthors ? sender : undefined}
+          composerForwardSenders={forwardSenders}
           customText={customText}
-          title={(editingId && !isShowingReply) ? oldLang('EditMessage')
-            : noAuthors ? oldLang('HiddenSendersNameDescription') : undefined}
+          noCaptions={noCaptions}
+          title={(frozenEditingId && !isShowingReplyRendering) ? lang('PreviewEditMessage')
+            : noAuthors ? lang('HiddenSendersNameDescription') : undefined}
           onClick={handleMessageClick}
+          onPictogramClick={canMediaBeEdited ? handlePictogramClick : undefined}
+          pictogramActionIcon={canMediaBeEdited ? 'edit' : undefined}
           senderChat={senderChat}
         />
         <Button
@@ -278,12 +392,11 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
           round
           faded
           color="translucent"
-          ariaLabel={oldLang('Cancel')}
+          ariaLabel={lang('Cancel')}
           onClick={handleClearClick}
-        >
-          <i className="icon icon-close" />
-        </Button>
-        {(isShowingReply || isForwarding) && !isContextMenuDisabled && (
+          iconName="close"
+        />
+        {(isShowingReplyRendering || isForwardingRendering) && !isContextMenuDisabled && (
           <Menu
             isOpen={isContextMenuOpen}
             anchor={contextMenuAnchor}
@@ -294,73 +407,77 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
             onClose={handleContextMenuClose}
             onCloseAnimationEnd={handleContextMenuHide}
           >
-            {isForwarding && (
+            {isForwardingRendering && (
               <>
-                <MenuItem
-                  icon={!noAuthors ? 'message-succeeded' : undefined}
-                  customIcon={noAuthors ? <i className="icon icon-placeholder" /> : undefined}
-                  // eslint-disable-next-line react/jsx-no-bind
-                  onClick={() => setForwardNoAuthors({
-                    noAuthors: false,
-                  })}
-                >
-                  {oldLang(forwardedMessagesCount > 1 ? 'ShowSenderNames' : 'ShowSendersName')}
-                </MenuItem>
-                <MenuItem
-                  icon={noAuthors ? 'message-succeeded' : undefined}
-                  customIcon={!noAuthors ? <i className="icon icon-placeholder" /> : undefined}
-                  // eslint-disable-next-line react/jsx-no-bind
-                  onClick={() => setForwardNoAuthors({
-                    noAuthors: true,
-                  })}
-                >
-                  {oldLang(forwardedMessagesCount > 1 ? 'HideSenderNames' : 'HideSendersName')}
-                </MenuItem>
+                {!forwardsHaveWidgets && (
+                  <>
+                    <MenuItem
+                      icon={!noAuthors ? 'check' : undefined}
+                      customIcon={noAuthors ? <Icon name="placeholder" /> : undefined}
+
+                      onClick={() => setForwardNoAuthors({
+                        noAuthors: false,
+                      })}
+                    >
+                      {lang(frozenForwardedMessagesCount > 1 ? 'ShowSenderNames' : 'ShowSendersName')}
+                    </MenuItem>
+                    <MenuItem
+                      icon={noAuthors ? 'check' : undefined}
+                      customIcon={!noAuthors ? <Icon name="placeholder" /> : undefined}
+
+                      onClick={() => setForwardNoAuthors({
+                        noAuthors: true,
+                      })}
+                    >
+                      {lang(frozenForwardedMessagesCount > 1 ? 'HideSenderNames' : 'HideSendersName')}
+                    </MenuItem>
+                  </>
+                )}
                 {forwardsHaveCaptions && (
                   <>
-                    <MenuSeparator />
+                    {!forwardsHaveWidgets && <MenuSeparator />}
                     <MenuItem
-                      icon={!noCaptions ? 'message-succeeded' : undefined}
-                      customIcon={noCaptions ? <i className="icon icon-placeholder" /> : undefined}
-                      // eslint-disable-next-line react/jsx-no-bind
+                      icon={!noCaptions ? 'check' : undefined}
+                      customIcon={noCaptions ? <Icon name="placeholder" /> : undefined}
+
                       onClick={() => setForwardNoCaptions({
                         noCaptions: false,
                       })}
                     >
-                      {oldLang(forwardedMessagesCount > 1 ? 'Conversation.ForwardOptions.ShowCaption' : 'ShowCaption')}
+                      {lang(frozenForwardedMessagesCount > 1 ? 'ConversationForwardOptionsShowCaption' : 'ShowCaption')}
                     </MenuItem>
                     <MenuItem
-                      icon={noCaptions ? 'message-succeeded' : undefined}
-                      customIcon={!noCaptions ? <i className="icon icon-placeholder" /> : undefined}
-                      // eslint-disable-next-line react/jsx-no-bind
+                      icon={noCaptions ? 'check' : undefined}
+                      customIcon={!noCaptions ? <Icon name="placeholder" /> : undefined}
+
                       onClick={() => setForwardNoCaptions({
                         noCaptions: true,
                       })}
                     >
-                      {oldLang(forwardedMessagesCount > 1 ? 'Conversation.ForwardOptions.HideCaption' : 'HideCaption')}
+                      {lang(frozenForwardedMessagesCount > 1 ? 'ConversationForwardOptionsHideCaption' : 'HideCaption')}
                     </MenuItem>
                   </>
                 )}
-                <MenuSeparator />
+                {(!forwardsHaveWidgets || forwardsHaveCaptions) && <MenuSeparator />}
                 <MenuItem icon="replace" onClick={handleForwardToAnotherChatClick}>
-                  {oldLang('ForwardAnotherChat')}
+                  {lang('ForwardToAnotherChat')}
                 </MenuItem>
               </>
             )}
-            {isShowingReply && (
+            {isShowingReplyRendering && (
               <>
                 <MenuItem
                   icon="show-message"
                   onClick={handleShowMessageClick}
                 >
-                  {oldLang('Message.Context.Goto')}
+                  {lang('AudioShowInChat')}
                 </MenuItem>
-                {isReplyWithQuote && (
+                {isReplyWithQuoteRendering && (
                   <MenuItem
                     icon="remove-quote"
                     onClick={handleRemoveQuoteClick}
                   >
-                    {oldLang('RemoveQuote')}
+                    {lang('RemoveQuote')}
                   </MenuItem>
                 )}
                 {canReplyInSenderChat && (
@@ -369,10 +486,10 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
                   </MenuItem>
                 )}
                 <MenuItem icon="replace" onClick={handleChangeReplyRecipientClick}>
-                  {oldLang('ReplyToAnotherChat')}
+                  {lang('ReplyToAnotherChat')}
                 </MenuItem>
                 <MenuItem icon="delete" onClick={handleDoNotReplyClick}>
-                  {oldLang('DoNotReply')}
+                  {lang('DoNotReply')}
                 </MenuItem>
               </>
             )}
@@ -386,7 +503,7 @@ const ComposerEmbeddedMessage: FC<OwnProps & StateProps> = ({
 export default memo(withGlobal<OwnProps>(
   (global, {
     shouldForceShowEditing, chatId, threadId, messageListType,
-  }): StateProps => {
+  }): Complete<StateProps> => {
     const {
       forwardMessages: {
         fromChatId, toChatId, messageIds: forwardMessageIds, noAuthors, noCaptions,
@@ -400,11 +517,14 @@ export default memo(withGlobal<OwnProps>(
       : selectEditingId(global, chatId, threadId);
     const shouldAnimate = selectCanAnimateInterface(global) && !shouldPreventComposerAnimation;
     const isForwarding = toChatId === chatId;
-    const forwardedMessages = forwardMessageIds?.map((id) => selectChatMessage(global, fromChatId!, id)!);
+    const forwardedMessages = forwardMessageIds
+      ?.map((id) => selectChatMessageOrEphemeral(global, fromChatId!, id))
+      .filter(Boolean);
 
     const draft = selectDraft(global, chatId, threadId);
     const replyInfo = draft?.replyInfo;
-    const replyToPeerId = replyInfo?.replyToPeerId;
+    const suggestedPostInfo = draft?.suggestedPostInfo;
+    const replyToPeerId = replyInfo?.type === 'message' ? replyInfo.replyToPeerId : undefined;
     const senderChat = replyToPeerId ? selectChat(global, replyToPeerId) : undefined;
 
     let message: ApiMessage | undefined;
@@ -413,23 +533,27 @@ export default memo(withGlobal<OwnProps>(
     } else if (isForwarding && forwardMessageIds!.length === 1) {
       message = forwardedMessages?.[0];
     } else if (replyInfo && !shouldForceShowEditing) {
-      message = selectChatMessage(global, replyInfo.replyToPeerId || chatId, replyInfo.replyToMsgId);
+      message = replyInfo.type === 'ephemeral'
+        ? selectEphemeralMessage(global, chatId, replyInfo.replyToMsgId)
+        : selectChatMessage(global, replyInfo.replyToPeerId || chatId, replyInfo.replyToMsgId);
     }
 
     let sender: ApiPeer | undefined;
 
+    const selectSenderFromForwardedMessage = (forwardedMessage: ApiMessage) => {
+      sender = selectForwardedSender(global, forwardedMessage);
+      if (!sender) {
+        sender = selectSender(global, forwardedMessage);
+      }
+      return sender;
+    };
+
     if (editingId && message) {
       sender = selectSender(global, message);
     } else if (isForwarding) {
-      if (message) {
-        sender = selectForwardedSender(global, message);
-        if (!sender) {
-          sender = selectSender(global, message);
-        }
-      }
-      if (!sender) {
-        sender = selectPeer(global, fromChatId!);
-      }
+      let forwardSenders = forwardedMessages?.map((m) => selectSenderFromForwardedMessage(m)).filter(Boolean);
+      forwardSenders = forwardSenders ? unique(forwardSenders) : undefined;
+      sender = forwardSenders?.length === 1 ? forwardSenders?.[0] : undefined;
     } else if (replyInfo && message && !shouldForceShowEditing) {
       const { forwardInfo } = message;
       const isChatWithSelf = selectIsChatWithSelf(global, chatId);
@@ -437,7 +561,8 @@ export default memo(withGlobal<OwnProps>(
         sender = selectForwardedSender(global, message);
       }
 
-      if (!sender && (!forwardInfo?.hiddenUserName || Boolean(replyInfo.quoteText))) {
+      const hasQuote = replyInfo.type === 'message' && Boolean(replyInfo.quoteText || replyInfo.quoteRich?.length);
+      if (!sender && (!forwardInfo?.hiddenUserName || hasQuote)) {
         sender = selectSender(global, message);
       }
     }
@@ -448,14 +573,20 @@ export default memo(withGlobal<OwnProps>(
     const forwardsHaveCaptions = forwardedMessages?.some((forward) => (
       forward?.content.text && Object.keys(forward.content).length > 1
     ));
+    // A widget is never forwarded without its author, so hiding the sender is not offered
+    const forwardsHaveWidgets = forwardedMessages?.some((forward) => forward?.content.widget);
 
-    const isContextMenuDisabled = isForwarding && forwardMessageIds!.length === 1
-      && Boolean(message?.content.storyData);
+    const isContextMenuDisabled = replyInfo?.type === 'ephemeral'
+      || (isForwarding && forwardMessageIds!.length === 1 && Boolean(message?.content.storyData));
 
-    const isReplyToDiscussion = replyInfo?.replyToMsgId === threadId && !replyInfo.replyToPeerId;
+    const isReplyToDiscussion = replyInfo?.type !== 'ephemeral'
+      && replyInfo?.replyToMsgId === threadId && !replyToPeerId;
+
+    const isMediaNsfw = message && selectIsMediaNsfw(global, message);
 
     return {
       replyInfo,
+      suggestedPostInfo,
       editingId,
       message,
       sender,
@@ -464,6 +595,7 @@ export default memo(withGlobal<OwnProps>(
       noAuthors,
       noCaptions,
       forwardsHaveCaptions,
+      forwardsHaveWidgets,
       isCurrentUserPremium: selectIsCurrentUserPremium(global),
       isContextMenuDisabled,
       isReplyToDiscussion,
@@ -472,6 +604,11 @@ export default memo(withGlobal<OwnProps>(
       senderChat,
       currentUserId: global.currentUserId,
       isSenderChannel,
+      forwardMessageIds,
+      fromChatId,
+      isMediaNsfw,
+      isMessageProtected: !editingId && selectIsMessageProtected(global, message),
+      theme: selectTheme(global),
     };
   },
 )(ComposerEmbeddedMessage));

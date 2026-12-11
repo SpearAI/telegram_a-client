@@ -1,11 +1,23 @@
+@use "../../../styles/mixins";
+
 .root {
-  height: 100%;
   overflow-x: hidden;
   overflow-y: hidden;
+  height: 100%;
+  padding: 1rem;
+
+  @include mixins.without-glass {
+    background-color: var(--color-background-secondary);
+  }
 
   :global(.lovely-chart--container) {
     font: inherit !important;
     font-size: 13px !important;
+  }
+
+  // Axis labels take the weight of the plot canvas, which would inherit the regular weight from the container
+  :global(.lovely-chart--container > canvas) {
+    font-weight: 300;
   }
 
   :global(.lovely-chart--header) {
@@ -16,7 +28,15 @@
   :global(.lovely-chart--tooltip-title),
   :global(.lovely-chart--tooltip-dataset-value),
   :global(.lovely-chart--percentage-title) {
-    font-weight: 500 !important;
+    font-weight: var(--font-weight-medium) !important;
+  }
+
+  // The tooltip floats over the chart as glass. Its own fade keeps the blur, and the extra class outweighs the dark
+  // theme rule of the chart that drops the shadow.
+  :global(.lovely-chart--tooltip .lovely-chart--tooltip-balloon) {
+    @include mixins.with-glass {
+      @include mixins.glass-fill;
+    }
   }
 
   :global(.lovely-chart--container-type-pie) {
@@ -31,14 +51,15 @@
 }
 
 .messages, .publicForwards {
-  padding: 1rem 0;
-  border-top: 1px solid var(--color-borders);
+  margin-top: 1rem;
+  padding: 0;
 
   &-title {
     padding-left: 0.75rem;
+
     font-size: 16px;
-    color: var(--text-color);
     line-height: 30px;
+    color: var(--text-color);
     text-transform: lowercase;
 
     &:first-letter {
@@ -51,54 +72,61 @@
   overflow-y: scroll !important;
 }
 
+.graphContainer {
+  margin-top: 1rem;
+}
+
 .graph {
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--color-borders);
+  border-radius: var(--border-radius-island);
 
   opacity: 1;
+  background-color: var(--color-island, var(--color-background));
+  box-shadow: var(--shadow-island);
+
   transition: opacity 0.3s ease;
 
-  &:last-of-type {
-    margin-bottom: 0;
-    border-bottom: none;
+  corner-shape: squircle;
+
+  & + & {
+    margin-top: 1rem;
   }
 
   &.hidden {
-    opacity: 0;
     margin: 0;
+    opacity: 0;
   }
 }
 
 @keyframes pie-slim-in {
   0% {
-    clip-path: circle(80% at center calc(50% - 7.5px));
     transform: rotate(-360deg);
+    clip-path: circle(80% at center calc(50% - 7.5px));
   }
 
   25% {
-    clip-path: circle(40% at center calc(50% - 7.5px));
     transform: rotate(-360deg);
+    clip-path: circle(40% at center calc(50% - 7.5px));
   }
 
   75% {
-    clip-path: circle(40% at center calc(50% - 7.5px));
     transform: rotate(0);
+    clip-path: circle(40% at center calc(50% - 7.5px));
   }
 }
 
 @keyframes pie-slim-out {
   0% {
-    clip-path: circle(40% at center calc(50% - 7.5px));
     transform: rotate(360deg);
+    clip-path: circle(40% at center calc(50% - 7.5px));
   }
 
   50% {
-    clip-path: circle(40% at center calc(50% - 7.5px));
     transform: rotate(0);
+    clip-path: circle(40% at center calc(50% - 7.5px));
   }
 
   75% {
-    clip-path: circle(80% at center calc(50% - 7.5px));
     transform: rotate(0);
+    clip-path: circle(80% at center calc(50% - 7.5px));
   }
 }

@@ -1,33 +1,34 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useRef,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import type { ApiSticker, ApiStickerSet } from '../../api/types';
-import type { MessageList } from '../../global/types';
+import type { MessageList } from '../../types';
 
 import { EMOJI_SIZE_MODAL, STICKER_SIZE_MODAL, TME_LINK_PREFIX } from '../../config';
-import { getAllowedAttachmentOptions, getCanPostInChat } from '../../global/helpers';
+import { getAllowedAttachmentOptions, getCanPostInChat, getIsStickerSetInstalled } from '../../global/helpers';
 import {
+  selectBot,
   selectCanScheduleUntilOnline,
   selectChat,
   selectChatFullInfo,
   selectCurrentMessageList,
   selectIsChatWithSelf,
   selectIsCurrentUserPremium,
+  selectPeerPaidMessagesStars,
   selectShouldSchedule,
   selectStickerSet,
-  selectThreadInfo,
   selectTopic,
 } from '../../global/selectors';
+import { selectThreadInfo } from '../../global/selectors/threads';
 import buildClassName from '../../util/buildClassName';
 import { copyTextToClipboard } from '../../util/clipboard';
 import renderText from './helpers/renderText';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import { useIntersectionObserver } from '../../hooks/useIntersectionObserver';
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import useSchedule from '../../hooks/useSchedule';
 import useScrolledState from '../../hooks/useScrolledState';
@@ -37,6 +38,7 @@ import DropdownMenu from '../ui/DropdownMenu';
 import Loading from '../ui/Loading';
 import MenuItem from '../ui/MenuItem';
 import Modal from '../ui/Modal';
+import SharedCanvas from './SharedCanvas';
 import StickerButton from './StickerButton';
 
 import './StickerSetModal.scss';
@@ -61,7 +63,7 @@ type StateProps = {
 
 const INTERSECTION_THROTTLE = 200;
 
-const StickerSetModal: FC<OwnProps & StateProps> = ({
+const StickerSetModal = ({
   isOpen,
   fromSticker,
   stickerSetShortName,
@@ -74,7 +76,7 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
   shouldUpdateStickerSetOrder,
   currentMessageList,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     loadStickers,
     toggleStickerSet,
@@ -82,19 +84,18 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
     showNotification,
   } = getActions();
 
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const sharedCanvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const { isMobile } = useAppLayout();
 
   const prevStickerSet = usePreviousDeprecated(stickerSet);
   const renderingStickerSet = stickerSet || prevStickerSet;
 
-  const isAdded = Boolean(!renderingStickerSet?.isArchived && renderingStickerSet?.installedDate);
+  const isAdded = Boolean(
+    renderingStickerSet && !renderingStickerSet.isArchived && getIsStickerSetInstalled(renderingStickerSet),
+  );
   const isEmoji = renderingStickerSet?.isEmoji;
 
   const [requestCalendar, calendar] = useSchedule(canScheduleUntilOnline);
@@ -119,15 +120,11 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
     if (!currentMessageList) {
       return;
     }
-    sticker = {
-      ...sticker,
-      isPreloadedGlobally: true,
-    };
 
     if (shouldSchedule || isScheduleRequested) {
-      requestCalendar((scheduledAt) => {
+      requestCalendar((scheduledAt, scheduleRepeatPeriod) => {
         sendMessage({
-          messageList: currentMessageList, sticker, isSilent, scheduledAt,
+          messageList: currentMessageList, sticker, isSilent, scheduledAt, scheduleRepeatPeriod,
         });
         onClose();
       });
@@ -163,17 +160,19 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
   const renderButtonText = () => {
     if (!renderingStickerSet) return lang('Loading');
 
-    const suffix = isEmoji ? 'Emoji' : 'Sticker';
+    const key = isEmoji
+      ? (isAdded ? 'StickerPackRemoveEmojiCount' : 'StickerPackAddEmojiCount')
+      : (isAdded ? 'StickerPackRemoveStickerCount' : 'StickerPackAddStickerCount');
 
     return lang(
-      isAdded ? `StickerPack.Remove${suffix}Count` : `StickerPack.Add${suffix}Count`,
-      renderingStickerSet.count,
-      'i',
+      key,
+      { count: lang.number(renderingStickerSet.count) },
+      { pluralValue: renderingStickerSet.count },
     );
   };
 
-  const MoreMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen: isMenuOpen }) => (
+  const MoreMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen: isMenuOpen }: { isOpen?: boolean; onTrigger: () => void }) => (
       <Button
         round
         ripple={!isMobile}
@@ -181,21 +180,25 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
         color="translucent"
         className={isMenuOpen ? 'active' : ''}
         onClick={onTrigger}
-        ariaLabel="More actions"
-      >
-        <i className="icon icon-more" />
-      </Button>
+        ariaLabel={lang('AccDescrMoreOptions')}
+        iconName="more"
+      />
     );
-  }, [isMobile]);
+  }, [isMobile, lang]);
 
   function renderHeader() {
     const fullClassName = buildClassName('modal-header', !shouldHideTopBorder && 'with-top-border');
 
     return (
       <div className={fullClassName} dir={lang.isRtl ? 'rtl' : undefined}>
-        <Button round color="translucent" size="smaller" ariaLabel={lang('Close')} onClick={onClose}>
-          <i className="icon icon-close" />
-        </Button>
+        <Button
+          round
+          color="translucent"
+          size="tiny"
+          ariaLabel={lang('Close')}
+          onClick={onClose}
+          iconName="close"
+        />
         <div className="modal-title">
           {renderingStickerSet ? renderText(renderingStickerSet.title, ['emoji', 'links']) : lang('AccDescrStickerSet')}
         </div>
@@ -204,7 +207,7 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
           trigger={MoreMenuButton}
           positionX="right"
         >
-          <MenuItem icon="copy" onClick={handleCopyLink}>{lang('StickersCopy')}</MenuItem>
+          <MenuItem icon="copy" onClick={handleCopyLink}>{lang('CopyLink')}</MenuItem>
         </DropdownMenu>
       </div>
     );
@@ -221,24 +224,23 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
         <>
           <div ref={containerRef} className="stickers custom-scroll" onScroll={handleContentScroll}>
             <div className="shared-canvas-container stickers-grid">
-              <canvas ref={sharedCanvasRef} className="shared-canvas" />
-              {renderingStickerSet.stickers.map((sticker) => (
-                <StickerButton
-                  sticker={sticker}
-                  size={isEmoji ? EMOJI_SIZE_MODAL : STICKER_SIZE_MODAL}
-                  observeIntersection={observeIntersection}
-                  onClick={canSendStickers && !isEmoji ? handleSelect : undefined}
-                  clickArg={sticker}
-                  isSavedMessages={isSavedMessages}
-                  isCurrentUserPremium={isCurrentUserPremium}
-                  sharedCanvasRef={sharedCanvasRef}
-                />
-              ))}
+              <SharedCanvas>
+                {renderingStickerSet.stickers.map((sticker) => (
+                  <StickerButton
+                    sticker={sticker}
+                    size={isEmoji ? EMOJI_SIZE_MODAL : STICKER_SIZE_MODAL}
+                    observeIntersection={observeIntersection}
+                    onClick={canSendStickers && !isEmoji ? handleSelect : undefined}
+                    clickArg={sticker}
+                    isSavedMessages={isSavedMessages}
+                    isCurrentUserPremium={isCurrentUserPremium}
+                  />
+                ))}
+              </SharedCanvas>
             </div>
           </div>
           <div className="button-wrapper">
             <Button
-              size="smaller"
               fluid
               color={isAdded ? 'danger' : 'primary'}
               onClick={handleButtonClick}
@@ -256,31 +258,36 @@ const StickerSetModal: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { fromSticker, stickerSetShortName }): StateProps => {
+  (global, { fromSticker, stickerSetShortName }): Complete<StateProps> => {
     const currentMessageList = selectCurrentMessageList(global);
     const { chatId, threadId } = currentMessageList || {};
     const chat = chatId && selectChat(global, chatId);
     const chatFullInfo = chatId ? selectChatFullInfo(global, chatId) : undefined;
-    const sendOptions = chat ? getAllowedAttachmentOptions(chat, chatFullInfo) : undefined;
+    const chatBot = chatId && selectBot(global, chatId);
+    const isSavedMessages = chatId ? selectIsChatWithSelf(global, chatId) : undefined;
+
+    const sendOptions = chat
+      ? getAllowedAttachmentOptions(chat, chatFullInfo, Boolean(chatBot), isSavedMessages)
+      : undefined;
     const threadInfo = chatId && threadId ? selectThreadInfo(global, chatId, threadId) : undefined;
     const isMessageThread = Boolean(!threadInfo?.isCommentsInfo && threadInfo?.fromChannelId);
     const topic = chatId && threadId ? selectTopic(global, chatId, threadId) : undefined;
     const canSendStickers = Boolean(
       chat && threadId && getCanPostInChat(chat, topic, isMessageThread, chatFullInfo)
-        && sendOptions?.canSendStickers,
+      && sendOptions?.canSendStickers,
     );
-    const isSavedMessages = Boolean(chatId) && selectIsChatWithSelf(global, chatId);
 
     const stickerSetInfo = fromSticker ? fromSticker.stickerSetInfo
       : stickerSetShortName ? { shortName: stickerSetShortName } : undefined;
 
     const stickerSet = stickerSetInfo ? selectStickerSet(global, stickerSetInfo) : undefined;
+    const paidMessagesStars = chatId ? selectPeerPaidMessagesStars(global, chatId) : undefined;
 
     return {
       canScheduleUntilOnline: Boolean(chatId) && selectCanScheduleUntilOnline(global, chatId),
       canSendStickers,
       isSavedMessages,
-      shouldSchedule: selectShouldSchedule(global),
+      shouldSchedule: !paidMessagesStars && selectShouldSchedule(global),
       stickerSet,
       isCurrentUserPremium: selectIsCurrentUserPremium(global),
       shouldUpdateStickerSetOrder: global.settings.byKey.shouldUpdateStickerSetOrder,

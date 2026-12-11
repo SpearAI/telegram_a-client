@@ -1,15 +1,13 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
-  memo, useEffect, useMemo, useRef, useState,
-} from '../../../lib/teact/teact';
+import { memo, type StateHookSetter, useEffect, useMemo, useRef, useState } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type {
   ApiAttachment, ApiChatMember, ApiMessage, ApiSticker,
 } from '../../../api/types';
-import type { GlobalState, MessageListType } from '../../../global/types';
-import type { ThreadId } from '../../../types';
-import type { Signal } from '../../../util/signals';
+import type { GlobalState, TabState } from '../../../global/types';
+import type { MessageListType, ThreadId } from '../../../types';
+import type { RichEditorTooltipsConfig } from '../../common/tooltips/types';
+import type { RichEditor } from './richEditorTypes';
 
 import {
   BASE_EMOJI_KEYWORD_LANG,
@@ -18,43 +16,49 @@ import {
   SUPPORTED_PHOTO_CONTENT_TYPES,
   SUPPORTED_VIDEO_CONTENT_TYPES,
 } from '../../../config';
-import { requestMutation } from '../../../lib/fasterdom/fasterdom';
-import { getAttachmentMediaType, isUserId } from '../../../global/helpers';
-import { selectChatFullInfo, selectIsChatWithSelf } from '../../../global/selectors';
+import { requestMeasure, requestMutation } from '../../../lib/fasterdom/fasterdom';
+import { getAttachmentMediaType } from '../../../global/helpers';
+import {
+  selectCanSetVideoCover, selectChatFullInfo, selectIsChatWithSelf, selectIsCurrentUserPremium, selectTabState,
+} from '../../../global/selectors';
 import { selectCurrentLimit } from '../../../global/selectors/limits';
+import { selectLanguageCode } from '../../../global/selectors/settings';
 import buildClassName from '../../../util/buildClassName';
 import captureEscKeyListener from '../../../util/captureEscKeyListener';
+import calcTextLineHeightAndCount from '../../../util/element/calcTextLineHeightAndCount';
 import { validateFiles } from '../../../util/files';
+import { formatStarsAsIcon } from '../../../util/localization/format';
 import { removeAllSelections } from '../../../util/selection';
 import { openSystemFilesDialog } from '../../../util/systemFilesDialog';
+import { getAttachedStickers } from '../../ui/mediaEditor/editDocument';
+import { checkCanEncodeVideo } from '../../ui/mediaEditor/export/videoCapabilities';
+import { fetchVideoProbe } from '../../ui/mediaEditor/export/videoProbe';
+import { getGifLevel, getOutputSize } from '../../ui/mediaEditor/export/videoQuality';
+import { buildRichMessageFromFormatted, getRichInputAsFormatted } from '../../ui/textInput/richText';
+import buildAttachment, { applyVideoEdit } from './helpers/buildAttachment';
 import getFilesFromDataTransferItems from './helpers/getFilesFromDataTransferItems';
-import { getHtmlTextLength } from './helpers/getHtmlTextLength';
+import { getRichMessageText } from './helpers/richEditorComposer';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
-import useDerivedState from '../../../hooks/useDerivedState';
+import useDerivedSignal from '../../../hooks/useDerivedSignal';
 import useEffectOnce from '../../../hooks/useEffectOnce';
 import useFlag from '../../../hooks/useFlag';
-import useGetSelectionRange from '../../../hooks/useGetSelectionRange';
+import useFrozenProps from '../../../hooks/useFrozenProps';
+import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 import useResizeObserver from '../../../hooks/useResizeObserver';
-import useScrolledState from '../../../hooks/useScrolledState';
-import useCustomEmojiTooltip from './hooks/useCustomEmojiTooltip';
-import useEmojiTooltip from './hooks/useEmojiTooltip';
-import useMentionTooltip from './hooks/useMentionTooltip';
 
 import Button from '../../ui/Button';
 import DropdownMenu from '../../ui/DropdownMenu';
+import MediaEditor, { type MediaEditorResult } from '../../ui/mediaEditor/MediaEditor';
 import MenuItem from '../../ui/MenuItem';
 import Modal from '../../ui/Modal';
 import AttachmentModalItem from './AttachmentModalItem';
-import CustomEmojiTooltip from './CustomEmojiTooltip.async';
 import CustomSendMenu from './CustomSendMenu.async';
-import EmojiTooltip from './EmojiTooltip.async';
-import MentionTooltip from './MentionTooltip';
-import MessageInput from './MessageInput';
+import MessageInput from './MessageInput.async';
 import SymbolMenuButton from './SymbolMenuButton';
 
 import styles from './AttachmentModal.module.scss';
@@ -62,29 +66,34 @@ import styles from './AttachmentModal.module.scss';
 export type OwnProps = {
   chatId: string;
   threadId: ThreadId;
+  richEditor: RichEditor;
   attachments: ApiAttachment[];
   editingMessage?: ApiMessage;
   messageListType?: MessageListType;
-  getHtml: Signal<string>;
   canShowCustomSendMenu?: boolean;
   isReady: boolean;
   isForMessage?: boolean;
   shouldSchedule?: boolean;
-  shouldSuggestCompression?: boolean;
   shouldForceCompression?: boolean;
   shouldForceAsFile?: boolean;
   isForCurrentMessageList?: boolean;
   forceDarkTheme?: boolean;
-  onCaptionUpdate: (html: string) => void;
+  canScheduleUntilOnline?: boolean;
+  canSchedule?: boolean;
+  canSendGifs?: boolean;
+  starsForAllMessages: number;
+  shouldSendGrouped: boolean;
+  onSendGroupedChange: (shouldSendGrouped: boolean) => void;
   onSend: (sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true) => void;
   onFileAppend: (files: File[], isSpoiler?: boolean) => void;
-  onAttachmentsUpdate: (attachments: ApiAttachment[]) => void;
+  onAttachmentsUpdate: StateHookSetter<ApiAttachment[]>;
   onClear: NoneToVoidFunction;
   onSendSilent: (sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true) => void;
-  onSendScheduled: (sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true) => void;
-  onCustomEmojiSelect: (emoji: ApiSticker) => void;
-  onRemoveSymbol: VoidFunction;
-  onEmojiSelect: (emoji: string) => void;
+  onSendScheduled: (
+    sendCompressed: boolean, sendGrouped: boolean, isInvertedMedia?: true,
+    scheduledAt?: number, scheduleRepeatPeriod?: number,
+  ) => void;
+  onSendWhenOnline?: NoneToVoidFunction;
 };
 
 type StateProps = {
@@ -92,24 +101,30 @@ type StateProps = {
   currentUserId?: string;
   groupChatMembers?: ApiChatMember[];
   recentEmojis: string[];
-  editingMessage?: ApiMessage;
   baseEmojiKeywords?: Record<string, string[]>;
   emojiKeywords?: Record<string, string[]>;
   shouldSuggestCustomEmoji?: boolean;
-  customEmojiForEmoji?: ApiSticker[];
+  topGuestBotIds?: string[];
   captionLimit: number;
   attachmentSettings: GlobalState['attachmentSettings'];
+  shouldSaveAttachmentsCompression?: boolean;
+  shouldOpenMessageMediaEditor?: boolean;
+  messageMediaEditorVideoTime?: number;
+  aiMessageEditorPendingResult?: TabState['aiMessageEditorPendingResult'];
+  isCurrentUserPremium?: boolean;
+  canSetVideoCover?: boolean;
 };
 
 const ATTACHMENT_MODAL_INPUT_ID = 'caption-input-text';
+const VIDEO_ENCODER_CHECK_SIZE = { width: 1920, height: 1080 };
 const DROP_LEAVE_TIMEOUT_MS = 150;
-const MAX_LEFT_CHARS_TO_SHOW = 100;
+const CLOSE_MENU_ANIMATION_DURATION = 200;
 
-const AttachmentModal: FC<OwnProps & StateProps> = ({
+const AttachmentModal = ({
   chatId,
   threadId,
+  richEditor,
   attachments,
-  getHtml,
   editingMessage,
   canShowCustomSendMenu,
   captionLimit,
@@ -117,42 +132,52 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
   isChatWithSelf,
   currentUserId,
   groupChatMembers,
+  topGuestBotIds,
   recentEmojis,
   baseEmojiKeywords,
   emojiKeywords,
+  isCurrentUserPremium,
   isForMessage,
   shouldSchedule,
   shouldSuggestCustomEmoji,
-  customEmojiForEmoji,
   attachmentSettings,
-  shouldSuggestCompression,
+  shouldSaveAttachmentsCompression,
   shouldForceCompression,
   shouldForceAsFile,
   isForCurrentMessageList,
   forceDarkTheme,
+  canScheduleUntilOnline,
+  canSchedule,
+  canSendGifs,
+  starsForAllMessages,
+  shouldSendGrouped,
+  shouldOpenMessageMediaEditor,
+  messageMediaEditorVideoTime,
+  aiMessageEditorPendingResult,
+  canSetVideoCover,
   onAttachmentsUpdate,
-  onCaptionUpdate,
   onSend,
+  onSendGroupedChange,
   onFileAppend,
   onClear,
   onSendSilent,
   onSendScheduled,
-  onCustomEmojiSelect,
-  onRemoveSymbol,
-  onEmojiSelect,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const svgRef = useRef<SVGSVGElement>(null);
-  const { addRecentCustomEmoji, addRecentEmoji, updateAttachmentSettings } = getActions();
+  onSendWhenOnline,
+}: OwnProps & StateProps) => {
+  const ref = useRef<HTMLDivElement>();
+  const svgRef = useRef<SVGSVGElement>();
+  const {
+    addRecentCustomEmoji, addRecentEmoji, updateAttachmentSettings, resetMessageMediaEditorRequest,
+    updateShouldSaveAttachmentsCompression, openAiMessageEditorModal, clearAiMessageEditorPendingResult,
+  } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
+  const getRichValue = richEditor.getCurrentValue;
 
-  // eslint-disable-next-line no-null/no-null
-  const mainButtonRef = useRef<HTMLButtonElement | null>(null);
-  // eslint-disable-next-line no-null/no-null
-  const inputRef = useRef<HTMLDivElement>(null);
+  const mainButtonRef = useRef<HTMLButtonElement>();
+  const inputRef = useRef<HTMLDivElement>();
+  const captionRef = useRef<HTMLDivElement>();
+  const attachmentsRef = useRef<HTMLDivElement>();
 
   const hideTimeoutRef = useRef<number>();
   const prevAttachments = usePreviousDeprecated(attachments);
@@ -163,29 +188,83 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
   const isInAlbum = editingMessage && editingMessage?.groupedId;
   const isEditingMessageFile = isEditing && attachments?.length && getAttachmentMediaType(attachments[0]);
   const notEditingFile = isEditingMessageFile !== 'file';
+  const hasGifFromPicker = renderingAttachments?.some((a) => a.gif);
 
   const [isSymbolMenuOpen, openSymbolMenu, closeSymbolMenu] = useFlag();
+  const [editingAttachmentIndex, setEditingAttachmentIndex] = useState<number | undefined>(undefined);
+  const [hasEditorGhost, setHasEditorGhost] = useState<boolean | undefined>();
+  const [editorVideoTime, setEditorVideoTime] = useState<number | undefined>();
+  // `true` when the modal was opened straight into the editor (from the Media Viewer / reply), so the
+  // attachment only exists to be edited — cancelling the editor should dismiss the whole modal.
+  const wasOpenedAsEditorRef = useRef(false);
+  const [shouldShowAiButton, setShouldShowAiButton] = useState(false);
+  const editingAttachment = editingAttachmentIndex !== undefined
+    ? attachments[editingAttachmentIndex] : undefined;
+  const editorSource = useMemo(() => (editingAttachment ? {
+    blobUrl: editingAttachment.sourceBlobUrl ?? editingAttachment.blobUrl,
+    mimeType: editingAttachment.mimeType,
+    filename: editingAttachment.filename,
+  } : undefined), [editingAttachment]);
+  const editorSourceSizeHint = editingAttachment && !editingAttachment.editState
+    ? editingAttachment.sourceDimensions ?? editingAttachment.quick : undefined;
 
-  const [shouldSendCompressed, setShouldSendCompressed] = useState(
-    shouldSuggestCompression ?? attachmentSettings.shouldCompress,
-  );
+  useEffect(() => {
+    if (shouldOpenMessageMediaEditor && attachments.length) {
+      setEditingAttachmentIndex(0);
+      setHasEditorGhost(undefined);
+      setEditorVideoTime(messageMediaEditorVideoTime);
+      wasOpenedAsEditorRef.current = true;
+      resetMessageMediaEditorRequest();
+    }
+  }, [shouldOpenMessageMediaEditor, attachments.length, messageMediaEditorVideoTime]);
+
+  const shouldSendCompressed = attachmentSettings.shouldCompress;
   const isSendingCompressed = Boolean(
-    (shouldSendCompressed || shouldForceCompression || isInAlbum) && !shouldForceAsFile,
+    (shouldSendCompressed || shouldForceCompression || isInAlbum || hasGifFromPicker) && !shouldForceAsFile,
   );
-  const [shouldSendGrouped, setShouldSendGrouped] = useState(attachmentSettings.shouldSendGrouped);
+  const [canEncodeVideo, setCanEncodeVideo] = useState<boolean | undefined>();
+  const hasVideoAttachments = attachments.some(({ mimeType }) => SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType));
+  useEffect(() => {
+    if (!hasVideoAttachments || canEncodeVideo !== undefined) return;
+    void checkCanEncodeVideo(VIDEO_ENCODER_CHECK_SIZE).then(setCanEncodeVideo);
+  }, [hasVideoAttachments, canEncodeVideo]);
+
+  useEffect(() => {
+    if (isMobile) return;
+
+    attachments.forEach(({
+      mimeType, blobUrl, sourceBlobUrl, quick, editState,
+    }) => {
+      if (!blobUrl || !SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType)) return;
+
+      void fetchVideoProbe(sourceBlobUrl ?? blobUrl);
+      if (quick && !editState) void checkCanEncodeVideo(getOutputSize(quick, 'transcode'));
+    });
+  }, [attachments, isMobile]);
+
+  // A picker GIF is sent by its server reference, so edits would be lost
+  const getCanEditAttachment = (attachment: ApiAttachment) => !attachment.gif && (
+    !SUPPORTED_VIDEO_CONTENT_TYPES.has(attachment.mimeType) || canEncodeVideo !== false
+    || Boolean(canSetVideoCover && isSendingCompressed)
+    || Boolean(attachment.quick && !getGifLevel(attachment.quick))
+  );
+
+  const shouldShowGifSeparateHint = shouldSendGrouped && isSendingCompressed && attachments.length > 1
+    && attachments.some(({ shouldSendAsGif }) => shouldSendAsGif);
   const isInvertedMedia = attachmentSettings.isInvertedMedia;
-
-  const {
-    handleScroll: handleAttachmentsScroll,
-    isAtBeginning: areAttachmentsNotScrolled,
-    isAtEnd: areAttachmentsScrolledToBottom,
-  } = useScrolledState();
-
-  const { handleScroll: handleCaptionScroll, isAtBeginning: isCaptionNotScrolled } = useScrolledState();
+  const [shouldSendInHighQuality, setShouldSendInHighQuality] = useState(
+    attachmentSettings.shouldSendInHighQuality,
+  );
+  const [renderingShouldSendInHighQuality, setRenderingShouldSendInHighQuality] = useState(shouldSendInHighQuality);
 
   const isOpen = Boolean(attachments.length);
+  const { starsForAllMessages: frozenStarsForAllMessages } = useFrozenProps({ starsForAllMessages }, !isOpen);
+  const { observe: observeIntersection } = useIntersectionObserver({ rootRef: attachmentsRef, isDisabled: !isOpen });
   const renderingIsOpen = Boolean(renderingAttachments?.length);
+  const hasPreparingAttachments = attachments.some(({ isPreparing }) => isPreparing);
   const [isHovered, markHovered, unmarkHovered] = useFlag();
+
+  const timerRef = useRef<number | undefined>();
 
   useEffect(() => {
     if (!isOpen) {
@@ -194,12 +273,24 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     }
   }, [closeSymbolMenu, isOpen]);
 
+  useEffect(() => {
+    if (hasGifFromPicker) {
+      updateShouldSaveAttachmentsCompression({ shouldSave: false });
+      onSendGroupedChange(false);
+    }
+  }, [hasGifFromPicker, updateShouldSaveAttachmentsCompression, onSendGroupedChange]);
+
   const [hasMedia, hasOnlyMedia] = useMemo(() => {
     const onlyMedia = Boolean(renderingAttachments?.every((a) => a.quick || a.audio));
     if (onlyMedia) return [true, true];
     const oneMedia = Boolean(renderingAttachments?.some((a) => a.quick || a.audio));
     return [oneMedia, false];
   }, [renderingAttachments]);
+
+  const areAllItemsAudio = useMemo(() => (
+    Boolean(renderingAttachments?.length
+      && renderingAttachments.every((a) => SUPPORTED_AUDIO_CONTENT_TYPES.has(a.mimeType)))
+  ), [renderingAttachments]);
 
   const [hasSpoiler, isEverySpoiler] = useMemo(() => {
     const areAllSpoilers = Boolean(renderingAttachments?.every((a) => a.shouldSendAsSpoiler));
@@ -208,67 +299,75 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     return [hasOneSpoiler, false];
   }, [renderingAttachments]);
 
-  const getSelectionRange = useGetSelectionRange(`#${EDITABLE_INPUT_MODAL_ID}`);
+  const handleCustomEmojiSelect = useLastCallback((emoji: ApiSticker) => {
+    richEditor.insertContent({ type: 'customEmoji', emoji });
+  });
 
-  const {
-    isEmojiTooltipOpen,
-    filteredEmojis,
-    filteredCustomEmojis,
-    insertEmoji,
-    closeEmojiTooltip,
-  } = useEmojiTooltip(
-    Boolean(isReady && (isForCurrentMessageList || !isForMessage) && renderingIsOpen),
-    getHtml,
-    onCaptionUpdate,
-    EDITABLE_INPUT_MODAL_ID,
-    recentEmojis,
+  const handleRemoveSymbol = useLastCallback(() => {
+    richEditor.deleteCharacterBeforeSelection();
+  });
+
+  const handleEmojiSelect = useLastCallback((emoji: string) => {
+    richEditor.insertContent({ type: 'text', text: emoji });
+  });
+
+  const getTooltipBoundary = useLastCallback(() => captionRef.current);
+  const getRichEditorTooltipContext = useLastCallback(() => ({
+    chatId,
+    threadId,
+    currentUserId,
+    groupChatMembers,
+    topGuestBotIds,
+    recentEmojiIds: recentEmojis,
     baseEmojiKeywords,
     emojiKeywords,
-  );
-
-  const {
-    isCustomEmojiTooltipOpen,
-    insertCustomEmoji,
-    closeCustomEmojiTooltip,
-  } = useCustomEmojiTooltip(
-    Boolean(isReady && (isForCurrentMessageList || !isForMessage) && renderingIsOpen && shouldSuggestCustomEmoji),
-    getHtml,
-    onCaptionUpdate,
-    getSelectionRange,
-    inputRef,
-    customEmojiForEmoji,
-  );
-
-  const {
-    isMentionTooltipOpen,
-    closeMentionTooltip,
-    insertMention,
-    mentionFilteredUsers,
-  } = useMentionTooltip(
-    Boolean(isReady && isForCurrentMessageList && renderingIsOpen),
-    getHtml,
-    onCaptionUpdate,
-    getSelectionRange,
-    inputRef,
-    groupChatMembers,
-    undefined,
-    currentUserId,
-  );
+    isCurrentUserPremium,
+  }));
+  const getIsCaptionTooltipEnabled = useLastCallback(() => Boolean(
+    isReady && (isForCurrentMessageList || !isForMessage) && renderingIsOpen,
+  ));
+  const getIsCaptionCustomEmojiEnabled = useLastCallback(() => Boolean(
+    getIsCaptionTooltipEnabled() && shouldSuggestCustomEmoji,
+  ));
+  const getIsCaptionMentionEnabled = useLastCallback(() => Boolean(
+    isReady && (isForCurrentMessageList || !isForMessage) && renderingIsOpen,
+  ));
+  const richEditorTooltips = useMemo<RichEditorTooltipsConfig>(() => ({
+    emoji: {
+      isEnabled: getIsCaptionTooltipEnabled,
+      addRecentEmoji,
+      addRecentCustomEmoji,
+    },
+    customEmoji: {
+      isEnabled: getIsCaptionCustomEmojiEnabled,
+      addRecentCustomEmoji,
+    },
+    mention: { isEnabled: getIsCaptionMentionEnabled },
+    formatter: {
+      isEnabled: getIsCaptionTooltipEnabled,
+      capabilities: 'basic',
+    },
+    getTooltipBoundary,
+    getContext: getRichEditorTooltipContext,
+  }), [
+    addRecentCustomEmoji, addRecentEmoji, getIsCaptionCustomEmojiEnabled,
+    getIsCaptionMentionEnabled, getIsCaptionTooltipEnabled, getRichEditorTooltipContext, getTooltipBoundary,
+  ]);
 
   useEffect(() => (isOpen ? captureEscKeyListener(onClear) : undefined), [isOpen, onClear]);
 
   useEffect(() => {
     if (isOpen) {
-      setShouldSendCompressed(shouldSuggestCompression ?? attachmentSettings.shouldCompress);
-      setShouldSendGrouped(attachmentSettings.shouldSendGrouped);
+      onSendGroupedChange(attachmentSettings.shouldSendGrouped);
+      setShouldSendInHighQuality(attachmentSettings.shouldSendInHighQuality);
     }
-  }, [attachmentSettings, isOpen, shouldSuggestCompression]);
+  }, [attachmentSettings, isOpen, onSendGroupedChange]);
 
   useEffect(() => {
     if (!isOpen) {
       updateAttachmentSettings({ isInvertedMedia: undefined });
     }
-  }, [updateAttachmentSettings, isOpen, shouldSuggestCompression]);
+  }, [updateAttachmentSettings, isOpen]);
 
   function setIsInvertedMedia(value?: true) {
     updateAttachmentSettings({ isInvertedMedia: value });
@@ -285,20 +384,93 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     handleContextMenu,
     handleContextMenuClose,
     handleContextMenuHide,
-  } = useContextMenuHandlers(mainButtonRef, !canShowCustomSendMenu || !isOpen);
+  } = useContextMenuHandlers(
+    mainButtonRef, !canShowCustomSendMenu || !isOpen || hasPreparingAttachments,
+  );
 
-  const sendAttachments = useLastCallback((isSilent?: boolean, shouldSendScheduled?: boolean) => {
-    if (isOpen) {
-      const send = ((shouldSchedule || shouldSendScheduled) && isForMessage && !editingMessage) ? onSendScheduled
-        : isSilent ? onSendSilent : onSend;
-      send(isSendingCompressed, shouldSendGrouped, isInvertedMedia);
-      updateAttachmentSettings({
-        shouldCompress: shouldSuggestCompression === undefined ? isSendingCompressed : undefined,
-        shouldSendGrouped,
-        isInvertedMedia,
-      });
+  // Follows the caption only while it is shown, so typing in the main composer schedules no measurement
+  const getCaptionText = useDerivedSignal(
+    () => (isOpen && isForMessage ? getRichMessageText(getRichValue()) : undefined),
+    [getRichValue, isForMessage, isOpen],
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      // Sending clears the caption, while cancelling keeps it and the button through the close animation
+      if (richEditor.isEmpty()) setShouldShowAiButton(false);
+      return;
     }
+
+    requestMeasure(() => {
+      const input = inputRef.current;
+      if (!getCaptionText() || !input) {
+        setShouldShowAiButton(false);
+        return;
+      }
+      const { totalLines } = calcTextLineHeightAndCount(input, true);
+      setShouldShowAiButton(totalLines >= 3);
+    });
+  }, [getCaptionText, isOpen, richEditor]);
+
+  const handleCloseAnimationEnd = useLastCallback(() => {
+    setShouldShowAiButton(false);
   });
+
+  const handleOpenAiEditor = useLastCallback(() => {
+    if (!isForMessage) return;
+    const { text, entities } = getRichInputAsFormatted(getRichValue()) || { text: '' };
+    openAiMessageEditorModal({
+      chatId,
+      threadId,
+      content: { type: 'text', text: { text, entities } },
+      isFromAttachment: true,
+      isEditing: Boolean(editingMessage),
+    });
+  });
+
+  const sendAttachments = useLastCallback((
+    isSilent?: boolean, scheduledAt?: number | true, scheduleRepeatPeriod?: number,
+  ) => {
+    if (!isOpen || hasPreparingAttachments) return;
+
+    const shouldSendScheduled = (shouldSchedule || scheduledAt) && isForMessage && !editingMessage;
+    if (shouldSendScheduled) {
+      const actualScheduledAt = typeof scheduledAt === 'number' ? scheduledAt : undefined;
+      onSendScheduled(isSendingCompressed, shouldSendGrouped, isInvertedMedia, actualScheduledAt, scheduleRepeatPeriod);
+    } else if (isSilent) {
+      onSendSilent(isSendingCompressed, shouldSendGrouped, isInvertedMedia);
+    } else {
+      onSend(isSendingCompressed, shouldSendGrouped, isInvertedMedia);
+    }
+
+    updateAttachmentSettings({
+      ...(shouldSaveAttachmentsCompression && {
+        defaultAttachmentCompression: attachmentSettings.shouldCompress ? 'compress' : 'original',
+      }),
+      shouldSendGrouped,
+      isInvertedMedia,
+      shouldSendInHighQuality,
+    });
+  });
+
+  const handleSendWithAiResult = useLastCallback(() => {
+    if (!isForMessage || !aiMessageEditorPendingResult?.shouldSendWithAttachments
+      || !isOpen || hasPreparingAttachments) return;
+    if (aiMessageEditorPendingResult.chatId !== chatId || aiMessageEditorPendingResult.threadId !== threadId) return;
+
+    const { content, isSilent, scheduledAt, scheduleRepeatPeriod } = aiMessageEditorPendingResult;
+
+    if (content.type === 'text') {
+      richEditor.setValue(buildRichMessageFromFormatted(content.text));
+    }
+
+    sendAttachments(isSilent, scheduledAt, scheduleRepeatPeriod);
+    clearAiMessageEditorPendingResult();
+  });
+
+  useEffect(() => {
+    handleSendWithAiResult();
+  }, [aiMessageEditorPendingResult, hasPreparingAttachments, handleSendWithAiResult]);
 
   const handleSendSilent = useLastCallback(() => {
     sendAttachments(true);
@@ -367,6 +539,8 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
   });
 
   const handleDelete = useLastCallback((index: number) => {
+    const { sourceBlobUrl } = attachments[index];
+    if (sourceBlobUrl) URL.revokeObjectURL(sourceBlobUrl);
     onAttachmentsUpdate(attachments.filter((a, i) => i !== index));
   });
 
@@ -375,6 +549,17 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
       ...a,
       shouldSendAsSpoiler: true,
     })));
+  });
+
+  const handleToggleShouldCompress = useLastCallback(() => {
+    const newValue = !shouldSendCompressed;
+    updateAttachmentSettings({ shouldCompress: newValue });
+  });
+
+  const handleToggleQuality = useLastCallback(() => {
+    const newValue = !shouldSendInHighQuality;
+    setShouldSendInHighQuality(newValue);
+    updateAttachmentSettings({ shouldSendInHighQuality: newValue });
   });
 
   const handleDisableSpoilers = useLastCallback(() => {
@@ -392,6 +577,46 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
 
       return attachment;
     }));
+  });
+
+  const handleEdit = useLastCallback((index: number, hasGhost?: boolean, videoTime?: number) => {
+    setEditingAttachmentIndex(index);
+    setHasEditorGhost(hasGhost);
+    setEditorVideoTime(videoTime);
+  });
+
+  const handleCloseEditor = useLastCallback(() => {
+    setEditingAttachmentIndex(undefined);
+    // Exiting the editor without applying: if the modal only existed to host it, close it entirely
+    if (wasOpenedAsEditorRef.current) {
+      wasOpenedAsEditorRef.current = false;
+      onClear();
+    }
+  });
+
+  const handleApplyEdit = useLastCallback(async (result: MediaEditorResult) => {
+    if (editingAttachmentIndex === undefined || result.kind === 'avatar' || result.kind === 'story') return;
+
+    wasOpenedAsEditorRef.current = false;
+    setEditingAttachmentIndex(undefined);
+
+    const editedAttachment = attachments[editingAttachmentIndex];
+    const newAttachment = result.kind === 'photo'
+      ? await buildAttachment(result.file.name, result.file, {
+        shouldSendAsFile: editedAttachment.shouldSendAsFile,
+        shouldSendAsSpoiler: editedAttachment.shouldSendAsSpoiler,
+        shouldSendInHighQuality: editedAttachment.shouldSendInHighQuality,
+        sourceBlobUrl: editedAttachment.sourceBlobUrl ?? editedAttachment.blobUrl,
+        editState: result.editState,
+        videoProcessing: result.gifProcessing,
+        shouldSendAsGif: result.gifProcessing ? true : undefined,
+        attachedStickers: getAttachedStickers(result.editState.document),
+      })
+      : applyVideoEdit(editedAttachment, result);
+
+    onAttachmentsUpdate((currentAttachments) => currentAttachments.map((attachment) => (
+      attachment.uniqueId === editedAttachment.uniqueId ? newAttachment : attachment
+    )));
   });
 
   const handleResize = useLastCallback(() => {
@@ -423,43 +648,68 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     });
   }, [lang, isOpen]);
 
-  const MoreMenuButton: FC<{ onTrigger: () => void; isOpen?: boolean }> = useMemo(() => {
-    return ({ onTrigger, isOpen: isMenuOpen }) => (
+  const MoreMenuButton = useMemo(() => {
+    return ({ onTrigger, isOpen: isMenuOpen }: { isOpen?: boolean; onTrigger: () => void }) => (
       <Button
         round
         ripple={!isMobile}
-        size="smaller"
+        size="tiny"
         color="translucent"
         className={isMenuOpen ? 'active' : ''}
         onClick={onTrigger}
-        ariaLabel="More actions"
-      >
-        <i className="icon icon-more" />
-      </Button>
+        ariaLabel={lang('AccDescrMoreOptions')}
+        iconName="more"
+      />
     );
-  }, [isMobile]);
-
-  const leftChars = useDerivedState(() => {
-    if (!renderingIsOpen) return undefined;
-
-    const leftCharsBeforeLimit = captionLimit - getHtmlTextLength(getHtml());
-    return leftCharsBeforeLimit <= MAX_LEFT_CHARS_TO_SHOW ? leftCharsBeforeLimit : undefined;
-  }, [captionLimit, getHtml, renderingIsOpen]);
+  }, [isMobile, lang]);
 
   const isQuickGallery = isSendingCompressed && hasOnlyMedia;
 
-  const [areAllPhotos, areAllVideos, areAllAudios] = useMemo(() => {
-    if (!isQuickGallery || !renderingAttachments) return [false, false, false];
-    const everyPhoto = renderingAttachments.every((a) => SUPPORTED_PHOTO_CONTENT_TYPES.has(a.mimeType));
-    const everyVideo = renderingAttachments.every((a) => SUPPORTED_VIDEO_CONTENT_TYPES.has(a.mimeType));
-    const everyAudio = renderingAttachments.every((a) => SUPPORTED_AUDIO_CONTENT_TYPES.has(a.mimeType));
-    return [everyPhoto, everyVideo, everyAudio];
+  const shouldPreviewAsFile = !isSendingCompressed || areAllItemsAudio;
+
+  const {
+    areAllPhotos, areAllVideos, areAllAudios, hasAnyPhoto,
+  } = useMemo(() => {
+    if (!isQuickGallery || !renderingAttachments) {
+      return {
+        areAllPhotos: false,
+        areAllVideos: false,
+        areAllAudios: false,
+        hasAnyPhoto: false,
+      };
+    }
+    return {
+      areAllPhotos: renderingAttachments.every((a) => (
+        SUPPORTED_PHOTO_CONTENT_TYPES.has(a.mimeType) && !a.shouldSendAsGif
+      )),
+      areAllVideos: renderingAttachments.every((a) => (
+        SUPPORTED_VIDEO_CONTENT_TYPES.has(a.mimeType) || a.shouldSendAsGif
+      )),
+      areAllAudios: renderingAttachments.every((a) => SUPPORTED_AUDIO_CONTENT_TYPES.has(a.mimeType)),
+      hasAnyPhoto: renderingAttachments.some((a) => (
+        SUPPORTED_PHOTO_CONTENT_TYPES.has(a.mimeType) && !a.shouldSendAsGif
+      )),
+    };
   }, [renderingAttachments, isQuickGallery]);
 
   const hasAnySpoilerable = useMemo(() => {
     if (!renderingAttachments) return false;
     return renderingAttachments.some((a) => !SUPPORTED_AUDIO_CONTENT_TYPES.has(a.mimeType));
   }, [renderingAttachments]);
+
+  useEffect(() => {
+    if (shouldSendInHighQuality === renderingShouldSendInHighQuality) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setRenderingShouldSendInHighQuality(shouldSendInHighQuality);
+    }, CLOSE_MENU_ANIMATION_DURATION);
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+    };
+  }, [shouldSendInHighQuality, renderingShouldSendInHighQuality]);
 
   if (!renderingAttachments) {
     return undefined;
@@ -476,14 +726,31 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
   })();
 
   let title = '';
+  const attachmentsLength = renderingAttachments.length;
   if (areAllPhotos) {
-    title = lang(isEditing ? 'EditMessageReplacePhoto' : 'PreviewSender.SendPhoto', renderingAttachments.length, 'i');
+    title = lang(
+      `Attachment${isEditing ? 'Replace' : 'Send'}Photo`,
+      { count: attachmentsLength },
+      { pluralValue: attachmentsLength },
+    );
   } else if (areAllVideos) {
-    title = lang(isEditing ? 'EditMessageReplaceVideo' : 'PreviewSender.SendVideo', renderingAttachments.length, 'i');
+    title = lang(
+      `Attachment${isEditing ? 'Replace' : 'Send'}Video`,
+      { count: attachmentsLength },
+      { pluralValue: attachmentsLength },
+    );
   } else if (areAllAudios) {
-    title = lang(isEditing ? 'EditMessageReplaceAudio' : 'PreviewSender.SendAudio', renderingAttachments.length, 'i');
+    title = lang(
+      `Attachment${isEditing ? 'Replace' : 'Send'}Audio`,
+      { count: attachmentsLength },
+      { pluralValue: attachmentsLength },
+    );
   } else {
-    title = lang(isEditing ? 'EditMessageReplaceFile' : 'PreviewSender.SendFile', renderingAttachments.length, 'i');
+    title = lang(
+      `Attachment${isEditing ? 'Replace' : 'Send'}File`,
+      { count: attachmentsLength },
+      { pluralValue: attachmentsLength },
+    );
   }
 
   function renderHeader() {
@@ -492,57 +759,71 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     }
 
     return (
-      <div className="modal-header-condensed" dir={lang.isRtl ? 'rtl' : undefined}>
-        <Button round color="translucent" size="smaller" ariaLabel="Cancel attachments" onClick={onClear}>
-          <i className="icon icon-close" />
-        </Button>
+      <div className="modal-header-condensed-wide" dir={lang.isRtl ? 'rtl' : undefined}>
+        <Button
+          round
+          color="translucent"
+          size="tiny"
+          ariaLabel={lang('AriaCloseAttachmentModal')}
+          onClick={onClear}
+          iconName="close"
+        />
         <div className="modal-title">{title}</div>
         {notEditingFile && !isInAlbum
           && (
             <DropdownMenu
-              className="attachmeneditingMessaget-modal-more-menu with-menu-transitions"
+              className="with-menu-transitions"
               trigger={MoreMenuButton}
               positionX="right"
             >
-              {Boolean(!editingMessage) && (
+              {Boolean(!editingMessage) && !hasGifFromPicker && (
                 <MenuItem icon="add" onClick={handleDocumentSelect}>{lang('Add')}</MenuItem>
               )}
               {hasMedia && (
                 <>
                   {
                     canInvertMedia && (!isInvertedMedia ? (
-                      // eslint-disable-next-line react/jsx-no-bind
+
                       <MenuItem icon="move-caption-up" onClick={() => setIsInvertedMedia(true)}>
-                        {lang('PreviewSender.MoveTextUp')}
+                        {lang('ContextMoveTextUp')}
                       </MenuItem>
                     ) : (
-                      // eslint-disable-next-line react/jsx-no-bind
+
                       <MenuItem icon="move-caption-down" onClick={() => setIsInvertedMedia(undefined)}>
-                        {lang(('PreviewSender.MoveTextDown'))}
+                        {lang('ContextMoveTextDown')}
                       </MenuItem>
                     ))
                   }
                   {
-                    !shouldForceAsFile && !shouldForceCompression && (isSendingCompressed ? (
-                      // eslint-disable-next-line react/jsx-no-bind
-                      <MenuItem icon="document" onClick={() => setShouldSendCompressed(false)}>
-                        {lang(isMultiple ? 'Attachment.SendAsFiles' : 'Attachment.SendAsFile')}
+                    !shouldForceAsFile && !shouldForceCompression && !hasGifFromPicker && !areAllItemsAudio
+                    && (isSendingCompressed ? (
+
+                      <MenuItem icon="document" onClick={handleToggleShouldCompress}>
+                        {lang(isMultiple ? 'AttachmentMenuSendAllAsFiles' : 'AttachmentMenuSendAsFiles')}
                       </MenuItem>
                     ) : (
-                      // eslint-disable-next-line react/jsx-no-bind
-                      <MenuItem icon="photo" onClick={() => setShouldSendCompressed(true)}>
-                        {isMultiple ? 'Send All as Media' : 'Send as Media'}
+
+                      <MenuItem icon="media" onClick={handleToggleShouldCompress}>
+                        {lang(isMultiple ? 'AttachmentMenuSendAllAsMedia' : 'AttachmentMenuSendAsMedia')}
                       </MenuItem>
                     ))
                   }
+                  {isSendingCompressed && !editingMessage && hasAnyPhoto && (
+                    <MenuItem
+                      icon={renderingShouldSendInHighQuality ? 'sd-photo' : 'hd-photo'}
+                      onClick={handleToggleQuality}
+                    >
+                      {lang(renderingShouldSendInHighQuality ? 'SendInStandardQuality' : 'SendInHighQuality')}
+                    </MenuItem>
+                  )}
                   {isSendingCompressed && hasAnySpoilerable && Boolean(!editingMessage) && (
                     hasSpoiler ? (
                       <MenuItem icon="spoiler-disable" onClick={handleDisableSpoilers}>
-                        {lang('Attachment.DisableSpoiler')}
+                        {lang('AttachmentMenuDisableSpoiler')}
                       </MenuItem>
                     ) : (
                       <MenuItem icon="spoiler" onClick={handleEnableSpoilers}>
-                        {lang('Attachment.EnableSpoiler')}
+                        {lang('AttachmentMenuEnableSpoiler')}
                       </MenuItem>
                     )
                   )}
@@ -552,15 +833,15 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
                 shouldSendGrouped ? (
                   <MenuItem
                     icon="grouped-disable"
-                    // eslint-disable-next-line react/jsx-no-bind
-                    onClick={() => setShouldSendGrouped(false)}
+
+                    onClick={() => onSendGroupedChange(false)}
                   >
-                    Ungroup All Media
+                    {lang('AttachmentMenuUngroupAllMedia')}
                   </MenuItem>
                 ) : (
-                  // eslint-disable-next-line react/jsx-no-bind
-                  <MenuItem icon="grouped" onClick={() => setShouldSendGrouped(true)}>
-                    Group All Media
+
+                  <MenuItem icon="grouped" onClick={() => onSendGroupedChange(true)}>
+                    {lang('AttachmentMenuGroupAllMedia')}
                   </MenuItem>
                 )
               )}
@@ -570,22 +851,32 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
     );
   }
 
-  const isBottomDividerShown = !areAttachmentsScrolledToBottom || !isCaptionNotScrolled;
+  const paidSendButtonCaption = frozenStarsForAllMessages ? formatStarsAsIcon(
+    lang,
+    frozenStarsForAllMessages,
+    {
+      asFont: true,
+    },
+  ) : undefined;
 
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClear}
       header={renderHeader()}
       className={buildClassName(
         styles.root,
         isHovered && styles.hovered,
-        !areAttachmentsNotScrolled && styles.headerBorder,
         isMobile && styles.mobile,
         isSymbolMenuOpen && styles.symbolMenuOpen,
+        editingAttachment && styles.editorActive,
         forceDarkTheme && 'component-theme-dark',
       )}
+      hasAbsoluteCloseButton={Boolean(renderingAttachments)}
       noBackdropClose
+      isLowStackPriority
+      noFreezeOnClose
+      onClose={onClear}
+      onCloseAnimationEnd={handleCloseAnimationEnd}
     >
       <div
         className={styles.dropTarget}
@@ -594,19 +885,19 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onClick={unmarkHovered}
-        data-attach-description={lang('Preview.Dragging.AddItems', 10)}
+        data-attach-description={lang('AttachmentDragAddItems')}
         data-dropzone
       >
         <svg className={styles.dropOutlineContainer}>
           <rect className={styles.dropOutline} x="0" y="0" width="100%" height="100%" rx="8" />
         </svg>
         <div
+          ref={attachmentsRef}
           className={buildClassName(
             styles.attachments,
             'custom-scroll',
-            isBottomDividerShown && styles.attachmentsBottomPadding,
+            shouldPreviewAsFile && styles.asFile,
           )}
-          onScroll={handleAttachmentsScroll}
         >
           {renderingAttachments.map((attachment, i) => (
             <AttachmentModalItem
@@ -614,41 +905,34 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
               shouldDisplayCompressed={isSendingCompressed}
               shouldDisplayGrouped={shouldSendGrouped}
               isSingle={renderingAttachments.length === 1}
+              isEditing={hasEditorGhost && i === editingAttachmentIndex}
               index={i}
-              key={attachment.uniqueId || i}
+              key={attachment.uniqueId}
+              observeIntersection={observeIntersection}
               onDelete={handleDelete}
               onToggleSpoiler={handleToggleSpoiler}
+              onEdit={!isMobile && getCanEditAttachment(attachment) ? handleEdit : undefined}
             />
           ))}
         </div>
+        {shouldShowGifSeparateHint && (
+          <div className={styles.gifSeparateHint}>{lang('AttachmentGifSeparateHint')}</div>
+        )}
         <div
+          ref={captionRef}
           className={buildClassName(
             styles.captionWrapper,
-            isBottomDividerShown && styles.captionTopBorder,
           )}
         >
-          <MentionTooltip
-            isOpen={isMentionTooltipOpen}
-            filteredUsers={mentionFilteredUsers}
-            onInsertUserName={insertMention}
-            onClose={closeMentionTooltip}
-          />
-          <EmojiTooltip
-            isOpen={isEmojiTooltipOpen}
-            emojis={filteredEmojis}
-            customEmojis={filteredCustomEmojis}
-            addRecentEmoji={addRecentEmoji}
-            addRecentCustomEmoji={addRecentCustomEmoji}
-            onEmojiSelect={insertEmoji}
-            onCustomEmojiSelect={insertEmoji}
-            onClose={closeEmojiTooltip}
-          />
-          <CustomEmojiTooltip
-            chatId={chatId}
-            isOpen={isCustomEmojiTooltipOpen}
-            addRecentCustomEmoji={addRecentCustomEmoji}
-            onCustomEmojiSelect={insertCustomEmoji}
-            onClose={closeCustomEmojiTooltip}
+          <Button
+            round
+            size="tiny"
+            color="translucent"
+            tabIndex={shouldShowAiButton ? 0 : -1}
+            className={buildClassName(styles.aiButton, !shouldShowAiButton && styles.aiButtonHidden)}
+            onClick={handleOpenAiEditor}
+            ariaLabel={lang('AiMessageEditor')}
+            iconName="ai"
           />
           <div className={styles.caption}>
             <SymbolMenuButton
@@ -659,9 +943,9 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
               isSymbolMenuOpen={isSymbolMenuOpen}
               openSymbolMenu={openSymbolMenu}
               closeSymbolMenu={closeSymbolMenu}
-              onCustomEmojiSelect={onCustomEmojiSelect}
-              onRemoveSymbol={onRemoveSymbol}
-              onEmojiSelect={onEmojiSelect}
+              onCustomEmojiSelect={handleCustomEmojiSelect}
+              onRemoveSymbol={handleRemoveSymbol}
+              onEmojiSelect={handleEmojiSelect}
               isAttachmentModal
               canSendPlainText
               className="attachment-modal-symbol-menu with-menu-transitions"
@@ -673,61 +957,87 @@ const AttachmentModal: FC<OwnProps & StateProps> = ({
               id={ATTACHMENT_MODAL_INPUT_ID}
               chatId={chatId}
               threadId={threadId}
+              richEditor={richEditor}
+              tooltips={richEditorTooltips}
               isAttachmentModalInput
-              customEmojiPrefix="attachment"
-              isReady={isReady}
               isActive={isOpen}
-              getHtml={getHtml}
               editableInputId={EDITABLE_INPUT_MODAL_ID}
-              placeholder={lang('AddCaption')}
-              onUpdate={onCaptionUpdate}
+              placeholder={lang('AttachmentCaptionPlaceholder')}
               onSend={handleSendClick}
-              onScroll={handleCaptionScroll}
               canAutoFocus={Boolean(isReady && isForCurrentMessageList && attachments.length)}
-              captionLimit={leftChars}
+              maxLength={captionLimit}
               shouldSuppressFocus={isMobile && isSymbolMenuOpen}
               onSuppressedFocus={closeSymbolMenu}
             />
             <div className={styles.sendWrapper}>
               <Button
                 ref={mainButtonRef}
+                testId="attachment-send"
                 className={styles.send}
+                size="smaller"
+                inline
+                disabled={hasPreparingAttachments}
                 onClick={handleSendClick}
                 onContextMenu={canShowCustomSendMenu ? handleContextMenu : undefined}
+                iconName={!editingMessage && !shouldSchedule && !frozenStarsForAllMessages ? 'new-send' : undefined}
+                iconClassName={styles.sendIcon}
               >
-                {shouldSchedule && !editingMessage ? lang('Next') : editingMessage ? lang('Save') : lang('Send')}
+                {shouldSchedule && !editingMessage ? lang('Next')
+                  : editingMessage ? lang('Save') : paidSendButtonCaption}
               </Button>
               {canShowCustomSendMenu && (
                 <CustomSendMenu
                   isOpen={isCustomSendMenuOpen}
-                  canSchedule={isForMessage}
+                  canSchedule={canSchedule && isForMessage}
                   onSendSilent={!isChatWithSelf ? handleSendSilent : undefined}
                   onSendSchedule={handleScheduleClick}
                   onClose={handleContextMenuClose}
                   onCloseAnimationEnd={handleContextMenuHide}
                   isSavedMessages={isChatWithSelf}
+                  onSendWhenOnline={onSendWhenOnline}
+                  canScheduleUntilOnline={canScheduleUntilOnline}
                 />
               )}
             </div>
           </div>
         </div>
       </div>
+      <MediaEditor
+        isOpen={Boolean(editingAttachment)}
+        source={editorSource}
+        sourceSizeHint={editorSourceSizeHint}
+        hasOriginGhost={hasEditorGhost}
+        initialVideoTime={editorVideoTime}
+        initialEditState={editingAttachment?.editState}
+        initialQualityLevel={editingAttachment?.videoQualityLevel}
+        canSetCover={canSetVideoCover && isSendingCompressed && !editingAttachment?.shouldSendAsFile}
+        canSendGifs={canSendGifs && isSendingCompressed && !isInAlbum && !editingAttachment?.shouldSendAsFile}
+        isAsFile={!isSendingCompressed}
+        chatId={chatId}
+        onClose={handleCloseEditor}
+        onApply={handleApplyEdit}
+      />
     </Modal>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const {
       currentUserId,
       recentEmojis,
-      customEmojis,
       attachmentSettings,
     } = global;
 
-    const chatFullInfo = !isUserId(chatId) ? selectChatFullInfo(global, chatId) : undefined;
+    const {
+      shouldSaveAttachmentsCompression,
+      messageMediaEditorRequest,
+      aiMessageEditorPendingResult,
+    } = selectTabState(global);
+    const chatFullInfo = selectChatFullInfo(global, chatId);
     const isChatWithSelf = selectIsChatWithSelf(global, chatId);
-    const { language, shouldSuggestCustomEmoji } = global.settings.byKey;
+    const { shouldSuggestCustomEmoji } = global.settings.byKey;
+    const language = selectLanguageCode(global);
     const baseEmojiKeywords = global.emojiKeywords[BASE_EMOJI_KEYWORD_LANG];
     const emojiKeywords = language !== BASE_EMOJI_KEYWORD_LANG ? global.emojiKeywords[language] : undefined;
 
@@ -735,13 +1045,20 @@ export default memo(withGlobal<OwnProps>(
       isChatWithSelf,
       currentUserId,
       groupChatMembers: chatFullInfo?.members,
+      topGuestBotIds: global.topPeerCategories.botsGuestChat?.peerIds,
       recentEmojis,
       baseEmojiKeywords: baseEmojiKeywords?.keywords,
       emojiKeywords: emojiKeywords?.keywords,
+      isCurrentUserPremium: selectIsCurrentUserPremium(global),
       shouldSuggestCustomEmoji,
-      customEmojiForEmoji: customEmojis.forEmoji.stickers,
       captionLimit: selectCurrentLimit(global, 'captionLength'),
       attachmentSettings,
+      shouldSaveAttachmentsCompression,
+      shouldOpenMessageMediaEditor: messageMediaEditorRequest?.chatId === chatId,
+      messageMediaEditorVideoTime: messageMediaEditorRequest?.chatId === chatId
+        ? messageMediaEditorRequest.videoTime : undefined,
+      aiMessageEditorPendingResult,
+      canSetVideoCover: selectCanSetVideoCover(global, chatId),
     };
   },
 )(AttachmentModal));

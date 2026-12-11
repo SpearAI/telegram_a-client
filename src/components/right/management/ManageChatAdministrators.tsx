@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useMemo } from '../../../lib/teact/teact';
+import { memo, useMemo } from '../../../lib/teact/teact';
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type { ApiChat, ApiChatMember } from '../../../api/types';
@@ -10,10 +9,13 @@ import { selectChat, selectChatFullInfo } from '../../../global/selectors';
 import { partition } from '../../../util/iteratees';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import CheckboxRow from '../../gili/layout/CheckboxRow';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import ListItem from '../../ui/ListItem';
@@ -33,7 +35,7 @@ type StateProps = {
   adminMembersById?: Record<string, ApiChatMember>;
 };
 
-const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
+const ManageChatAdministrators = ({
   isActive,
   chat,
   isChannel,
@@ -42,9 +44,9 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
   onScreenSelect,
   onChatMemberSelect,
   onClose,
-}) => {
+}: OwnProps & StateProps) => {
   const { toggleSignatures } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
@@ -54,7 +56,7 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
   const areSignaturesEnabled = Boolean(chat?.areSignaturesShown);
   const areProfilesEnabled = Boolean(chat?.areProfilesShown);
 
-  const canAddNewAdmins = Boolean(chat?.isCreator || (chat && getHasAdminRight(chat, 'addAdmins')));
+  const canAddNewAdmins = Boolean(chat && getHasAdminRight(chat, 'addAdmins'));
   const canToggleSignatures = isChannel && getHasAdminRight(chat!, 'postMessages');
 
   const adminMembers = useMemo(() => {
@@ -102,7 +104,7 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
     const promotedByUser = member.promotedByUserId ? usersById[member.promotedByUserId] : undefined;
 
     if (promotedByUser) {
-      return lang('EditAdminPromotedBy', getUserFullName(promotedByUser));
+      return lang('EditAdminPromotedBy', { user: getUserFullName(lang, promotedByUser) });
     }
 
     return lang('ChannelAdmin');
@@ -110,30 +112,26 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="Management">
-      <div className="custom-scroll">
-        <div className="section">
-          <ListItem
-            icon="recent"
-            multiline
+      <div className="panel-content custom-scroll">
+        <Island>
+          <Row
+            before={<RowIcon name="clock" />}
+            title={lang('EventLog')}
+            subtitle={lang(isChannel ? 'EventLogInfoDetailChannel' : 'EventLogInfoDetail')}
+            dividerInset={RowDividerInset.IconRegular}
             disabled
-          >
-            <span className="title">{lang('EventLog')}</span>
-            <span className="subtitle">{lang(isChannel ? 'EventLogInfoDetailChannel' : 'EventLogInfoDetail')}</span>
-          </ListItem>
-        </div>
+          />
+        </Island>
 
-        <div className="section" dir={lang.isRtl ? 'rtl' : undefined}>
-          <p className="text-muted" dir="auto">
-            {lang(isChannel
-              ? 'Channel.Management.AddModeratorHelp'
-              : 'Group.Management.AddModeratorHelp')}
-          </p>
-
+        <IslandDescription dir="auto">
+          {lang(isChannel ? 'ChannelManagementAddAdminDescription' : 'GroupManagementAddAdminDescription')}
+        </IslandDescription>
+        <Island dir={lang.isRtl ? 'rtl' : undefined}>
           {adminMembers.map((member) => (
             <ListItem
               key={member.userId}
               className="chat-item-clickable"
-              // eslint-disable-next-line react/jsx-no-bind
+
               onClick={() => handleAdminMemberClick(member)}
             >
               <PrivateChatInfo
@@ -147,36 +145,35 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
           <FloatingActionButton
             isShown={canAddNewAdmins}
             onClick={handleAddAdminClick}
-            ariaLabel={lang('Channel.Management.AddModerator')}
-          >
-            <i className="icon icon-add-user-filled" />
-          </FloatingActionButton>
-        </div>
+            ariaLabel={lang('ChannelManagementAddModerator')}
+            iconName="add-user-filled"
+          />
+        </Island>
 
         {canToggleSignatures && (
-          <div className="section">
-            <div className="ListItem narrow">
+          <Island>
+            <CheckboxRow dividerInset={RowDividerInset.WideCompact}>
               <Checkbox
                 checked={areSignaturesEnabled}
                 label={lang('ChannelSignMessages')}
                 onChange={handleToggleSignatures}
               />
-            </div>
+            </CheckboxRow>
             {areSignaturesEnabled && (
               <>
-                <div className="ListItem narrow">
+                <CheckboxRow dividerInset={RowDividerInset.WideCompact}>
                   <Checkbox
                     checked={areProfilesEnabled}
                     label={lang('ChannelSignMessagesWithProfile')}
                     onChange={handleToggleProfiles}
                   />
-                </div>
-                <p className="section-info">
+                </CheckboxRow>
+                <IslandDescription>
                   {lang('ChannelSignProfilesInfo')}
-                </p>
+                </IslandDescription>
               </>
             )}
-          </div>
+          </Island>
         )}
       </div>
     </div>
@@ -184,7 +181,7 @@ const ManageChatAdministrators: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId }): StateProps => {
+  (global, { chatId }): Complete<StateProps> => {
     const chat = selectChat(global, chatId);
     return {
       chat,

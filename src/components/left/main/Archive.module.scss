@@ -1,23 +1,47 @@
+@use "../../../styles/mixins";
+
 .root {
-  --background-color: var(--color-background);
+  --background-color: transparent;
+
+  @include mixins.without-glass {
+    --background-color: var(--color-background);
+  }
+
+  transition: transform var(--chat-transform-transition);
+
+  :global(.ListItem-button) {
+    min-height: auto;
+  }
+}
+
+.noAnimation {
+  transition: none;
 }
 
 .minimized {
-  background-color: var(--color-background-secondary);
-  margin: -0.5rem -0.5rem 0 -0.5rem !important;
+  overflow: hidden;
+  border-radius: var(--border-radius-default);
+  background-color: var(--color-interactive-element-rest);
+
+  &::after {
+    display: none;
+  }
 
   &:hover {
     opacity: 0.85;
   }
 
   .button {
-    border-radius: 0;
     padding: 0.375rem !important;
+    border-radius: 0;
     background-color: transparent;
   }
 
   :global(body.is-ios) &,
   :global(body.is-android) & {
+    // Chat lists have no inline padding here and on narrow screens
+    margin-inline: var(--chat-list-inline-inset) !important;
+
     .button {
       padding-bottom: 0.3125rem !important;
     }
@@ -31,9 +55,11 @@
   .unread-count {
     position: absolute;
     right: 0.75rem;
-    background-color: transparent;
-    color: var(--color-text-secondary);
+
     font-size: 0.8125rem;
+    color: var(--color-text-secondary);
+
+    background-color: transparent;
   }
 
   .info {
@@ -41,12 +67,16 @@
   }
 
   .name {
-    line-height: 1.25rem !important;
     font-size: 0.8125rem !important;
+    line-height: 1.25rem !important;
   }
 
-  &::after {
-    display: none;
+  @media (max-width: 600px) {
+    margin-inline: var(--chat-list-inline-inset) !important;
+  }
+
+  @include mixins.without-glass {
+    background-color: var(--color-background-secondary);
   }
 }
 
@@ -68,9 +98,12 @@
 }
 
 .avatarWrapper {
-  flex-shrink: 0;
-  background-color: var(--background-color);
   z-index: 1;
+  flex-shrink: 0;
+
+  @include mixins.without-glass {
+    background-color: var(--background-color);
+  }
 }
 
 .avatar {
@@ -83,9 +116,9 @@
 }
 
 .chatsPreview {
-  color: var(--color-text-secondary);
-  flex-grow: 1;
   overflow: hidden;
+  flex-grow: 1;
+  color: var(--color-text-secondary);
   text-overflow: ellipsis;
 }
 

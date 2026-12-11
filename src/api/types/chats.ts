@@ -1,53 +1,77 @@
 import type { ApiBotCommand } from './bots';
 import type {
-  ApiChatReactions, ApiFormattedText, ApiPhoto, ApiStickerSet,
+  ApiChatReactions, ApiFormattedText, ApiInputDraftReplyInfo, ApiInputSuggestedPostInfo, ApiPhoto, ApiStickerSet,
 } from './messages';
-import type { ApiChatInviteImporter } from './misc';
+import type { ApiChatInviteImporter, ApiPeerTheme, ApiRestrictionReason, ApiWallpaper } from './misc';
 import type {
-  ApiEmojiStatus, ApiFakeType, ApiUser, ApiUsername,
+  ApiBotVerification,
+  ApiEmojiStatusType,
+  ApiFakeType,
+  ApiProfileTab,
+  ApiSendAsPeerId,
+  ApiShareTheme,
+  ApiTypePeerColor,
+} from './peers';
+import type { ApiInputRichMessage } from './richMessage';
+import type {
+  ApiUser, ApiUsername,
 } from './users';
 
 type ApiChatType = (
   'chatTypePrivate' | 'chatTypeSecret' |
   'chatTypeBasicGroup' | 'chatTypeSuperGroup' |
-  'chatTypeChannel'
+  'chatTypeChannel' | 'chatTypeCommunity'
 );
 
 export type ApiPeer = ApiChat | ApiUser;
+
+export type ApiChatInviteJoinWebView = {
+  type: 'webView';
+  botId: string;
+  url: string;
+  queryId?: string;
+  isFullscreen: boolean;
+  isSameOrigin?: true;
+};
 
 export interface ApiChat {
   id: string;
   folderId?: number;
   type: ApiChatType;
   title: string;
-  hasUnreadMark?: boolean;
-  lastReadOutboxMessageId?: number;
-  lastReadInboxMessageId?: number;
-  unreadCount?: number;
-  unreadMentionsCount?: number;
-  unreadReactionsCount?: number;
   isVerified?: true;
-  isMuted?: boolean;
-  muteUntil?: number;
   areSignaturesShown?: boolean;
   areProfilesShown?: boolean;
-  hasPrivateLink?: boolean;
+  isLinkedInDiscussion?: boolean;
+  hasGeo?: boolean;
   accessHash?: string;
   isMin?: boolean;
   hasVideoAvatar?: boolean;
   avatarPhotoId?: string;
   usernames?: ApiUsername[];
+  hasUsername?: boolean;
   membersCount?: number;
   creationDate?: number;
   isSupport?: true;
-  draftDate?: number;
   isProtected?: boolean;
   fakeType?: ApiFakeType;
-  color?: ApiPeerColor;
-  emojiStatus?: ApiEmojiStatus;
+  color?: ApiTypePeerColor;
+  profileColor?: ApiTypePeerColor;
+  emojiStatus?: ApiEmojiStatusType;
   isForum?: boolean;
   isForumAsMessages?: true;
+  isMonoforum?: boolean;
+  isBotForum?: boolean;
+  withForumTabs?: boolean;
+  withForumSidebar?: boolean;
+  linkedMonoforumId?: string;
+  linkedCommunityId?: string;
+  isCollapsedInDialogs?: boolean;
+  areChannelMessagesAllowed?: boolean;
   boostLevel?: number;
+  botVerificationIconId?: string;
+  hasAutoTranslation?: true;
+  level?: number;
 
   // Calls
   isCallActive?: boolean;
@@ -56,10 +80,10 @@ export interface ApiChat {
   // Current user permissions
   isNotJoined?: boolean;
   isListed?: boolean;
-  isCreator?: boolean;
+  isOwner?: boolean;
   isForbidden?: boolean; // Forbidden - can't send messages (user was kicked, for example)
   isRestricted?: boolean; // Restricted - can't access the chat (user was banned or chat is violating rules)
-  restrictionReason?: ApiRestrictionReason;
+  restrictionReasons?: ApiRestrictionReason[];
   adminRights?: ApiChatAdminRights;
   currentUserBannedRights?: ApiChatBannedRights;
   defaultBannedRights?: ApiChatBannedRights;
@@ -69,16 +93,12 @@ export interface ApiChat {
     accessHash?: string;
   };
 
-  // Obtained from GetChatSettings
-  settings?: ApiChatSettings;
-
   joinRequests?: ApiChatInviteImporter[];
   isJoinToSend?: boolean;
   isJoinRequest?: boolean;
   sendAsPeerIds?: ApiSendAsPeerId[];
-
-  unreadReactions?: number[];
-  unreadMentions?: number[];
+  sendPaidReactionsAsPeerIds?: ApiSendAsPeerId[];
+  sendPaidReactionsPeer?: ApiSendAsPeerId;
 
   // Stories
   areStoriesHidden?: boolean;
@@ -90,17 +110,41 @@ export interface ApiChat {
 
   // Locally determined field
   detectedLanguage?: string;
+
+  paidMessagesStars?: number;
+  ttlPeriod?: number;
 }
 
-export interface ApiTypingStatus {
-  userId?: string;
-  action: string;
+type ApiTypingStatusBase = {
   timestamp: number;
-  emoji?: string;
+};
+
+type ApiTypingStatusSimple = ApiTypingStatusBase & {
+  type: 'typing' | 'recordVideo' | 'uploadVideo' | 'recordAudio' | 'uploadAudio'
+    | 'uploadPhoto' | 'uploadFile' | 'playingGame' | 'recordRound' | 'uploadRound'
+    | 'chooseSticker' | 'chooseLocation' | 'chooseContact';
+};
+
+type ApiTypingStatusWatchingAnimations = ApiTypingStatusBase & {
+  type: 'watchingAnimations';
+  emoji: string;
+};
+
+export type ApiTypingStatus = ApiTypingStatusSimple | ApiTypingStatusWatchingAnimations;
+
+export interface ApiCommunityLinkedPeer {
+  peerId: string;
+  canViewHistory?: boolean;
+  // `false` means the peer is hidden and cannot be joined without an invite
+  isVisible?: boolean;
 }
 
 export interface ApiChatFullInfo {
+  peerTheme?: ApiPeerTheme;
+  wallpaper?: ApiWallpaper;
+  isCache?: boolean;
   about?: string;
+  ttlPeriod?: number;
   onlineCount?: number;
   members?: ApiChatMember[];
   kickedMembers?: ApiChatMember[];
@@ -119,11 +163,12 @@ export interface ApiChatFullInfo {
   };
   joinInfo?: {
     joinedDate: number;
-    inviter?: string;
+    inviterId?: string;
     isViaRequest?: boolean;
   };
   linkedChatId?: string;
   botCommands?: ApiBotCommand[];
+  botIds?: string[];
   enabledReactions?: ApiChatReactions;
   reactionsLimit?: number;
   sendAsId?: string;
@@ -139,20 +184,34 @@ export interface ApiChatFullInfo {
   isTranslationDisabled?: true;
   hasPinnedStories?: boolean;
   isPaidReactionAvailable?: boolean;
+  hasScheduledMessages?: boolean;
+  starGiftCount?: number;
+  areStarGiftsAvailable?: boolean;
+  arePaidMessagesAvailable?: true;
 
   boostsApplied?: number;
   boostsToUnrestrict?: number;
+  botVerification?: ApiBotVerification;
+  mainTab?: ApiProfileTab;
+  guardBotId?: string;
+  shareTheme?: ApiShareTheme;
+
+  // Community
+  linkedPeers?: ApiCommunityLinkedPeer[];
+  adminsCount?: number;
+  kickedCount?: number;
+  peerLinkRequestsCount?: number;
 }
 
 export interface ApiChatMember {
   userId: string;
+  rank?: string;
   inviterId?: string;
   joinedDate?: number;
   kickedByUserId?: string;
   promotedByUserId?: string;
   bannedRights?: ApiChatBannedRights;
   adminRights?: ApiChatAdminRights;
-  customTitle?: string;
   isAdmin?: true;
   isOwner?: true;
   isViaRequest?: true;
@@ -168,11 +227,16 @@ export interface ApiChatAdminRights {
   pinMessages?: true;
   addAdmins?: true;
   anonymous?: true;
+  other?: true;
   manageCall?: true;
   manageTopics?: true;
   postStories?: true;
   editStories?: true;
   deleteStories?: true;
+  manageDirectMessages?: true;
+  manageRanks?: true;
+  manageLinkedPeers?: true;
+  manageWelcomeMessages?: true;
 }
 
 export interface ApiChatBannedRights {
@@ -196,17 +260,15 @@ export interface ApiChatBannedRights {
   sendVoices?: true;
   sendDocs?: true;
   sendPlain?: true;
+  editRank?: true;
+  sendReactions?: true;
   untilDate?: number;
-}
-
-export interface ApiRestrictionReason {
-  reason: string;
-  text: string;
 }
 
 export interface ApiChatFolder {
   id: number;
-  title: string;
+  title: ApiFormattedText;
+  noTitleAnimations?: true;
   description?: string;
   emoticon?: string;
   contacts?: true;
@@ -214,6 +276,7 @@ export interface ApiChatFolder {
   groups?: true;
   channels?: true;
   bots?: true;
+  color?: number;
   excludeMuted?: true;
   excludeRead?: true;
   excludeArchived?: true;
@@ -224,42 +287,9 @@ export interface ApiChatFolder {
   hasMyInvites?: true;
 }
 
-export interface ApiChatSettings {
-  isAutoArchived?: boolean;
-  canReportSpam?: boolean;
-  canAddContact?: boolean;
-  canBlockContact?: boolean;
-}
-
-export interface ApiSendAsPeerId {
-  id: string;
-  isPremium?: boolean;
-}
-
-export interface ApiTopic {
-  id: number;
-  isClosed?: boolean;
-  isPinned?: boolean;
-  isHidden?: boolean;
-  isOwner?: boolean;
-  // eslint-disable-next-line max-len
-  // TODO[forums] https://github.com/telegramdesktop/tdesktop/blob/1aece79a471d99a8b63d826b1bce1f36a04d7293/Telegram/SourceFiles/data/data_forum_topic.cpp#L318
-  isMin?: boolean;
-  date: number;
-  title: string;
-  iconColor: number;
-  iconEmojiId?: string;
-  lastMessageId: number;
-  unreadCount: number;
-  unreadMentionsCount: number;
-  unreadReactionsCount: number;
-  fromId: string;
-  isMuted?: boolean;
-  muteUntil?: number;
-}
-
 export interface ApiChatlistInviteNew {
-  title: string;
+  title: ApiFormattedText;
+  noTitleAnimations?: true;
   emoticon?: string;
   peerIds: string[];
   slug: string;
@@ -280,11 +310,6 @@ export interface ApiChatlistExportedInvite {
   peerIds: string[];
 }
 
-export interface ApiPeerColor {
-  color?: number;
-  backgroundEmojiId?: string;
-}
-
 export interface ApiMissingInvitedUser {
   id: string;
   isRequiringPremiumToInvite?: boolean;
@@ -295,3 +320,20 @@ export interface ApiChatLink {
   chatId: string;
   text: ApiFormattedText;
 }
+
+export type ApiDraft = {
+  text?: ApiFormattedText;
+  richMessage?: ApiInputRichMessage;
+  replyInfo?: ApiInputDraftReplyInfo;
+  suggestedPostInfo?: ApiInputSuggestedPostInfo;
+  date?: number;
+  effectId?: string;
+  isLocal?: boolean;
+};
+
+export type ApiSponsoredPeer = {
+  randomId: string;
+  peerId: string;
+  sponsorInfo?: string;
+  additionalInfo?: string;
+};

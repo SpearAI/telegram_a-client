@@ -1,18 +1,25 @@
 import type { PerformanceType } from '../types';
-import type { GlobalState, TabState } from './types';
-import { NewChatMembersProgress } from '../types';
+import type { GlobalState, SharedState, TabState } from './types';
+import { LeftColumnContent, NewChatMembersProgress, SettingsScreens } from '../types';
 
 import {
   ANIMATION_LEVEL_DEFAULT,
-  DARK_THEME_PATTERN_COLOR,
+  ANIMATION_LEVEL_MIN,
+  DEFAULT_GIFT_PROFILE_FILTER_OPTIONS,
   DEFAULT_MESSAGE_TEXT_SIZE_PX,
-  DEFAULT_PATTERN_COLOR,
   DEFAULT_PLAYBACK_RATE,
+  DEFAULT_RESALE_GIFTS_FILTER_OPTIONS,
   DEFAULT_VOLUME,
+  FOLDERS_POSITION_DEFAULT,
+  INSTANT_VIEW_FONT_SIZE_ADJUST_DEFAULT,
   IOS_DEFAULT_MESSAGE_TEXT_SIZE_PX,
   MACOS_DEFAULT_MESSAGE_TEXT_SIZE_PX,
+  NOTIFICATION_MAX_VOLUME,
 } from '../config';
-import { IS_IOS, IS_MAC_OS } from '../util/windowEnvironment';
+import { IS_IOS, IS_MAC_OS } from '../util/browser/windowEnvironment';
+import { getDefaultPatternColor } from '../util/wallpaper';
+import { DEFAULT_APP_CONFIG } from '../limits';
+import { INITIAL_BROWSER_STATE } from './helpers/browser';
 
 export const INITIAL_PERFORMANCE_STATE_MAX: PerformanceType = {
   animatedEmoji: true,
@@ -20,6 +27,7 @@ export const INITIAL_PERFORMANCE_STATE_MAX: PerformanceType = {
   autoplayVideos: true,
   contextMenuAnimations: true,
   contextMenuBlur: true,
+  glassEffect: true,
   loopAnimatedStickers: true,
   mediaViewerAnimations: true,
   messageComposerAnimations: true,
@@ -29,15 +37,16 @@ export const INITIAL_PERFORMANCE_STATE_MAX: PerformanceType = {
   rightColumnAnimations: true,
   stickerEffects: true,
   storyRibbonAnimations: true,
-  snapEffect: true,
+  textStreaming: true,
 };
 
-export const INITIAL_PERFORMANCE_STATE_MID: PerformanceType = {
+export const INITIAL_PERFORMANCE_STATE_MED: PerformanceType = {
   animatedEmoji: true,
   autoplayGifs: true,
   autoplayVideos: true,
   contextMenuAnimations: true,
   contextMenuBlur: true,
+  glassEffect: true,
   loopAnimatedStickers: true,
   mediaViewerAnimations: true,
   messageComposerAnimations: true,
@@ -45,9 +54,9 @@ export const INITIAL_PERFORMANCE_STATE_MID: PerformanceType = {
   pageTransitions: true,
   reactionEffects: true,
   rightColumnAnimations: false,
-  stickerEffects: false,
-  storyRibbonAnimations: false,
-  snapEffect: false,
+  stickerEffects: true,
+  storyRibbonAnimations: true,
+  textStreaming: true,
 };
 
 export const INITIAL_PERFORMANCE_STATE_MIN: PerformanceType = {
@@ -56,6 +65,7 @@ export const INITIAL_PERFORMANCE_STATE_MIN: PerformanceType = {
   autoplayVideos: false,
   contextMenuAnimations: false,
   contextMenuBlur: false,
+  glassEffect: false,
   loopAnimatedStickers: false,
   mediaViewerAnimations: false,
   messageComposerAnimations: false,
@@ -65,27 +75,77 @@ export const INITIAL_PERFORMANCE_STATE_MIN: PerformanceType = {
   rightColumnAnimations: false,
   stickerEffects: false,
   storyRibbonAnimations: false,
-  snapEffect: false,
+  textStreaming: false,
+};
+
+export const SHARED_STATE_CACHE_VERSION = 7;
+
+const PREFERS_REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+export const INITIAL_SHARED_STATE: SharedState = {
+  cacheVersion: SHARED_STATE_CACHE_VERSION,
+  settings: {
+    theme: 'light',
+    themes: {
+      light: {
+        isBlurred: true,
+        patternColor: getDefaultPatternColor('light'),
+      },
+      dark: {
+        isBlurred: true,
+        patternColor: getDefaultPatternColor('dark'),
+      },
+    },
+    shouldUseSystemTheme: true,
+    messageTextSize: IS_IOS
+      ? IOS_DEFAULT_MESSAGE_TEXT_SIZE_PX
+      : (IS_MAC_OS ? MACOS_DEFAULT_MESSAGE_TEXT_SIZE_PX : DEFAULT_MESSAGE_TEXT_SIZE_PX),
+    instantViewFontSizeAdjust: INSTANT_VIEW_FONT_SIZE_ADJUST_DEFAULT,
+    animationLevel: PREFERS_REDUCED_MOTION ? ANIMATION_LEVEL_MIN : ANIMATION_LEVEL_DEFAULT,
+    foldersPosition: FOLDERS_POSITION_DEFAULT,
+    messageSendKeyCombo: 'enter',
+    keyboardShortcuts: {},
+    shouldReplaceTextShortcuts: true,
+    performance: PREFERS_REDUCED_MOTION ? INITIAL_PERFORMANCE_STATE_MIN : INITIAL_PERFORMANCE_STATE_MED,
+    shouldSkipBrowserCloseConfirmation: false,
+    language: 'en',
+    timeFormat: '24h',
+    wasTimeFormatSetManually: false,
+    isConnectionStatusMinimized: true,
+    canDisplayChatInTitle: true,
+    shouldAllowHttpTransport: true,
+    shouldWarnAboutFiles: true,
+    shouldKeepLockScreenBackground: true,
+  },
+  isInitial: true,
 };
 
 export const INITIAL_GLOBAL_STATE: GlobalState = {
+  cacheVersion: 9,
   isInited: true,
   attachMenu: { bots: {} },
+  messageWidgetStorage: {},
+  aiChatStyleByChatId: {},
   passcode: {},
   twoFaSettings: {},
   isAppUpdateAvailable: false,
-  isElectronUpdateAvailable: false,
   shouldShowContextMenuHint: true,
+  appConfig: DEFAULT_APP_CONFIG,
 
   audioPlayer: {
+    volume: DEFAULT_VOLUME,
     lastPlaybackRate: DEFAULT_PLAYBACK_RATE,
+    repeatMode: 'none',
+    orderMode: 'default',
   },
 
   mediaViewer: {
     lastPlaybackRate: DEFAULT_PLAYBACK_RATE,
   },
 
-  authRememberMe: true,
+  auth: {
+    rememberMe: true,
+  },
   countryList: {
     phoneCodes: [],
     general: [],
@@ -102,7 +162,12 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
     fullInfoById: {},
     previewMediaByBotId: {},
     commonChatsById: {},
-    giftsById: {},
+    savedMusicByPeerId: {},
+    botAppPermissionsById: {},
+  },
+
+  peers: {
+    profilePhotosById: {},
   },
 
   chats: {
@@ -114,7 +179,9 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
     byId: {},
     fullInfoById: {},
     similarChannelsById: {},
+    similarBotsById: {},
     topicsInfoById: {},
+    notifyExceptionById: {},
     loadingParameters: {
       active: {},
       archived: {},
@@ -126,10 +193,13 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
     byChatId: {},
     sponsoredByChatId: {},
     pollById: {},
+    webPageById: {},
+    playbackByChatId: {},
   },
 
   stories: {
     byPeerId: {},
+    albumsByPeerId: {},
     orderedPeerIds: {
       archived: [],
       active: [],
@@ -145,9 +215,11 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
 
   attachmentSettings: {
     shouldCompress: true,
+    defaultAttachmentCompression: 'compress',
     shouldSendGrouped: true,
     isInvertedMedia: undefined,
     webPageMediaSize: undefined,
+    shouldSendInHighQuality: false,
   },
 
   scheduledMessages: {
@@ -162,6 +234,7 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
   chatFolders: {
     byId: {},
     invites: {},
+    areTagsEnabled: false,
   },
 
   fileUploads: {
@@ -179,11 +252,6 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
     hash: {},
   },
   availableEffectById: {},
-  starGiftsById: {},
-  starGiftCategoriesByName: {
-    all: [],
-    limited: [],
-  },
 
   stickers: {
     setsById: {},
@@ -207,9 +275,6 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
       stickers: [],
       emojis: [],
     },
-    starGifts: {
-      stickers: {},
-    },
     forEmoji: {},
   },
 
@@ -223,14 +288,17 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
 
   emojiKeywords: {},
 
+  emojiGroups: {},
+
   gifs: {
     saved: {},
   },
 
-  topPeers: {},
+  musicSearch: {
+    audiosById: {},
+  },
 
-  topInlineBots: {},
-  topBotApps: {},
+  topPeerCategories: {},
 
   activeSessions: {
     byHash: {},
@@ -244,13 +312,6 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
 
   settings: {
     byKey: {
-      theme: 'light',
-      shouldUseSystemTheme: true,
-      messageTextSize: IS_IOS
-        ? IOS_DEFAULT_MESSAGE_TEXT_SIZE_PX
-        : (IS_MAC_OS ? MACOS_DEFAULT_MESSAGE_TEXT_SIZE_PX : DEFAULT_MESSAGE_TEXT_SIZE_PX),
-      animationLevel: ANIMATION_LEVEL_DEFAULT,
-      messageSendKeyCombo: 'enter',
       canAutoLoadPhotoFromContacts: true,
       canAutoLoadPhotoInPrivateChats: true,
       canAutoLoadPhotoInGroups: true,
@@ -265,39 +326,27 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
       canAutoLoadFileInChannels: false,
       autoLoadFileMaxSizeMb: 10,
       hasWebNotifications: true,
-      hasPushNotifications: true,
-      notificationSoundVolume: 5,
+      hasPushNotifications: false,
+      shouldShowPushPreviewsWhenLocked: false,
+      shouldNotifyAboutPinnedMessages: true,
+      notificationSoundVolume: NOTIFICATION_MAX_VOLUME / 2,
       shouldSuggestStickers: true,
       shouldSuggestCustomEmoji: true,
-      shouldSkipWebAppCloseConfirmation: false,
+      shouldPaidMessageAutoApprove: false,
       shouldUpdateStickerSetOrder: true,
-      language: 'en',
-      timeFormat: '24h',
-      wasTimeFormatSetManually: false,
-      isConnectionStatusMinimized: true,
       shouldArchiveAndMuteNewNonContact: false,
       shouldNewNonContactPeersRequirePremium: false,
+      disallowedGifts: undefined,
+      nonContactPeersPaidStars: 0,
       shouldHideReadMarks: false,
       canTranslate: false,
       canTranslateChats: true,
       doNotTranslate: [],
-      canDisplayChatInTitle: true,
-      shouldAllowHttpTransport: true,
-      shouldWarnAboutSvg: true,
+      translationTone: 'neutral',
     },
-    themes: {
-      light: {
-        isBlurred: true,
-        patternColor: DEFAULT_PATTERN_COLOR,
-      },
-      dark: {
-        isBlurred: true,
-        patternColor: DARK_THEME_PATTERN_COLOR,
-      },
-    },
-    performance: INITIAL_PERFORMANCE_STATE_MAX,
     privacy: {},
-    notifyExceptions: {},
+    botVerificationShownPeerIds: [],
+    accountDaysTtl: 365,
   },
 
   serviceNotifications: [],
@@ -309,27 +358,21 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
   },
 
   byTabId: {},
+  sharedState: INITIAL_SHARED_STATE,
 
   archiveSettings: {
     isMinimized: false,
     isHidden: false,
   },
-
-  profilePhotosById: {},
-  monetizationInfo: {},
 };
 
 export const INITIAL_TAB_STATE: TabState = {
   id: 0,
   isMasterTab: false,
   isLeftColumnShown: true,
-  isChatInfoShown: false,
   newChatMembersProgress: NewChatMembersProgress.Closed,
   uiReadyState: 0,
   shouldInit: true,
-
-  gifSearch: {},
-  stickerSearch: {},
 
   messageLists: [],
   activeChatFolder: 0,
@@ -340,18 +383,14 @@ export const INITIAL_TAB_STATE: TabState = {
     byUsername: {},
   },
 
-  webApps: {
-    openedWebApps: {},
-    openedOrderedKeys: [],
-    sessionKeys: [],
-    modalState: 'maximized',
-    isModalOpen: false,
-    isMoreAppsTabActive: false,
-  },
+  browser: INITIAL_BROWSER_STATE,
 
   globalSearch: {},
 
-  userSearch: {},
+  leftColumn: {
+    contentKey: LeftColumnContent.ChatList,
+    settingsScreen: SettingsScreens.Main,
+  },
 
   middleSearch: {
     byChatThreadKey: {},
@@ -369,6 +408,27 @@ export const INITIAL_TAB_STATE: TabState = {
     byChatId: {},
   },
 
+  chatInfo: {
+    isOpen: false,
+  },
+
+  savedGifts: {
+    filter: {
+      ...DEFAULT_GIFT_PROFILE_FILTER_OPTIONS,
+    },
+    collectionsByPeerId: {},
+    activeCollectionByPeerId: {},
+  },
+
+  resaleGifts: {
+    gifts: [],
+    count: 0,
+    updateIteration: 0,
+    filter: {
+      ...DEFAULT_RESALE_GIFTS_FILTER_OPTIONS,
+    },
+  },
+
   storyViewer: {
     isMuted: true,
     isRibbonShown: false,
@@ -381,14 +441,13 @@ export const INITIAL_TAB_STATE: TabState = {
   },
 
   audioPlayer: {
-    volume: DEFAULT_VOLUME,
     playbackRate: DEFAULT_PLAYBACK_RATE,
     isMuted: false,
   },
 
   isShareMessageModalShown: false,
 
-  isWebAppsCloseConfirmationModalOpen: false,
+  isBrowserCloseConfirmationModalOpen: false,
 
   forwardMessages: {},
 
@@ -409,10 +468,6 @@ export const INITIAL_TAB_STATE: TabState = {
 
   statistics: {
     byChatId: {},
-  },
-
-  pollModal: {
-    isOpen: false,
   },
 
   requestedTranslations: {

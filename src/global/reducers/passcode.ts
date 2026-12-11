@@ -22,30 +22,16 @@ export function clearPasscodeSettings<T extends GlobalState>(global: T): T {
   };
 }
 
+// Only origin-wide shared settings stay plaintext while the account is locked
 export function clearGlobalForLockScreen<T extends GlobalState>(global: T, withTabState = true): T {
-  const {
-    theme,
-    shouldUseSystemTheme,
-    animationLevel,
-    language,
-  } = global.settings.byKey;
-
   return {
     ...INITIAL_GLOBAL_STATE,
     passcode: global.passcode,
-    settings: {
-      ...INITIAL_GLOBAL_STATE.settings,
-      byKey: {
-        ...INITIAL_GLOBAL_STATE.settings.byKey,
-        theme,
-        shouldUseSystemTheme,
-        animationLevel,
-        language,
-      },
-    },
+    sharedState: global.sharedState,
     ...(withTabState && {
-      byTabId: Object.values(global.byTabId).reduce((acc, { id: tabId, isMasterTab }) => {
-        acc[tabId] = { ...INITIAL_TAB_STATE, isMasterTab, id: tabId };
+      // `uiReadyState` is kept, since `UiLoader` reads its reset as an account switch and covers the lock screen
+      byTabId: Object.values(global.byTabId).reduce((acc, { id: tabId, isMasterTab, uiReadyState }) => {
+        acc[tabId] = { ...INITIAL_TAB_STATE, isMasterTab, uiReadyState, id: tabId };
         return acc;
       }, {} as Record<number, TabState>),
     }),

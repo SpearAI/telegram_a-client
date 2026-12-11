@@ -1,45 +1,60 @@
-import type { FC } from '../lib/teact/teact';
-import React, { useEffect, useLayoutEffect } from '../lib/teact/teact';
-import { getActions, withGlobal } from '../global';
+import { useEffect, useLayoutEffect } from '../lib/teact/teact';
+import { withGlobal } from '../global';
 
 import type { GlobalState } from '../global/types';
 import type { ThemeKey } from '../types';
 import type { UiLoaderPage } from './common/UiLoader';
 
 import {
-  DARK_THEME_BG_COLOR, INACTIVE_MARKER, LIGHT_THEME_BG_COLOR, PAGE_TITLE,
+  DARK_THEME_BG_COLOR, LIGHT_THEME_BG_COLOR, PAGE_TITLE, PAGE_TITLE_TAURI,
 } from '../config';
-import { selectTabState, selectTheme } from '../global/selectors';
-import { addActiveTabChangeListener } from '../util/activeTabMonitor';
+import { forceMutation } from '../lib/fasterdom/stricterdom.ts';
+import {
+  selectActionMessageBg, selectChatWallpaperSettings, selectTabState, selectTheme,
+} from '../global/selectors';
+import { IS_TAURI } from '../util/browser/globalEnvironment';
+import { IS_INSTALL_PROMPT_SUPPORTED, IS_IOS, PLATFORM_ENV } from '../util/browser/windowEnvironment';
 import buildClassName from '../util/buildClassName';
 import { setupBeforeInstallPrompt } from '../util/installPrompt';
-import { parseInitialLocationHash } from '../util/routing';
-import { hasStoredSession } from '../util/sessions';
-import { IS_INSTALL_PROMPT_SUPPORTED, IS_MULTITAB_SUPPORTED, PLATFORM_ENV } from '../util/windowEnvironment';
+import { ACCOUNT_SLOT, getAccountSlotUrl, getFirstLoggedInAccountSlot } from '../util/multiaccount';
+import { hasLegacyEncryptedSession } from '../util/passcode';
+import { getInitialLocationHash, getPendingWebLogin } from '../util/routing';
+import { checkSessionLocked, hasStoredSession } from '../util/sessions';
+import { getWallpaperBaseColor } from '../util/wallpaper';
+import { handoffWebLogin } from '../util/webLoginHandoff';
 import { updateSizes } from '../util/windowSize';
 
+import useTauriDrag from '../hooks/tauri/useTauriDrag';
 import useAppLayout from '../hooks/useAppLayout';
-import useFlag from '../hooks/useFlag';
-import usePreviousDeprecated from '../hooks/usePreviousDeprecated';
+import useFileHoverOpen, {
+  FILE_HOVER_OPEN_SELECTOR, hasFiles,
+} from '../hooks/useFileHoverOpen';
+import useLang from '../hooks/useLang';
+import usePrevious from '../hooks/usePrevious';
+import { useSignalEffect } from '../hooks/useSignalEffect';
+import { getIsInBackground } from '../hooks/window/useBackgroundMode';
 
-// import Test from './test/TestLocale';
 import Auth from './auth/Auth';
+import Notifications from './common/Notifications';
 import UiLoader from './common/UiLoader';
 import AppInactive from './main/AppInactive';
 import LockScreen from './main/LockScreen.async';
 import Main from './main/Main.async';
+// import Test from './test/demo/MessageTextStreamingTest';
 import Transition from './ui/Transition';
 
 import styles from './App.module.scss';
 
 type StateProps = {
-  authState: GlobalState['authState'];
+  authState: GlobalState['auth']['state'];
   isScreenLocked?: boolean;
   hasPasscode?: boolean;
-  isInactiveAuth?: boolean;
+  inactiveReason?: 'auth' | 'otherClient';
   hasWebAuthTokenFailed?: boolean;
   isTestServer?: boolean;
   theme: ThemeKey;
+  customBackgroundColor?: string;
+  actionMessageBg?: string;
 };
 
 enum AppScreens {
@@ -50,20 +65,21 @@ enum AppScreens {
 }
 
 const TRANSITION_RENDER_COUNT = Object.keys(AppScreens).length / 2;
-const INACTIVE_PAGE_TITLE = `${PAGE_TITLE} ${INACTIVE_MARKER}`;
+const ACTIVE_PAGE_TITLE = IS_TAURI ? PAGE_TITLE_TAURI : PAGE_TITLE;
 
-const App: FC<StateProps> = ({
+const App = ({
   authState,
   isScreenLocked,
   hasPasscode,
-  isInactiveAuth,
+  inactiveReason,
   hasWebAuthTokenFailed,
   isTestServer,
   theme,
-}) => {
-  const { disconnect } = getActions();
+  customBackgroundColor,
+  actionMessageBg,
+}: StateProps) => {
+  const lang = useLang();
 
-  const [isInactive, markInactive, unmarkInactive] = useFlag(false);
   const { isMobile } = useAppLayout();
   const isMobileOs = PLATFORM_ENV === 'iOS' || PLATFORM_ENV === 'Android';
 
@@ -73,14 +89,37 @@ const App: FC<StateProps> = ({
     }
   }, []);
 
+  useEffect(() => {
+    const hash = getInitialLocationHash();
+    // If there is no stored session on first slot, navigate to any other slot with stored session
+    if (!getPendingWebLogin() && !hasStoredSession() && !ACCOUNT_SLOT && !hash) {
+      const firstLoggedInAccountSlot = getFirstLoggedInAccountSlot();
+      if (firstLoggedInAccountSlot) {
+        const url = getAccountSlotUrl(firstLoggedInAccountSlot);
+        window.location.href = `${url}#${hash || 'login'}`;
+      }
+    }
+
+    if (checkSessionLocked() && ACCOUNT_SLOT) {
+      void hasLegacyEncryptedSession().then(async (hasLegacySession) => {
+        if (hasLegacySession && !await handoffWebLogin(getAccountSlotUrl(1))) {
+          window.location.replace(getAccountSlotUrl(1));
+        }
+      }).catch(() => undefined);
+    }
+  }, []);
+
   // Prevent drop on elements that do not accept it
   useEffect(() => {
     const body = document.body;
     const handleDrag = (e: DragEvent) => {
       e.preventDefault();
       if (!e.dataTransfer) return;
-      if (!(e.target as HTMLElement).dataset.dropzone) {
-        e.dataTransfer.dropEffect = 'none';
+      if (!(e.target instanceof Element && e.target.closest('[data-dropzone]'))) {
+        const isFileHoverOpen = hasFiles(e.dataTransfer)
+          && e.target instanceof Element
+          && Boolean(e.target.closest(FILE_HOVER_OPEN_SELECTOR));
+        e.dataTransfer.dropEffect = isFileHoverOpen ? 'link' : 'none';
       } else {
         e.dataTransfer.dropEffect = 'copy';
       }
@@ -101,10 +140,10 @@ const App: FC<StateProps> = ({
 
   // return <Test />;
 
-  let activeKey: number;
+  let activeKey: AppScreens;
   let page: UiLoaderPage | undefined;
 
-  if (isInactive) {
+  if (inactiveReason) {
     activeKey = AppScreens.inactive;
   } else if (isScreenLocked) {
     page = 'lock';
@@ -151,7 +190,7 @@ const App: FC<StateProps> = ({
   if (activeKey !== AppScreens.lock
     && activeKey !== AppScreens.inactive
     && activeKey !== AppScreens.main
-    && parseInitialLocationHash()?.tgWebAuthToken
+    && getPendingWebLogin()
     && !hasWebAuthTokenFailed) {
     page = 'main';
     activeKey = AppScreens.main;
@@ -162,29 +201,15 @@ const App: FC<StateProps> = ({
   }, []);
 
   useEffect(() => {
-    if (IS_MULTITAB_SUPPORTED) return;
-
-    addActiveTabChangeListener(() => {
-      disconnect();
-      document.title = INACTIVE_PAGE_TITLE;
-
-      markInactive();
-    });
-  }, [activeKey, disconnect, markInactive]);
-
-  useEffect(() => {
-    if (isInactiveAuth) {
-      document.title = INACTIVE_PAGE_TITLE;
-      markInactive();
+    if (inactiveReason) {
+      document.title = `${ACTIVE_PAGE_TITLE} ${lang('PageTitleInactive')}`;
     } else {
-      document.title = PAGE_TITLE;
-      unmarkInactive();
+      document.title = ACTIVE_PAGE_TITLE;
     }
-  }, [isInactiveAuth, markInactive, unmarkInactive]);
+  }, [inactiveReason, lang]);
 
-  const prevActiveKey = usePreviousDeprecated(activeKey);
+  const prevActiveKey = usePrevious(activeKey);
 
-  // eslint-disable-next-line consistent-return
   function renderContent() {
     switch (activeKey) {
       case AppScreens.auth:
@@ -194,23 +219,50 @@ const App: FC<StateProps> = ({
       case AppScreens.lock:
         return <LockScreen isLocked={isScreenLocked} />;
       case AppScreens.inactive:
-        return <AppInactive />;
+        return <AppInactive inactiveReason={inactiveReason!} />;
     }
   }
 
+  useTauriDrag();
+  useFileHoverOpen();
+
   useLayoutEffect(() => {
     document.body.classList.add(styles.bg);
+    document.documentElement.classList.remove('initial');
   }, []);
 
   useLayoutEffect(() => {
+    // Prefer the chosen wallpaper's base color, so the pre-render base matches the
+    // actual wallpaper instead of flashing the built-in default first.
     document.body.style.setProperty(
       '--theme-background-color',
-      theme === 'dark' ? DARK_THEME_BG_COLOR : LIGHT_THEME_BG_COLOR,
+      customBackgroundColor || (theme === 'dark' ? DARK_THEME_BG_COLOR : LIGHT_THEME_BG_COLOR),
     );
-  }, [theme]);
+  }, [theme, customBackgroundColor]);
+
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty(
+      '--action-message-bg',
+      actionMessageBg!,
+    );
+  }, [actionMessageBg]);
+
+  const getIsInBackgroundLocal = getIsInBackground;
+  useSignalEffect(() => {
+    // Mutation forced to avoid RAF throttling in background
+    forceMutation(() => {
+      document.body.classList.toggle('in-background', getIsInBackgroundLocal());
+    }, document.body, true);
+  }, [getIsInBackgroundLocal]);
 
   return (
     <UiLoader page={page} isMobile={isMobile}>
+      {IS_IOS && isMobile && (
+        <>
+          <div className={styles.browserColorTop} aria-hidden />
+          <div className={styles.browserColorBottom} aria-hidden />
+        </>
+      )}
       <Transition
         name="fade"
         activeKey={activeKey}
@@ -223,21 +275,28 @@ const App: FC<StateProps> = ({
       >
         {renderContent}
       </Transition>
-      {activeKey === AppScreens.auth && isTestServer && <div className="test-server-badge">Test server</div>}
+      {activeKey === AppScreens.auth && isTestServer && <div className="test-server-badge">{lang('TestServer')}</div>}
+      <Notifications />
     </UiLoader>
   );
 };
 
 export default withGlobal(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
+    const { state: authState, hasWebAuthTokenFailed, hasWebAuthTokenPasswordRequired } = global.auth;
+    const theme = selectTheme(global);
+    const themeValues = selectChatWallpaperSettings(global);
+
     return {
-      authState: global.authState,
+      authState,
       isScreenLocked: global.passcode?.isScreenLocked,
       hasPasscode: global.passcode?.hasPasscode,
-      isInactiveAuth: selectTabState(global).isInactive,
-      hasWebAuthTokenFailed: global.hasWebAuthTokenFailed || global.hasWebAuthTokenPasswordRequired,
-      theme: selectTheme(global),
+      inactiveReason: selectTabState(global).inactiveReason,
+      hasWebAuthTokenFailed: hasWebAuthTokenFailed || hasWebAuthTokenPasswordRequired,
+      theme,
+      customBackgroundColor: getWallpaperBaseColor(theme, themeValues || {}),
       isTestServer: global.config?.isTestServer,
+      actionMessageBg: selectActionMessageBg(global),
     };
   },
 )(App);

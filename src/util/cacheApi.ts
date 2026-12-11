@@ -1,9 +1,27 @@
-import { ELECTRON_HOST_URL, IS_PACKAGED_ELECTRON } from '../config';
+import {
+  CUSTOM_BG_CACHE_NAME,
+  MEDIA_CACHE_NAME,
+  MEDIA_CACHE_NAME_AVATARS,
+  MEDIA_PROGRESSIVE_CACHE_NAME,
+  SNAPSHOT_CACHE_NAME,
+} from '../config';
+import { yieldToMain } from './browser/scheduler';
+import { getSafeMimeType } from './media/safeMimeType';
+import { loadPasscodeMeta, requestPasscodeStateLock } from './passcode/meta';
+import { ACCOUNT_SLOT } from './multiaccount';
 
-// eslint-disable-next-line no-restricted-globals
 const cacheApi = self.caches;
 
+const LAST_ACCESS_HEADER = 'X-Last-Access';
+const CACHE_TTL = 5 * 24 * 60 * 60 * 1000; // 5 days
+const ACCESS_THROTTLE = 24 * 60 * 60 * 1000; // 1 day
+const CLEANUP_INTERVAL = 1 * 60 * 60 * 1000; // 1 hour
+
+const CLEARABLE_CACHE_NAMES = [MEDIA_CACHE_NAME, MEDIA_CACHE_NAME_AVATARS, MEDIA_PROGRESSIVE_CACHE_NAME];
+const CACHE_KEY_BASE = `${self.location.origin}/`;
+
 let isSupported: boolean | undefined;
+let cleanupInterval: number | undefined;
 
 export async function isCacheApiSupported() {
   if (!cacheApi) return false;
@@ -19,22 +37,64 @@ export enum Type {
   ArrayBuffer,
 }
 
+function getAccountScopedCacheName(cacheName: string) {
+  const suffix = ACCOUNT_SLOT ? `_${ACCOUNT_SLOT}` : '';
+  return `${cacheName}${suffix}`;
+}
+
 export async function fetch(
-  cacheName: string, key: string, type: Type, isHtmlAllowed = false,
+  cacheName: string, key: string, type: Type,
+) {
+  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type);
+}
+
+export async function fetchShared(
+  cacheName: string, key: string, type: Type,
+) {
+  return fetchFromCache(cacheName, key, type);
+}
+
+export async function fetchFromAccountScopes(
+  cacheName: string, key: string, type: Type,
+) {
+  const accountCacheNames = await getAccountScopedCacheNames(cacheName);
+  for (const accountCacheName of accountCacheNames) {
+    const result = await fetchFromCache(accountCacheName, key, type);
+    if (result !== undefined) return result;
+  }
+
+  return undefined;
+}
+
+export async function fetchFromCurrentAccountScope(
+  cacheName: string, key: string, type: Type,
+) {
+  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type);
+}
+
+async function fetchFromCache(
+  resolvedCacheName: string, key: string, type: Type,
 ) {
   if (!cacheApi) {
     return undefined;
   }
+  if (isPasscodeProtectedCache(resolvedCacheName)) {
+    const hasPasscode = await loadPasscodeMeta().then(Boolean).catch(() => true);
+    if (hasPasscode) return undefined;
+  }
 
   try {
-    // To avoid the error "Request scheme 'webdocument' is unsupported"
-    const request = IS_PACKAGED_ELECTRON
-      ? `${ELECTRON_HOST_URL}/${key.replace(/:/g, '_')}`
-      : new Request(key.replace(/:/g, '_'));
-    const cache = await cacheApi.open(cacheName);
+    const request = buildCacheRequest(key);
+    const cache = await cacheApi.open(resolvedCacheName);
     const response = await cache.match(request);
     if (!response) {
       return undefined;
+    }
+
+    const lastAccess = Number(response.headers.get(LAST_ACCESS_HEADER));
+    const now = Date.now();
+    if (!lastAccess || now - lastAccess > ACCESS_THROTTLE) {
+      updateAccessTime(cache, request, response);
     }
 
     const contentType = response.headers.get('Content-Type');
@@ -48,21 +108,8 @@ export async function fetch(
           return undefined;
         }
 
-        const blob = await response.blob();
-        const shouldRecreate = !blob.type || (!isHtmlAllowed && blob.type.includes('html'));
-        // iOS Safari fails to preserve `type` in cache
-        let resolvedType = blob.type || contentType;
-
-        if (!(shouldRecreate && resolvedType)) {
-          return blob;
-        }
-
-        // Prevent HTML-in-video attacks (for files that were cached before fix)
-        if (!isHtmlAllowed) {
-          resolvedType = resolvedType.replace(/html/gi, '');
-        }
-
-        return new Blob([blob], { type: resolvedType });
+        // Entries saved before the allowlist may hold a scriptable type
+        return new Blob([await response.blob()], { type: getSafeMimeType(contentType || '') });
       }
       case Type.Json:
         return await response.json();
@@ -83,17 +130,32 @@ export async function save(cacheName: string, key: string, data: AnyLiteral | Bl
     return false;
   }
 
+  const resolvedCacheName = getAccountScopedCacheName(cacheName);
+  if (isPasscodeProtectedCache(resolvedCacheName)) {
+    return requestPasscodeStateLock(async () => {
+      if (await loadPasscodeMeta()) return false;
+      return saveToCache(resolvedCacheName, key, data);
+    });
+  }
+
+  return saveToCache(resolvedCacheName, key, data);
+}
+
+async function saveToCache(
+  resolvedCacheName: string,
+  key: string,
+  data: AnyLiteral | Blob | ArrayBuffer | string,
+) {
   try {
     const cacheData = typeof data === 'string' || data instanceof Blob || data instanceof ArrayBuffer
       ? data
       : JSON.stringify(data);
-    // To avoid the error "Request scheme 'webdocument' is unsupported"
-    const request = IS_PACKAGED_ELECTRON
-      ? `${ELECTRON_HOST_URL}/${key.replace(/:/g, '_')}`
-      : new Request(key.replace(/:/g, '_'));
+    const request = buildCacheRequest(key);
     const response = new Response(cacheData);
-    const cache = await cacheApi.open(cacheName);
+    response.headers.set(LAST_ACCESS_HEADER, Date.now().toString());
+    const cache = await cacheApi.open(resolvedCacheName);
     await cache.put(request, response);
+
     return true;
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -103,13 +165,26 @@ export async function save(cacheName: string, key: string, data: AnyLiteral | Bl
 }
 
 export async function remove(cacheName: string, key: string) {
+  return removeFromCache(getAccountScopedCacheName(cacheName), key);
+}
+
+export async function removeShared(cacheName: string, key: string) {
+  return removeFromCache(cacheName, key);
+}
+
+export async function removeFromAccountScopes(cacheName: string, key: string) {
+  const accountCacheNames = await getAccountScopedCacheNames(cacheName);
+  return Promise.all(accountCacheNames.map((accountCacheName) => removeFromCache(accountCacheName, key)));
+}
+
+async function removeFromCache(resolvedCacheName: string, key: string) {
   try {
     if (!cacheApi) {
       return undefined;
     }
 
-    const cache = await cacheApi.open(cacheName);
-    return await cache.delete(key);
+    const cache = await cacheApi.open(resolvedCacheName);
+    return await cache.delete(buildCacheRequest(key));
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(err);
@@ -118,15 +193,117 @@ export async function remove(cacheName: string, key: string) {
 }
 
 export async function clear(cacheName: string) {
+  return clearCache(getAccountScopedCacheName(cacheName));
+}
+
+export async function clearShared(cacheName: string) {
+  return clearCache(cacheName);
+}
+
+export async function clearAccountScopes(cacheName: string) {
+  const accountCacheNames = await getAccountScopedCacheNames(cacheName);
+  return Promise.all(accountCacheNames.map(clearCache));
+}
+
+async function clearCache(resolvedCacheName: string) {
   try {
     if (!cacheApi) {
       return undefined;
     }
 
-    return await cacheApi.delete(cacheName);
+    return await cacheApi.delete(resolvedCacheName);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(err);
     return undefined;
+  }
+}
+
+// The sweep reads every cached entry, so only the main thread runs it, once started after the app loads
+export function startCacheCleanup() {
+  if (cleanupInterval) return;
+
+  void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
+  cleanupInterval = self.setInterval(() => {
+    void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
+  }, CLEANUP_INTERVAL);
+}
+
+async function cleanup(cacheNames: string[]) {
+  if (!cacheApi) return;
+  if (await loadPasscodeMeta()) return;
+
+  try {
+    for (const cacheName of cacheNames) {
+      const cache = await cacheApi.open(getAccountScopedCacheName(cacheName));
+      const keys = await cache.keys();
+      const now = Date.now();
+
+      for (const request of keys) {
+        await yieldToMain();
+        const response = await cache.match(request);
+        if (!response) continue;
+
+        const lastAccess = Number(response.headers.get(LAST_ACCESS_HEADER));
+        if (lastAccess && now - lastAccess > CACHE_TTL) {
+          await cache.delete(request);
+        }
+      }
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(err);
+  }
+}
+
+export function purgeClearableCache() {
+  CLEARABLE_CACHE_NAMES.forEach((cacheName) => clear(cacheName));
+}
+
+export async function purgePasscodeCaches() {
+  if (!cacheApi) return;
+
+  const cacheNames = await cacheApi.keys();
+  await Promise.all(cacheNames.filter(isPasscodeProtectedCache).map((cacheName) => cacheApi.delete(cacheName)));
+}
+
+async function getAccountScopedCacheNames(cacheName: string) {
+  if (!cacheApi) return [];
+
+  try {
+    return (await cacheApi.keys()).filter((name) => name.startsWith(`${cacheName}_`));
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(err);
+    return [];
+  }
+}
+
+function buildCacheRequest(key: string) {
+  // Encoded as one path segment, so `:` and bot-supplied `../` cannot make keys collide
+  return new Request(new URL(encodeURIComponent(key), CACHE_KEY_BASE));
+}
+
+function isPasscodeProtectedCache(cacheName: string) {
+  return [
+    ...CLEARABLE_CACHE_NAMES,
+    CUSTOM_BG_CACHE_NAME,
+    SNAPSHOT_CACHE_NAME,
+  ].some((name) => cacheName === name || cacheName.startsWith(`${name}_`));
+}
+
+async function updateAccessTime(cache: Cache, request: Request, response: Response) {
+  try {
+    const headers = new Headers(response.headers);
+    headers.set(LAST_ACCESS_HEADER, Date.now().toString());
+    const newResponse = new Response(response.clone().body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+    await cache.put(request, newResponse);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(err);
   }
 }

@@ -1,6 +1,5 @@
-import type { FC } from '../../../../lib/teact/teact';
-import React, { memo, useMemo, useRef } from '../../../../lib/teact/teact';
-import { getActions, getGlobal, withGlobal } from '../../../../global';
+import { memo, useMemo, useRef } from '../../../../lib/teact/teact';
+import { getActions, withGlobal } from '../../../../global';
 
 import type {
   ApiAvailableEffect,
@@ -15,7 +14,7 @@ import type {
 import type { IAnchorPosition } from '../../../../types';
 import { MAIN_THREAD_ID } from '../../../../api/types';
 
-import { getReactionKey, getStoryKey, isUserId } from '../../../../global/helpers';
+import { getReactionKey, getStoryKey } from '../../../../global/helpers';
 import {
   selectChat,
   selectChatFullInfo,
@@ -25,15 +24,18 @@ import {
   selectPeerStory,
   selectTabState,
 } from '../../../../global/selectors';
+import { IS_TUCK_SUPPORTED } from '../../../../util/browser/windowEnvironment';
 import buildClassName from '../../../../util/buildClassName';
-import parseHtmlAsFormattedText from '../../../../util/parseHtmlAsFormattedText';
+import { isUserId } from '../../../../util/entities/ids';
+import parseHtmlAsFormattedText from '../../../../util/text/parseHtmlAsFormattedText';
 import { REM } from '../../../common/helpers/mediaDimensions';
+import { resolvePickedStoryReaction } from '../../../story/helpers/storyReactions';
 import { buildCustomEmojiHtml } from '../../composer/helpers/customEmoji';
 
 import { getIsMobile } from '../../../../hooks/useAppLayout';
 import useCurrentOrPrev from '../../../../hooks/useCurrentOrPrev';
 import useLastCallback from '../../../../hooks/useLastCallback';
-import useOldLang from '../../../../hooks/useOldLang';
+import useTuckFilter from '../../../../hooks/useTuckFilter';
 
 import CustomEmojiPicker from '../../../common/CustomEmojiPicker';
 import Menu from '../../../ui/Menu';
@@ -62,8 +64,9 @@ interface StateProps {
 const FULL_PICKER_SHIFT_DELTA = { x: -23, y: -64 };
 const LIMITED_PICKER_SHIFT_DELTA = { x: -21, y: -10 };
 const REACTION_SELECTOR_WIDTH = 16.375 * REM;
+const FILTER_ID = 'reaction-picker-tuck-filter';
 
-const ReactionPicker: FC<OwnProps & StateProps> = ({
+const ReactionPicker = ({
   isOpen,
   message,
   story,
@@ -75,21 +78,19 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
   chatId,
   isForEffects,
   availableEffectById,
-}) => {
+}: OwnProps & StateProps) => {
   const {
-    toggleReaction, closeReactionPicker, sendMessage, showNotification, sendStoryReaction, saveEffectInDraft,
+    toggleReaction, closeReactionPicker, sendMessage, sendStoryReaction, saveEffectInDraft,
     requestEffectInComposer, addLocalPaidReaction, openPaidReactionModal,
   } = getActions();
-
-  const lang = useOldLang();
 
   const renderedMessageId = useCurrentOrPrev(message?.id, true);
   const renderedChatId = useCurrentOrPrev(message?.chatId, true);
   const renderedStoryPeerId = useCurrentOrPrev(story?.peerId, true);
   const renderedStoryId = useCurrentOrPrev(story?.id);
   const storedPosition = useCurrentOrPrev(position, true);
-  // eslint-disable-next-line no-null/no-null
-  const menuRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>();
+  const pickerListStyle = useTuckFilter(FILTER_ID);
   const renderingPosition = useMemo((): IAnchorPosition | undefined => {
     if (!storedPosition) {
       return undefined;
@@ -158,25 +159,13 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
   const handleStoryReactionSelect = useLastCallback((item: ApiReactionWithPaid | ApiSticker) => {
     if ('type' in item && item.type === 'paid') return; // Not supported for stories
 
-    const reaction = 'id' in item ? { type: 'custom', documentId: item.id } as const : item;
-
-    const sticker = 'type' in item && item.type === 'custom' ? getGlobal().customEmojis.byId[item.documentId]
-      : 'id' in item ? item : undefined;
-
-    if (sticker && !sticker.isFree && !isCurrentUserPremium) {
-      showNotification({
-        message: lang('UnlockPremiumEmojiHint'),
-        action: {
-          action: 'openPremiumModal',
-          payload: { initialSection: 'animated_emoji' },
-        },
-        actionText: lang('PremiumMore'),
-      });
-
+    const pickedReaction = resolvePickedStoryReaction(item, isCurrentUserPremium);
+    if (!pickedReaction) {
       closeReactionPicker();
-
       return;
     }
+
+    const { reaction, sticker } = pickedReaction;
 
     if (!sendAsMessage) {
       sendStoryReaction({
@@ -196,7 +185,12 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
     if ('type' in item && item.type === 'emoji') {
       text = item.emoticon;
     } else {
-      const customEmojiMessage = parseHtmlAsFormattedText(buildCustomEmojiHtml(sticker!));
+      if (!sticker) {
+        closeReactionPicker();
+        return;
+      }
+
+      const customEmojiMessage = parseHtmlAsFormattedText(buildCustomEmojiHtml(sticker));
       text = customEmojiMessage.text;
       entities = customEmojiMessage.entities;
     }
@@ -225,11 +219,13 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
     }, []);
   }, [message?.reactions?.results]);
 
+  const shouldUseTuck = IS_TUCK_SUPPORTED && Boolean(shouldUseFullPicker || renderedStoryId);
+
   return (
     <Menu
       isOpen={isOpen}
       ref={menuRef}
-      className={buildClassName(styles.menu, 'ReactionPicker')}
+      className={buildClassName(styles.menu, 'ReactionPicker', Boolean(renderedStoryId) && 'component-theme-dark')}
       bubbleClassName={buildClassName(
         styles.menuContent,
         !shouldUseFullPicker && !renderedStoryId && styles.onlyReactions,
@@ -267,7 +263,12 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
             isHidden={!isOpen || !(shouldUseFullPicker || renderedStoryId)}
             loadAndPlay={Boolean(isOpen && shouldUseFullPicker)}
             isReactionPicker
-            className={!shouldUseFullPicker && !renderedStoryId ? styles.hidden : undefined}
+            isTuckEnabled={shouldUseTuck}
+            className={buildClassName(
+              !shouldUseFullPicker && !renderedStoryId && styles.hidden,
+              shouldUseTuck && styles.extendedPicker,
+            )}
+            pickerListStyle={shouldUseTuck ? pickerListStyle : undefined}
             selectedReactionIds={selectedReactionIds}
             isTranslucent={isTranslucent}
             onCustomEmojiSelect={renderedStoryId ? handleStoryReactionSelect : handleToggleCustomReaction}
@@ -290,7 +291,7 @@ const ReactionPicker: FC<OwnProps & StateProps> = ({
   );
 };
 
-export default memo(withGlobal<OwnProps>((global): StateProps => {
+export default memo(withGlobal<OwnProps>((global): Complete<StateProps> => {
   const state = selectTabState(global);
   const availableEffectById = global.availableEffectById;
   const {
@@ -304,7 +305,7 @@ export default memo(withGlobal<OwnProps>((global): StateProps => {
   const message = chatId && messageId ? selectChatMessage(global, chatId, messageId) : undefined;
   const isPrivateChat = isUserId(chatId || storyPeerId || '');
   const areSomeReactionsAllowed = chatFullInfo?.enabledReactions?.type === 'some';
-  const { maxUniqueReactions } = global.appConfig || {};
+  const { maxUniqueReactions } = global.appConfig;
   const areAllReactionsAllowed = chatFullInfo?.enabledReactions?.type === 'all'
     && chatFullInfo?.enabledReactions?.areCustomAllowed;
 

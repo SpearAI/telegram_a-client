@@ -1,19 +1,30 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useMemo } from '../../../lib/teact/teact';
+import { memo, useMemo, useRef } from '../../../lib/teact/teact';
 import { getActions, getGlobal } from '../../../global';
 
 import type { GlobalState } from '../../../global/types';
+import type { CustomPeer } from '../../../types';
+import { MAIN_THREAD_ID } from '../../../api/types';
 
-import { ARCHIVED_FOLDER_ID } from '../../../config';
+import { ANIMATION_LEVEL_MIN, ARCHIVED_FOLDER_ID } from '../../../config';
 import { getChatTitle } from '../../../global/helpers';
+import { selectChat } from '../../../global/selectors';
+import { selectAnimationLevel } from '../../../global/selectors/sharedState';
+import { selectThreadReadState } from '../../../global/selectors/threads';
 import buildClassName from '../../../util/buildClassName';
+import buildStyle from '../../../util/buildStyle';
+import { waitForTransitionEnd } from '../../../util/cssAnimationEndListeners';
 import { compact } from '../../../util/iteratees';
-import { formatIntegerCompact } from '../../../util/textFormat';
+import { formatIntegerCompact } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
+import { ChatAnimationTypes } from './hooks';
 
+import useSelector from '../../../hooks/data/useSelector';
 import { useFolderManagerForOrderedIds, useFolderManagerForUnreadCounters } from '../../../hooks/useFolderManager';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useSyncEffect from '../../../hooks/useSyncEffect';
 
+import Avatar from '../../common/Avatar';
+import Icon from '../../common/icons/Icon';
 import Badge from '../../ui/Badge';
 import ListItem, { type MenuItemContextAction } from '../../ui/ListItem';
 
@@ -21,19 +32,60 @@ import styles from './Archive.module.scss';
 
 type OwnProps = {
   archiveSettings: GlobalState['archiveSettings'];
-  onDragEnter?: NoneToVoidFunction;
+  offsetTop?: number;
+  animationType: ChatAnimationTypes;
   onClick?: NoneToVoidFunction;
 };
 
 const PREVIEW_SLICE = 5;
+const ARCHIVE_CUSTOM_PEER: CustomPeer = {
+  isCustomPeer: true,
+  title: 'Archived Chats',
+  avatarIcon: 'archive-filled',
+  customPeerAvatarColor: '#9EAAB5',
+};
 
-const Archive: FC<OwnProps> = ({
+const ANIMATION_RESET_DELAY = 200;
+
+const Archive = ({
   archiveSettings,
-  onDragEnter,
+  offsetTop,
+  animationType,
   onClick,
-}) => {
+}: OwnProps) => {
   const { updateArchiveSettings } = getActions();
-  const lang = useOldLang();
+
+  const ref = useRef<HTMLDivElement>();
+
+  const animationLevel = useSelector(selectAnimationLevel);
+  const shouldAnimateRef = useRef(animationLevel !== ANIMATION_LEVEL_MIN);
+  const lang = useLang();
+
+  useSyncEffect(() => {
+    if (animationLevel === ANIMATION_LEVEL_MIN) {
+      shouldAnimateRef.current = false;
+      return undefined;
+    }
+
+    if (animationType !== ChatAnimationTypes.None) {
+      shouldAnimateRef.current = true;
+      return undefined;
+    }
+
+    // Keep animation alive slightly longer to avoid jumps
+    const timeout = setTimeout(() => {
+      shouldAnimateRef.current = false;
+    }, ANIMATION_RESET_DELAY);
+
+    const element = ref.current;
+    if (element) {
+      waitForTransitionEnd(element, () => {
+        shouldAnimateRef.current = false;
+      }, 'transform');
+    }
+
+    return () => clearTimeout(timeout);
+  }, [animationType, animationLevel]);
 
   const orderedChatIds = useFolderManagerForOrderedIds(ARCHIVED_FOLDER_ID);
   const unreadCounters = useFolderManagerForUnreadCounters();
@@ -42,11 +94,12 @@ const Archive: FC<OwnProps> = ({
   const previewItems = useMemo(() => {
     if (!orderedChatIds?.length) return lang('Loading');
 
-    const chatsById = getGlobal().chats.byId;
+    const global = getGlobal();
 
     return orderedChatIds.slice(0, PREVIEW_SLICE).map((chatId, i, arr) => {
       const isLast = i === arr.length - 1;
-      const chat = chatsById[chatId];
+      const chat = selectChat(global, chatId);
+      const readState = selectThreadReadState(global, chatId, MAIN_THREAD_ID);
       if (!chat) {
         return undefined;
       }
@@ -55,7 +108,7 @@ const Archive: FC<OwnProps> = ({
 
       return (
         <>
-          <span className={buildClassName(styles.chat, archiveUnreadCount && chat.unreadCount && styles.unread)}>
+          <span className={buildClassName(styles.chat, archiveUnreadCount && readState?.unreadCount && styles.unread)}>
             {renderText(title)}
           </span>
           {isLast ? '' : ', '}
@@ -66,7 +119,7 @@ const Archive: FC<OwnProps> = ({
 
   const contextActions = useMemo(() => {
     const actionMinimize = !archiveSettings.isMinimized && {
-      title: lang('lng_context_archive_collapse'),
+      title: lang('ContextArchiveCollapse'),
       icon: 'collapse',
       handler: () => {
         updateArchiveSettings({ isMinimized: true });
@@ -74,7 +127,7 @@ const Archive: FC<OwnProps> = ({
     } satisfies MenuItemContextAction;
 
     const actionExpand = archiveSettings.isMinimized && {
-      title: lang('lng_context_archive_expand'),
+      title: lang('ContextArchiveExpand'),
       icon: 'expand',
       handler: () => {
         updateArchiveSettings({ isMinimized: false });
@@ -82,7 +135,7 @@ const Archive: FC<OwnProps> = ({
     } satisfies MenuItemContextAction;
 
     const actionHide = {
-      title: lang('lng_context_archive_to_menu'),
+      title: lang('ContextArchiveToMenu'),
       icon: 'archive-to-main',
       handler: () => {
         updateArchiveSettings({ isHidden: true });
@@ -92,24 +145,19 @@ const Archive: FC<OwnProps> = ({
     return compact([actionMinimize, actionExpand, actionHide]);
   }, [archiveSettings.isMinimized, lang, updateArchiveSettings]);
 
-  const handleDragEnter = useCallback((e) => {
-    e.preventDefault();
-    onDragEnter?.();
-  }, [onDragEnter]);
-
   function renderCollapsed() {
     return (
       <div className={buildClassName(styles.info, 'info')}>
         <div className="info-row">
           <div className={buildClassName('title', styles.title)}>
             <h3 dir="auto" className={buildClassName(styles.name, 'fullName')}>
-              <i className={buildClassName(styles.icon, 'icon', 'icon-archive-filled')} />
+              <Icon name="archive-filled" className={styles.icon} />
               {lang('ArchivedChats')}
             </h3>
           </div>
           <Badge
             className={styles.unreadCount}
-            text={archiveUnreadCount ? formatIntegerCompact(archiveUnreadCount) : undefined}
+            text={archiveUnreadCount ? formatIntegerCompact(lang, archiveUnreadCount) : undefined}
           />
         </div>
       </div>
@@ -120,9 +168,7 @@ const Archive: FC<OwnProps> = ({
     return (
       <>
         <div className={buildClassName('status', styles.avatarWrapper)}>
-          <div className={buildClassName('Avatar', styles.avatar)}>
-            <i className="icon icon-archive-filled" />
-          </div>
+          <Avatar peer={ARCHIVE_CUSTOM_PEER} />
         </div>
         <div className={buildClassName(styles.info, 'info')}>
           <div className="info-row">
@@ -136,7 +182,7 @@ const Archive: FC<OwnProps> = ({
             </div>
             <Badge
               className={styles.unreadCount}
-              text={archiveUnreadCount ? formatIntegerCompact(archiveUnreadCount) : undefined}
+              text={archiveUnreadCount ? formatIntegerCompact(lang, archiveUnreadCount) : undefined}
             />
           </div>
         </div>
@@ -146,14 +192,17 @@ const Archive: FC<OwnProps> = ({
 
   return (
     <ListItem
+      ref={ref}
       onClick={onClick}
-      onDragEnter={handleDragEnter}
+      onFileHoverOpen={onClick}
       className={buildClassName(
         styles.root,
         archiveSettings.isMinimized && styles.minimized,
+        !shouldAnimateRef.current && styles.noAnimation,
         'chat-item-clickable',
         'chat-item-archive',
       )}
+      style={buildStyle(Boolean(offsetTop) && `transform: translateY(${offsetTop}px)`)}
       buttonClassName={styles.button}
       contextActions={contextActions}
       withPortalForMenu

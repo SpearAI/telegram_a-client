@@ -1,28 +1,27 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
 } from '../../../lib/teact/teact';
 import { withGlobal } from '../../../global';
 
 import type { ApiChat, ApiUser } from '../../../api/types';
-import type { GroupCallParticipant as TypeGroupCallParticipant } from '../../../lib/secret-sauce';
+import type { GroupCallParticipant as TypeGroupCallParticipant } from '../../../lib/vibecalls';
 import type { VideoLayout, VideoParticipant } from './hooks/useGroupCallVideoLayout';
 
 import { GROUP_CALL_DEFAULT_VOLUME } from '../../../config';
 import fastBlur from '../../../lib/fastBlur';
 import { requestMutation } from '../../../lib/fasterdom/fasterdom';
-import { getUserStreams, THRESHOLD } from '../../../lib/secret-sauce';
+import { getUserStreams, THRESHOLD } from '../../../lib/vibecalls';
 import { selectChat, selectUser } from '../../../global/selectors';
 import { animate } from '../../../util/animation';
+import { IS_CANVAS_FILTER_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import { fastRaf } from '../../../util/schedulers';
-import { IS_CANVAS_FILTER_SUPPORTED } from '../../../util/windowEnvironment';
 import formatGroupCallVolume from './helpers/formatGroupCallVolume';
 
 import useInterval from '../../../hooks/schedulers/useInterval';
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
 import FullNameTitle from '../../common/FullNameTitle';
 import Button from '../../ui/Button';
@@ -50,7 +49,7 @@ type StateProps = {
   chat?: ApiChat;
 };
 
-const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
+const GroupCallParticipantVideo = ({
   layout,
   pinnedVideo,
   setPinned,
@@ -59,15 +58,12 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
   participant,
   user,
   chat,
-}) => {
-  const lang = useOldLang();
+}: OwnProps & StateProps) => {
+  const lang = useLang();
 
-  // eslint-disable-next-line no-null/no-null
-  const thumbnailRef = useRef<HTMLCanvasElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const videoRef = useRef<HTMLVideoElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const videoFallbackRef = useRef<HTMLCanvasElement>(null);
+  const thumbnailRef = useRef<HTMLCanvasElement>();
+  const videoRef = useRef<HTMLVideoElement>();
+  const videoFallbackRef = useRef<HTMLCanvasElement>();
 
   const {
     x, y, width, height, noAnimate, isRemoved,
@@ -99,8 +95,7 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
     }
 
     if (participant.volume && participant.volume !== GROUP_CALL_DEFAULT_VOLUME) {
-      return lang('SpeakingWithVolume', formatGroupCallVolume(participant))
-        .replace('%%', '%');
+      return lang('SpeakingWithVolume', { volume: formatGroupCallVolume(participant) });
     }
 
     return lang('Speaking');
@@ -201,10 +196,8 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
     };
   }, [stream]);
 
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line no-null/no-null
-  const menuRef = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
+  const menuRef = useRef<HTMLDivElement>();
 
   const {
     isContextMenuOpen,
@@ -259,7 +252,7 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
         )}
       >
         {isLoading && (
-          <Skeleton className={buildClassName(styles.video, styles.loader)} />
+          <Skeleton className={buildClassName(styles.video, styles.loader)} animation="wave" />
         )}
         {stream && (
           <video
@@ -289,11 +282,10 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
             ripple
             color="translucent"
             className={styles.pinButton}
-            ariaLabel={lang(isPinned ? 'lng_group_call_context_unpin_camera' : 'lng_group_call_context_pin_camera')}
+            ariaLabel={lang(isPinned ? 'GroupCallContextUnpinCamera' : 'GroupCallContextPinCamera')}
             onClick={handleClickPin}
-          >
-            <i className={buildClassName('icon', isPinned ? 'icon-unpin' : 'icon-pin')} />
-          </Button>
+            iconName={isPinned ? 'unpin' : 'pin'}
+          />
         )}
         <div className={styles.bottomPanel}>
           <div className={styles.info}>
@@ -321,7 +313,7 @@ const GroupCallParticipantVideo: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { participant }): StateProps => {
+  (global, { participant }): Complete<StateProps> => {
     return {
       user: participant.isUser ? selectUser(global, participant.id) : undefined,
       chat: !participant.isUser ? selectChat(global, participant.id) : undefined,

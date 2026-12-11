@@ -1,24 +1,27 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ISettings } from '../../../types';
+import type { AccountSettings } from '../../../types';
 
 import { AUTODOWNLOAD_FILESIZE_MB_LIMITS } from '../../../config';
 import { pick } from '../../../util/iteratees';
+import { clearMediaCache } from '../../../util/settingsActions';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import RangeSlider from '../../ui/RangeSlider';
 
 type OwnProps = {
   isActive?: boolean;
-  onReset: () => void;
+  onReset: NoneToVoidFunction;
 };
 
-type StateProps = Pick<ISettings, (
+type StateProps = Pick<AccountSettings, (
   'canAutoLoadPhotoFromContacts' |
   'canAutoLoadPhotoInPrivateChats' |
   'canAutoLoadPhotoInGroups' |
@@ -34,9 +37,8 @@ type StateProps = Pick<ISettings, (
   'autoLoadFileMaxSizeMb'
 )>;
 
-const SettingsDataStorage: FC<OwnProps & StateProps> = ({
+const SettingsDataStorage = ({
   isActive,
-  onReset,
   canAutoLoadPhotoFromContacts,
   canAutoLoadPhotoInPrivateChats,
   canAutoLoadPhotoInGroups,
@@ -50,29 +52,37 @@ const SettingsDataStorage: FC<OwnProps & StateProps> = ({
   canAutoLoadFileInGroups,
   canAutoLoadFileInChannels,
   autoLoadFileMaxSizeMb,
-}) => {
+  onReset,
+}: OwnProps & StateProps) => {
   const { setSettingOption } = getActions();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useHistoryBack({
     isActive,
     onBack: onReset,
   });
 
-  const renderFileSizeCallback = useCallback((value: number) => {
-    return lang('AutodownloadSizeLimitUpTo', lang('FileSize.MB', String(AUTODOWNLOAD_FILESIZE_MB_LIMITS[value]), 'i'));
-  }, [lang]);
+  const handleClearMediaCache = useLastCallback(() => {
+    clearMediaCache();
+  });
 
-  const handleFileSizeChange = useCallback((value: number) => {
+  const renderFileSizeCallback = useLastCallback((value: number) => {
+    const size = AUTODOWNLOAD_FILESIZE_MB_LIMITS[value];
+    return lang('AutodownloadSizeLimitUpTo', {
+      limit: lang('MediaSizeMB', { size }, { pluralValue: size }),
+    });
+  });
+
+  const handleFileSizeChange = useLastCallback((value: number) => {
     setSettingOption({ autoLoadFileMaxSizeMb: AUTODOWNLOAD_FILESIZE_MB_LIMITS[value] });
-  }, [setSettingOption]);
+  });
 
   function renderContentSizeSlider() {
     const value = AUTODOWNLOAD_FILESIZE_MB_LIMITS.indexOf(autoLoadFileMaxSizeMb);
 
     return (
-      <div className="pt-5">
+      <div>
         <RangeSlider
           label={lang('AutoDownloadMaxFileSize')}
           min={0}
@@ -94,37 +104,33 @@ const SettingsDataStorage: FC<OwnProps & StateProps> = ({
     canAutoLoadInChannels: boolean,
   ) {
     return (
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{title}</h4>
-
-        <Checkbox
-          label={lang('AutoDownloadSettings.Contacts')}
-          checked={canAutoLoadFromContacts}
-          // TODO rewrite to support `useCallback`
-          // eslint-disable-next-line react/jsx-no-bind
-          onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}FromContacts`]: isChecked })}
-        />
-        <Checkbox
-          label={lang('AutoDownloadSettings.PrivateChats')}
-          checked={canAutoLoadInPrivateChats}
-          // eslint-disable-next-line react/jsx-no-bind
-          onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InPrivateChats`]: isChecked })}
-        />
-        <Checkbox
-          label={lang('AutoDownloadSettings.GroupChats')}
-          checked={canAutoLoadInGroups}
-          // eslint-disable-next-line react/jsx-no-bind
-          onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InGroups`]: isChecked })}
-        />
-        <Checkbox
-          label={lang('AutoDownloadSettings.Channels')}
-          checked={canAutoLoadInChannels}
-          // eslint-disable-next-line react/jsx-no-bind
-          onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InChannels`]: isChecked })}
-        />
-
-        {key === 'File' && renderContentSizeSlider()}
-      </div>
+      <>
+        <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{title}</IslandTitle>
+        <Island>
+          <Checkbox
+            label={lang('AutoDownloadSettingsContacts')}
+            checked={canAutoLoadFromContacts}
+            // TODO rewrite to support `useCallback`
+            onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}FromContacts`]: isChecked })}
+          />
+          <Checkbox
+            label={lang('AutoDownloadSettingsPrivateChats')}
+            checked={canAutoLoadInPrivateChats}
+            onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InPrivateChats`]: isChecked })}
+          />
+          <Checkbox
+            label={lang('AutoDownloadSettingsGroupChats')}
+            checked={canAutoLoadInGroups}
+            onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InGroups`]: isChecked })}
+          />
+          <Checkbox
+            label={lang('AutoDownloadSettingsChannels')}
+            checked={canAutoLoadInChannels}
+            onCheck={(isChecked) => setSettingOption({ [`canAutoLoad${key}InChannels`]: isChecked })}
+          />
+          {key === 'File' && renderContentSizeSlider()}
+        </Island>
+      </>
     );
   }
 
@@ -147,19 +153,28 @@ const SettingsDataStorage: FC<OwnProps & StateProps> = ({
         canAutoLoadVideoInChannels,
       )}
       {renderAutoDownloadBlock(
-        'Auto-download files', // Proper translation is not available yet
+        lang('AutoDownloadFilesTitle'),
         'File',
         canAutoLoadFileFromContacts,
         canAutoLoadFileInPrivateChats,
         canAutoLoadFileInGroups,
         canAutoLoadFileInChannels,
       )}
+      <Island>
+        <Row
+          before={<RowIcon name="delete" />}
+          title={lang('SettingsDataClearMediaCache')}
+          subtitle={lang('SettingsDataClearMediaCacheDescription')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={handleClearMediaCache}
+        />
+      </Island>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return pick(global.settings.byKey, [
       'canAutoLoadPhotoFromContacts',
       'canAutoLoadPhotoInPrivateChats',

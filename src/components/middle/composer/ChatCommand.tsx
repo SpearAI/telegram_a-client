@@ -1,13 +1,15 @@
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 
 import type { ApiUser } from '../../../api/types';
 
 import buildClassName from '../../../util/buildClassName';
 import renderText from '../../common/helpers/renderText';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 
 import Avatar from '../../common/Avatar';
+import Icon from '../../common/icons/Icon';
 import ListItem from '../../ui/ListItem';
 
 import './ChatCommand.scss';
@@ -18,20 +20,23 @@ type OwnProps<T = undefined> = {
   peer?: ApiUser;
   withAvatar?: boolean;
   focus?: boolean;
+  isEphemeral?: true;
   clickArg: T;
   onClick: (arg: T) => void;
 };
 
-// eslint-disable-next-line @typescript-eslint/comma-dangle
 const ChatCommand = <T,>({
   withAvatar,
   focus,
   command,
   description,
   peer,
+  isEphemeral,
   clickArg,
   onClick,
 }: OwnProps<T>) => {
+  const lang = useLang();
+
   const handleClick = useLastCallback(() => {
     onClick(clickArg);
   });
@@ -48,7 +53,13 @@ const ChatCommand = <T,>({
         <Avatar size="small" peer={peer} />
       )}
       <div className="content-inner">
-        <span className="title">/{command}</span>
+        <span className="title">
+          /
+          {command}
+          {isEphemeral && (
+            <Icon name="eye" className="ephemeral-icon in-text-icon" ariaLabel={lang('EphemeralOnlyVisible')} />
+          )}
+        </span>
         <span className="subtitle">{renderText(description)}</span>
       </div>
     </ListItem>

@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useEffect, useRef } from '../../../lib/teact/teact';
+import { memo, useEffect, useRef } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type {
@@ -7,23 +6,23 @@ import type {
   ApiStoryForwardInfo,
   ApiTypeStory,
 } from '../../../api/types';
+import type { ThemeKey } from '../../../types';
 import type { IconName } from '../../../types/icons';
 
-import {
-  getSenderTitle,
-  isUserId,
-} from '../../../global/helpers';
-import { selectPeer, selectPeerStory } from '../../../global/selectors';
+import { getPeerTitle } from '../../../global/helpers/peers';
+import { selectPeer, selectPeerStory, selectTheme } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import { getPeerColorClass } from '../helpers/peerColor';
+import { isUserId } from '../../../util/entities/ids';
 import renderText from '../helpers/renderText';
 import { renderTextWithEntities } from '../helpers/renderTextWithEntities';
 
 import { useFastClick } from '../../../hooks/useFastClick';
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
+import usePeerColor from '../../../hooks/usePeerColor';
 
 import Icon from '../icons/Icon';
+import PeerColorWrapper from '../PeerColorWrapper';
 import EmojiIconBackground from './EmojiIconBackground';
 
 import './EmbeddedMessage.scss';
@@ -36,19 +35,20 @@ type OwnProps = {
 type StateProps = {
   sender?: ApiPeer;
   story?: ApiTypeStory;
+  theme: ThemeKey;
 };
 
-const EmbeddedStoryForward: FC<OwnProps & StateProps> = ({
+const EmbeddedStoryForward = ({
   className,
   forwardInfo,
   sender,
   story,
-}) => {
+  theme,
+}: OwnProps & StateProps) => {
   const { openStoryViewer, loadPeerStoriesByIds, openChat } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>();
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   useEffect(() => {
     if (!story && forwardInfo.fromPeerId && forwardInfo.storyId) {
@@ -59,7 +59,14 @@ const EmbeddedStoryForward: FC<OwnProps & StateProps> = ({
     }
   }, [forwardInfo, story]);
 
-  const senderTitle = sender ? getSenderTitle(lang, sender) : forwardInfo.fromName;
+  const { className: peerColorClass, style: peerColorStyle } = usePeerColor({
+    peer: sender,
+    noUserColors: true,
+    shouldReset: true,
+    theme,
+  });
+
+  const senderTitle = sender ? getPeerTitle(lang, sender) : forwardInfo.fromName;
 
   const openOriginalStory = useLastCallback(() => {
     const { fromPeerId, storyId } = forwardInfo;
@@ -97,7 +104,7 @@ const EmbeddedStoryForward: FC<OwnProps & StateProps> = ({
       return undefined;
     }
 
-    const icon: IconName | undefined = !isUserId(sender.id) ? 'channel-filled' : 'user-filled';
+    const icon: IconName | undefined = !isUserId(sender.id) ? 'megaphone-filled' : 'user-filled';
 
     return (
       <>
@@ -108,13 +115,14 @@ const EmbeddedStoryForward: FC<OwnProps & StateProps> = ({
   }
 
   return (
-    <div
+    <PeerColorWrapper
       ref={ref}
       className={buildClassName(
         'EmbeddedMessage',
         className,
-        getPeerColorClass(sender, true, true),
+        peerColorClass,
       )}
+      style={peerColorStyle}
       dir={lang.isRtl ? 'rtl' : undefined}
       onClick={handleClick}
       onMouseDown={handleMouseDown}
@@ -131,18 +139,20 @@ const EmbeddedStoryForward: FC<OwnProps & StateProps> = ({
           {renderSender()}
         </div>
       </div>
-    </div>
+    </PeerColorWrapper>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { forwardInfo }): StateProps => {
+  (global, { forwardInfo }): Complete<StateProps> => {
     const sender = forwardInfo.fromPeerId ? selectPeer(global, forwardInfo.fromPeerId) : undefined;
     const story = forwardInfo.storyId && forwardInfo.fromPeerId
       ? selectPeerStory(global, forwardInfo.fromPeerId, forwardInfo.storyId) : undefined;
+
     return {
       sender,
       story,
+      theme: selectTheme(global),
     };
   },
 )(EmbeddedStoryForward));

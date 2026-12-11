@@ -1,21 +1,28 @@
+@use '../../../styles/mixins';
+
 #LeftColumn-main {
-  height: 100%;
   position: relative;
+
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  background: var(--color-background);
+
+  height: 100%;
+
+  @include mixins.without-glass {
+    background: var(--color-background);
+  }
 
   > .Transition {
-    flex: 1;
     overflow: hidden;
+    flex: 1;
   }
 
   .ChatFolders {
-    height: 100%;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    height: 100%;
 
     .tabs-placeholder {
       height: 2.625rem;
@@ -27,44 +34,77 @@
       }
     }
 
-    .TabList {
-      justify-content: flex-start;
-      border-bottom: 0;
-      z-index: 1;
+    &-content {
+      position: relative;
 
-      opacity: 1;
-      transition: opacity var(--layer-transition);
-    }
+      display: flex;
+      flex: 1;
+      flex-direction: column;
 
-    &--tabs-hidden .TabList {
-      pointer-events: none;
-      opacity: 0.25;
-    }
+      min-height: 0;
 
-    .Tab {
-      flex: 0 0 auto;
+      &::after {
+        content: "";
+
+        position: absolute;
+        z-index: 15;
+        right: 0;
+        left: 0;
+
+        height: 1px;
+
+        opacity: 0;
+        background: var(--color-borders);
+
+        transition: opacity 200ms ease;
+      }
+
+      &.scrolled::after {
+        opacity: 0.6;
+      }
+
+      > .Transition {
+        overflow: hidden;
+        flex: 1;
+      }
+
+      &.with-tabs > .Transition {
+        margin-top: 2rem;
+      }
+
+      &.with-tabs .chat-list {
+        padding-top: 1.875rem;
+      }
     }
 
     > .Transition {
-      flex: 1;
       overflow: hidden;
+      flex: 1;
     }
   }
 
   .RecentContacts,
   .LeftSearch,
   .search-content {
-    height: 100%;
     overflow-y: auto;
+    height: 100%;
   }
 
   .btn-update {
     position: absolute;
+    z-index: var(--z-chat-float-button);
     bottom: 1rem;
     left: 50%;
-    margin: 0 auto;
     transform: translateX(-50%);
 
+    margin: 0 auto;
+
     white-space: nowrap;
+
+    @include mixins.glass-accent-button;
+
+    &.opacity-transition {
+      transition: background-color 0.2s, color 0.2s, opacity 0.15s ease;
+    }
   }
 }

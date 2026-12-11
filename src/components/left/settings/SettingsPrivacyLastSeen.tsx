@@ -1,17 +1,17 @@
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { PrivacyVisibility } from '../../../types';
+import type { PrivacyVisibility } from '../../../api/types';
 
 import { selectIsCurrentUserPremium, selectShouldHideReadMarks } from '../../../global/selectors';
 import renderText from '../../common/helpers/renderText';
 
+import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useOldLang from '../../../hooks/useOldLang';
 
-import StarIcon from '../../common/icons/StarIcon';
+import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 
 type OwnProps = {
   visibility?: PrivacyVisibility;
@@ -26,7 +26,7 @@ const SettingsPrivacyLastSeen = ({
   isCurrentUserPremium, shouldHideReadMarks, visibility,
 }: OwnProps & StateProps) => {
   const { updateGlobalPrivacySettings, openPremiumModal } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
   const canShowHideReadTime = visibility === 'nobody' || visibility === 'contacts';
 
   const handleChangeShouldHideReadMarks = useLastCallback(
@@ -42,39 +42,38 @@ const SettingsPrivacyLastSeen = ({
   return (
     <>
       {canShowHideReadTime && (
-        <div className="settings-item">
-          <Checkbox
-            label={lang('HideReadTime')}
-            checked={shouldHideReadMarks}
-            onCheck={handleChangeShouldHideReadMarks}
-          />
-          <p className="settings-item-description-larger" dir={lang.isRtl ? 'rtl' : undefined}>
+        <>
+          <Island>
+            <Checkbox
+              label={lang('HideReadTime')}
+              checked={shouldHideReadMarks}
+              onCheck={handleChangeShouldHideReadMarks}
+            />
+          </Island>
+          <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
             {renderText(lang('HideReadTimeInfo'), ['br'])}
-          </p>
-        </div>
+          </IslandDescription>
+        </>
       )}
-      <div className="settings-item">
-        <ListItem
-          leftElement={<StarIcon className="icon ListItem-main-icon" type="premium" size="big" />}
+      <Island>
+        <Row
+          before={<RowIcon name="star" color="premium" />}
+          title={isCurrentUserPremium ? lang('PrivacyLastSeenPremiumForPremium') : lang('PrivacyLastSeenPremium')}
+          dividerInset={RowDividerInset.IconRegular}
           onClick={handleOpenPremiumModal}
-        >
-          {isCurrentUserPremium ? lang('PrivacyLastSeenPremiumForPremium') : lang('PrivacyLastSeenPremium')}
-        </ListItem>
-        <p
-          className="settings-item-description-larger premium-info"
-          dir={lang.isRtl ? 'rtl' : undefined}
-        >
-          {isCurrentUserPremium
-            ? lang('PrivacyLastSeenPremiumInfoForPremium')
-            : lang('PrivacyLastSeenPremiumInfo')}
-        </p>
-      </div>
+        />
+      </Island>
+      <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
+        {isCurrentUserPremium
+          ? lang('PrivacyLastSeenPremiumInfoForPremium')
+          : lang('PrivacyLastSeenPremiumInfo')}
+      </IslandDescription>
     </>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return {
       isCurrentUserPremium: selectIsCurrentUserPremium(global),
       shouldHideReadMarks: Boolean(selectShouldHideReadMarks(global)),

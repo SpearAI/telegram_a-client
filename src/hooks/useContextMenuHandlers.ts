@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ElementRef, StateHookSetter } from '../lib/teact/teact';
 import { useEffect, useState } from '../lib/teact/teact';
 import { addExtraClass, removeExtraClass } from '../lib/teact/teact-dom';
 
@@ -6,11 +6,14 @@ import type { IAnchorPosition } from '../types';
 import type { Signal } from '../util/signals';
 
 import { requestMutation } from '../lib/fasterdom/fasterdom';
-import { IS_IOS, IS_PWA, IS_TOUCH_ENV } from '../util/windowEnvironment';
+import { IS_IOS, IS_PWA, IS_TOUCH_ENV } from '../util/browser/windowEnvironment';
 import useLastCallback from './useLastCallback';
 
 const LONG_TAP_DURATION_MS = 200;
 const IOS_PWA_CONTEXT_MENU_DELAY_MS = 100;
+
+// `IS_TOUCH_ENV` is fixed at load, so the hook order never changes
+const useLongTapContextMenu: typeof useTouchContextMenu = IS_TOUCH_ENV ? useTouchContextMenu : () => {};
 
 function stopEvent(e: Event) {
   e.stopImmediatePropagation();
@@ -18,14 +21,24 @@ function stopEvent(e: Event) {
   e.stopPropagation();
 }
 
-const useContextMenuHandlers = (
-  elementRef: RefObject<HTMLElement>,
+function isNativeLinkTarget(target: EventTarget | undefined) {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  const link = target.closest('a[href]');
+
+  return Boolean(link && link.getAttribute('href') !== '#');
+}
+
+export default function useContextMenuHandlers(
+  elementRef: ElementRef<HTMLElement>,
   isMenuDisabled?: boolean,
   shouldDisableOnLink?: boolean,
   shouldDisableOnLongTap?: boolean,
   getIsReady?: Signal<boolean>,
   shouldDisablePropagation?: boolean,
-) => {
+) {
   const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
   const [contextMenuAnchor, setContextMenuAnchor] = useState<IAnchorPosition | undefined>(undefined);
   const [contextMenuTarget, setContextMenuTarget] = useState<HTMLElement | undefined>(undefined);
@@ -43,7 +56,7 @@ const useContextMenuHandlers = (
       removeExtraClass(e.target as HTMLElement, 'no-selection');
     });
 
-    if (isMenuDisabled || (shouldDisableOnLink && (e.target as HTMLElement).matches('a[href]'))) {
+    if (isMenuDisabled || (shouldDisableOnLink && isNativeLinkTarget(e.target))) {
       return;
     }
     e.preventDefault();
@@ -66,9 +79,35 @@ const useContextMenuHandlers = (
     setContextMenuAnchor(undefined);
   });
 
-  // Support context menu on touch devices
+  useLongTapContextMenu(
+    elementRef, contextMenuAnchor, setIsContextMenuOpen, setContextMenuAnchor, isMenuDisabled, shouldDisableOnLink,
+    shouldDisableOnLongTap, getIsReady, shouldDisablePropagation,
+  );
+
+  return {
+    isContextMenuOpen,
+    contextMenuAnchor,
+    contextMenuTarget,
+    handleBeforeContextMenu,
+    handleContextMenu,
+    handleContextMenuClose,
+    handleContextMenuHide,
+  };
+}
+
+function useTouchContextMenu(
+  elementRef: ElementRef<HTMLElement>,
+  contextMenuAnchor: IAnchorPosition | undefined,
+  setIsContextMenuOpen: StateHookSetter<boolean>,
+  setContextMenuAnchor: StateHookSetter<IAnchorPosition | undefined>,
+  isMenuDisabled?: boolean,
+  shouldDisableOnLink?: boolean,
+  shouldDisableOnLongTap?: boolean,
+  getIsReady?: Signal<boolean>,
+  shouldDisablePropagation?: boolean,
+) {
   useEffect(() => {
-    if (isMenuDisabled || !IS_TOUCH_ENV || shouldDisableOnLongTap || (getIsReady && !getIsReady())) {
+    if (isMenuDisabled || shouldDisableOnLongTap || (getIsReady && !getIsReady())) {
       return undefined;
     }
 
@@ -91,11 +130,12 @@ const useContextMenuHandlers = (
 
       const { clientX, clientY, target } = originalEvent.touches[0];
 
-      if (contextMenuAnchor || (shouldDisableOnLink && (target as HTMLElement).matches('a[href]'))) {
+      if (contextMenuAnchor || (shouldDisableOnLink && isNativeLinkTarget(target))) {
         return;
       }
 
       // Temporarily intercept and clear the next click
+
       document.addEventListener('touchend', (e) => {
         // On iOS in PWA mode, the context menu may cause click-through to the element in the menu upon opening
         if (IS_IOS && IS_PWA) {
@@ -120,6 +160,7 @@ const useContextMenuHandlers = (
           once: true,
           capture: true,
         });
+
         document.addEventListener('click', stopEvent, {
           once: true,
           capture: true,
@@ -155,18 +196,6 @@ const useContextMenuHandlers = (
     };
   }, [
     contextMenuAnchor, isMenuDisabled, shouldDisableOnLongTap, elementRef, shouldDisableOnLink, getIsReady,
-    shouldDisablePropagation,
+    shouldDisablePropagation, setIsContextMenuOpen, setContextMenuAnchor,
   ]);
-
-  return {
-    isContextMenuOpen,
-    contextMenuAnchor,
-    contextMenuTarget,
-    handleBeforeContextMenu,
-    handleContextMenu,
-    handleContextMenuClose,
-    handleContextMenuHide,
-  };
-};
-
-export default useContextMenuHandlers;
+}

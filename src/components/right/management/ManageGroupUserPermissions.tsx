@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect, useMemo, useState,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
@@ -13,15 +12,15 @@ import buildClassName from '../../../util/buildClassName';
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
-import useOldLang from '../../../hooks/useOldLang';
 import useManagePermissions from '../hooks/useManagePermissions';
 
 import PrivateChatInfo from '../../common/PrivateChatInfo';
-import PermissionCheckboxList from '../../main/PermissionCheckboxList';
+import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
+import PermissionCheckboxList, { MEDIA_DROPDOWN_ROW_COUNT } from '../../main/PermissionCheckboxList';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import ListItem from '../../ui/ListItem';
-import Spinner from '../../ui/Spinner';
 
 type OwnProps = {
   chatId: string;
@@ -39,13 +38,9 @@ type StateProps = {
   isFormFullyDisabled?: boolean;
 };
 
-const ITEM_HEIGHT = 24 + 32;
-const SHIFT_HEIGHT_MINUS = 1;
-const BEFORE_ITEMS_COUNT = 2;
-const BEFORE_USER_INFO_HEIGHT = 96;
-const ITEMS_COUNT = 9;
+const ITEM_HEIGHT = 48;
 
-const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
+const ManageGroupUserPermissions = ({
   chat,
   selectedChatMemberId,
   hasFullInfo,
@@ -54,7 +49,7 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
   isFormFullyDisabled,
   onClose,
   isActive,
-}) => {
+}: OwnProps & StateProps) => {
   const { updateChatMemberBannedRights } = getActions();
 
   const selectedChatMember = useMemo(() => {
@@ -70,7 +65,6 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
   } = useManagePermissions(selectedChatMember?.bannedRights || chat?.defaultBannedRights);
   const [isBanConfirmationDialogOpen, openBanConfirmationDialog, closeBanConfirmationDialog] = useFlag();
   const lang = useLang();
-  const oldLang = useOldLang();
 
   useHistoryBack({
     isActive,
@@ -91,7 +85,7 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
     setIsLoading(true);
     updateChatMemberBannedRights({
       chatId: chat.id,
-      userId: selectedChatMemberId,
+      peerId: selectedChatMemberId,
       bannedRights: permissions,
     });
   }, [chat, selectedChatMemberId, setIsLoading, updateChatMemberBannedRights, permissions]);
@@ -103,7 +97,7 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
 
     updateChatMemberBannedRights({
       chatId: chat.id,
-      userId: selectedChatMemberId,
+      peerId: selectedChatMemberId,
       bannedRights: {
         viewMessages: true,
       },
@@ -131,16 +125,15 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
   return (
     <div
       className="Management with-shifted-dropdown"
-      style={`--shift-height: ${ITEMS_COUNT * ITEM_HEIGHT - SHIFT_HEIGHT_MINUS}px;`
-           + `--before-shift-height: ${BEFORE_ITEMS_COUNT * ITEM_HEIGHT + BEFORE_USER_INFO_HEIGHT}px;`}
+      style={`--shift-height: ${MEDIA_DROPDOWN_ROW_COUNT * ITEM_HEIGHT}px;`}
     >
       <div className="custom-scroll">
-        <div className="section without-bottom-shadow">
+        <Island className={buildClassName('without-bottom-shadow', isMediaDropdownOpen && 'dropdown-open')}>
           <ListItem inactive className="chat-item-clickable">
             <PrivateChatInfo userId={selectedChatMember.userId} forceShowSelf />
           </ListItem>
 
-          <h3 className="section-heading mt-4" dir="auto">{oldLang('UserRestrictionsCanDo')}</h3>
+          <IslandTitle className="mt-4" dir="auto">{lang('UserRestrictionsCanDo')}</IslandTitle>
           <PermissionCheckboxList
             chatId={chat?.id}
             isMediaDropdownOpen={isMediaDropdownOpen}
@@ -152,43 +145,44 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
               isMediaDropdownOpen && 'DropdownList--open',
             )}
             dropdownClassName="DropdownListTrap"
-            shiftedClassName={buildClassName('part', isMediaDropdownOpen && 'shifted')}
+            shiftedClassName="part"
             getControlIsDisabled={getControlIsDisabled}
           />
-        </div>
+        </Island>
 
         {!isFormFullyDisabled && (
-          <div
+          <Island
             className={buildClassName(
-              'section',
+              'part',
               isMediaDropdownOpen && 'shifted',
             )}
           >
-            <ListItem icon="delete-user" ripple destructive onClick={openBanConfirmationDialog}>
-              {oldLang('UserRestrictionsBlock')}
-            </ListItem>
-          </div>
+            <Row
+              before={<RowIcon name="delete-user" />}
+              title={lang('UserRestrictionsBlock')}
+              dividerInset={RowDividerInset.IconRegular}
+              tone="destructive"
+              ripple
+              onClick={openBanConfirmationDialog}
+            />
+          </Island>
         )}
       </div>
 
       <FloatingActionButton
         isShown={havePermissionChanged}
         onClick={handleSavePermissions}
-        ariaLabel={oldLang('Save')}
+        ariaLabel={lang('Save')}
         disabled={isLoading}
-      >
-        {isLoading ? (
-          <Spinner color="white" />
-        ) : (
-          <i className="icon icon-check" />
-        )}
-      </FloatingActionButton>
+        iconName="check"
+        isLoading={isLoading}
+      />
 
       <ConfirmDialog
         isOpen={isBanConfirmationDialogOpen}
         onClose={closeBanConfirmationDialog}
         text={lang('GroupManagementBanUserConfirm')}
-        confirmLabel="Remove"
+        confirmLabel={lang('BoxRemove')}
         confirmHandler={handleBanFromGroup}
         confirmIsDestructive
       />
@@ -197,10 +191,10 @@ const ManageGroupUserPermissions: FC<OwnProps & StateProps> = ({
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global, { chatId, isPromotedByCurrentUser }): StateProps => {
+  (global, { chatId, isPromotedByCurrentUser }): Complete<StateProps> => {
     const chat = selectChat(global, chatId)!;
     const fullInfo = selectChatFullInfo(global, chatId);
-    const isFormFullyDisabled = !(chat.isCreator || isPromotedByCurrentUser);
+    const isFormFullyDisabled = !(chat.isOwner || isPromotedByCurrentUser);
 
     return {
       chat,

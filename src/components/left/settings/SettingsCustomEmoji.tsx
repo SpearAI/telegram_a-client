@@ -1,11 +1,10 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useMemo, useRef,
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiSticker, ApiStickerSet } from '../../../api/types';
-import type { ISettings } from '../../../types';
+import type { AccountSettings } from '../../../types';
 
 import { selectCanPlayAnimatedEmojis } from '../../../global/selectors';
 import { pick } from '../../../util/iteratees';
@@ -13,9 +12,10 @@ import renderText from '../../common/helpers/renderText';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 
 import StickerSetCard from '../../common/StickerSetCard';
+import Island, { IslandDescription } from '../../gili/layout/Island';
 import Checkbox from '../../ui/Checkbox';
 
 type OwnProps = {
@@ -23,7 +23,7 @@ type OwnProps = {
   onReset: () => void;
 };
 
-type StateProps = Pick<ISettings, (
+type StateProps = Pick<AccountSettings, (
   'shouldSuggestCustomEmoji'
 )> & {
   customEmojiSetIds?: string[];
@@ -31,19 +31,18 @@ type StateProps = Pick<ISettings, (
   canPlayAnimatedEmojis: boolean;
 };
 
-const SettingsCustomEmoji: FC<OwnProps & StateProps> = ({
+const SettingsCustomEmoji = ({
   isActive,
   customEmojiSetIds,
   stickerSetsById,
   shouldSuggestCustomEmoji,
   canPlayAnimatedEmojis,
   onReset,
-}) => {
+}: OwnProps & StateProps) => {
   const { openStickerSet, setSettingOption } = getActions();
-  const lang = useOldLang();
+  const lang = useLang();
 
-  // eslint-disable-next-line no-null/no-null
-  const stickerSettingsRef = useRef<HTMLDivElement>(null);
+  const stickerSettingsRef = useRef<HTMLDivElement>();
   const { observe: observeIntersectionForCovers } = useIntersectionObserver({ rootRef: stickerSettingsRef });
 
   useHistoryBack({
@@ -68,34 +67,38 @@ const SettingsCustomEmoji: FC<OwnProps & StateProps> = ({
   return (
     <div className="settings-content custom-scroll">
       {customEmojiSets && (
-        <div className="settings-item">
-          <Checkbox
-            label={lang('SuggestAnimatedEmoji')}
-            checked={shouldSuggestCustomEmoji}
-            onCheck={handleSuggestCustomEmojiChange}
-          />
-          <div className="mt-4" ref={stickerSettingsRef}>
-            {customEmojiSets.map((stickerSet: ApiStickerSet) => (
-              <StickerSetCard
-                key={stickerSet.id}
-                stickerSet={stickerSet}
-                observeIntersection={observeIntersectionForCovers}
-                onClick={handleStickerSetClick}
-                noPlay={!canPlayAnimatedEmojis}
-              />
-            ))}
-          </div>
-          <p className="settings-item-description mt-3" dir="auto">
+        <>
+          <Island>
+            <Checkbox
+              label={lang('SuggestAnimatedEmoji')}
+              checked={shouldSuggestCustomEmoji}
+              onCheck={handleSuggestCustomEmojiChange}
+            />
+          </Island>
+          <Island>
+            <div ref={stickerSettingsRef}>
+              {customEmojiSets.map((stickerSet: ApiStickerSet) => (
+                <StickerSetCard
+                  key={stickerSet.id}
+                  stickerSet={stickerSet}
+                  observeIntersection={observeIntersectionForCovers}
+                  onClick={handleStickerSetClick}
+                  noPlay={!canPlayAnimatedEmojis}
+                />
+              ))}
+            </div>
+          </Island>
+          <IslandDescription dir="auto">
             {renderText(lang('EmojiBotInfo'), ['links'])}
-          </p>
-        </div>
+          </IslandDescription>
+        </>
       )}
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return {
       ...pick(global.settings.byKey, [
         'shouldSuggestCustomEmoji',

@@ -1,81 +1,92 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
-  memo, useMemo, useRef, useState,
+import type { ElementRef, TeactNode } from '../../lib/teact/teact';
+import {
+  memo, useRef,
 } from '../../lib/teact/teact';
 
+import type { ApiAttachment, MediaContent } from '../../api/types';
+import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 import type { IconName } from '../../types/icons';
+import type { MenuItemContextAction } from '../ui/ListItem';
 
 import buildClassName from '../../util/buildClassName';
-import { formatMediaDateTime, formatPastTimeShort } from '../../util/dates/dateFormat';
-import { IS_CANVAS_FILTER_SUPPORTED } from '../../util/windowEnvironment';
-import { getColorFromExtension, getFileSizeString } from './helpers/documentInfo';
+import { formatCalendarDate, formatCompactTimestamp, secondsToDate } from '../../util/localization/dateFormat';
+import { getColorFromExtension } from './helpers/documentInfo';
 import { getDocumentThumbnailDimensions } from './helpers/mediaDimensions';
 import renderText from './helpers/renderText';
 
-import useAppLayout from '../../hooks/useAppLayout';
-import useCanvasBlur from '../../hooks/useCanvasBlur';
-import useMediaTransitionDeprecated from '../../hooks/useMediaTransitionDeprecated';
-import useOldLang from '../../hooks/useOldLang';
+import useContextMenuHandlers from '../../hooks/useContextMenuHandlers';
+import useLang from '../../hooks/useLang';
+import useLastCallback from '../../hooks/useLastCallback';
 import useShowTransitionDeprecated from '../../hooks/useShowTransitionDeprecated';
 
 import Link from '../ui/Link';
+import Menu from '../ui/Menu';
+import MenuItem from '../ui/MenuItem';
+import MenuSeparator from '../ui/MenuSeparator';
 import ProgressSpinner from '../ui/ProgressSpinner';
+import AnimatedFileSize from './AnimatedFileSize';
+import CompactMediaPreview, { canRenderCompactMediaPreview } from './CompactMediaPreview';
+import Icon from './icons/Icon';
 
 import './File.scss';
 
+type FileSize = 'small' | 'medium' | 'large';
+
 type OwnProps = {
-  ref?: React.RefObject<HTMLDivElement>;
+  ref?: ElementRef<HTMLDivElement>;
+  id?: string;
   name: string;
   extension?: string;
   size: number;
   timestamp?: number;
   sender?: string;
-  thumbnailDataUri?: string;
-  previewData?: string;
+  previewMedia?: MediaContent;
+  previewAttachment?: ApiAttachment;
+  observeIntersection?: ObserveFn;
   className?: string;
-  smaller?: boolean;
+  previewSize?: FileSize;
   isTransferring?: boolean;
   isUploading?: boolean;
   isSelectable?: boolean;
   isSelected?: boolean;
   transferProgress?: number;
   actionIcon?: IconName;
+  contextActions?: MenuItemContextAction[];
+  children?: TeactNode;
   onClick?: () => void;
   onDateClick?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 };
 
-const File: FC<OwnProps> = ({
+const File = ({
   ref,
+  id,
   name,
   size,
   extension = '',
   timestamp,
   sender,
-  thumbnailDataUri,
-  previewData,
+  previewMedia,
+  previewAttachment,
   className,
-  smaller,
+  previewSize = 'medium',
   isTransferring,
   isUploading,
   isSelectable,
   isSelected,
   transferProgress,
   actionIcon,
+  contextActions,
+  observeIntersection,
+  children,
   onClick,
   onDateClick,
-}) => {
-  const lang = useOldLang();
-  // eslint-disable-next-line no-null/no-null
-  let elementRef = useRef<HTMLDivElement>(null);
+}: OwnProps) => {
+  const lang = useLang();
+  let elementRef = useRef<HTMLDivElement>();
   if (ref) {
     elementRef = ref;
   }
-
-  const { isMobile } = useAppLayout();
-  const [withThumb] = useState(!previewData);
-  const noThumb = Boolean(previewData);
-  const thumbRef = useCanvasBlur(thumbnailDataUri, noThumb, isMobile && !IS_CANVAS_FILTER_SUPPORTED);
-  const thumbClassNames = useMediaTransitionDeprecated(!noThumb);
+  const menuRef = useRef<HTMLDivElement>();
 
   const {
     shouldRender: shouldSpinnerRender,
@@ -83,47 +94,54 @@ const File: FC<OwnProps> = ({
   } = useShowTransitionDeprecated(isTransferring, undefined, true);
 
   const color = getColorFromExtension(extension);
-  const sizeString = getFileSizeString(size);
-  const subtitle = useMemo(() => {
-    if (!isTransferring || !transferProgress) return sizeString;
-    return `${getFileSizeString(size * transferProgress)} / ${sizeString}`;
-  }, [isTransferring, size, sizeString, transferProgress]);
 
-  const { width, height } = getDocumentThumbnailDimensions(smaller);
+  const {
+    isContextMenuOpen, contextMenuAnchor,
+    handleBeforeContextMenu, handleContextMenu,
+    handleContextMenuClose, handleContextMenuHide,
+  } = useContextMenuHandlers(elementRef, !contextActions);
+
+  const getTriggerElement = useLastCallback(() => elementRef.current);
+  const getRootElement = useLastCallback(() => elementRef.current!.closest('.custom-scroll') || document.body);
+  const getMenuElement = useLastCallback(() => menuRef.current);
+  const getLayout = useLastCallback(() => ({ withPortal: true }));
+
+  const { width } = getDocumentThumbnailDimensions(previewSize);
+  const shouldRenderPreview = canRenderCompactMediaPreview(previewMedia, previewAttachment);
 
   const fullClassName = buildClassName(
     'File',
     className,
-    smaller && 'smaller',
+    previewSize !== 'medium' && `size-${previewSize}`,
     onClick && !isUploading && 'interactive',
     isSelected && 'file-is-selected',
+    contextMenuAnchor && 'has-menu-open',
   );
 
   return (
-    <div ref={elementRef} className={fullClassName} dir={lang.isRtl ? 'rtl' : undefined}>
+    <div
+      id={id}
+      ref={elementRef}
+      className={fullClassName}
+      data-testid="file"
+      dir={lang.isRtl ? 'rtl' : undefined}
+      onMouseDown={handleBeforeContextMenu}
+      onContextMenu={contextActions ? handleContextMenu : undefined}
+    >
       {isSelectable && (
-        <div className="message-select-control">
-          {isSelected && <i className="icon icon-select" />}
+        <div className="message-select-control no-selection">
+          {isSelected && <Icon name="check" className="message-select-control-icon" />}
         </div>
       )}
-      <div className="file-icon-container" onClick={isUploading ? undefined : onClick}>
-        {thumbnailDataUri || previewData ? (
-          <div className="file-preview media-inner">
-            <img
-              src={previewData}
-              className="full-media"
-              width={width}
-              height={height}
-              draggable={false}
-              alt=""
-            />
-            {withThumb && (
-              <canvas
-                ref={thumbRef}
-                className={buildClassName('thumbnail', thumbClassNames)}
-              />
-            )}
-          </div>
+      <div className="file-icon-container" data-testid="file-action" onClick={isUploading ? undefined : onClick}>
+        {shouldRenderPreview ? (
+          <CompactMediaPreview
+            className="file-preview media-inner"
+            media={previewMedia}
+            attachment={previewAttachment}
+            size={width}
+            observeIntersectionForLoading={observeIntersection}
+          />
         ) : (
           <div className={`file-icon ${color}`}>
             {extension.length <= 4 && (
@@ -134,41 +152,76 @@ const File: FC<OwnProps> = ({
         {shouldSpinnerRender && (
           <div className={buildClassName('file-progress', color, spinnerClassNames)}>
             <ProgressSpinner
+              withColor
               progress={transferProgress}
-              size={smaller ? 's' : 'm'}
+              size={previewSize === 'small' ? 's' : 'm'}
               onClick={isUploading ? onClick : undefined}
             />
           </div>
         )}
         {onClick && (
-          <i
-            className={buildClassName(
-              'action-icon',
-              'icon',
-              actionIcon ? `icon-${actionIcon}` : 'icon-download',
-              shouldSpinnerRender && 'hidden',
-            )}
+          <Icon
+            name={actionIcon || 'download'}
+            className={buildClassName('action-icon', color, shouldSpinnerRender && 'hidden')}
           />
         )}
       </div>
       <div className="file-info">
         <div className="file-title" dir="auto" title={name}>{renderText(name)}</div>
         <div className="file-subtitle" dir="auto">
-          <span>
-            {subtitle}
-          </span>
-          {sender && <span className="file-sender">{renderText(sender)}</span>}
+          <AnimatedFileSize size={size} progress={isTransferring ? transferProgress : undefined} />
+          {sender && (
+            <>
+              <span className="bullet">&bull;</span>
+              <span className="file-sender">{renderText(sender)}</span>
+            </>
+          )}
           {!sender && Boolean(timestamp) && (
             <>
-              <span className="bullet" />
-              <Link onClick={onDateClick}>{formatMediaDateTime(lang, timestamp * 1000, true)}</Link>
+              <span className="bullet">&bull;</span>
+              <Link onClick={onDateClick}>
+                {formatCalendarDate(lang, secondsToDate(timestamp), { isShort: true, withTime: true })}
+              </Link>
             </>
           )}
         </div>
       </div>
       {sender && Boolean(timestamp) && (
-        <Link onClick={onDateClick}>{formatPastTimeShort(lang, timestamp * 1000)}</Link>
+        <Link onClick={onDateClick}>{formatCompactTimestamp(lang, secondsToDate(timestamp))}</Link>
       )}
+      {contextActions && contextMenuAnchor !== undefined && (
+        <Menu
+          ref={menuRef}
+          isOpen={isContextMenuOpen}
+          anchor={contextMenuAnchor}
+          getTriggerElement={getTriggerElement}
+          getRootElement={getRootElement}
+          getMenuElement={getMenuElement}
+          getLayout={getLayout}
+          className="shared-media-context-menu"
+          autoClose
+          onClose={handleContextMenuClose}
+          onCloseAnimationEnd={handleContextMenuHide}
+          withPortal
+        >
+          {contextActions.map((action) => (
+            ('isSeparator' in action) ? (
+              <MenuSeparator key={action.key || 'separator'} />
+            ) : (
+              <MenuItem
+                key={action.title}
+                icon={action.icon}
+                destructive={action.destructive}
+                disabled={!action.handler}
+                onClick={action.handler}
+              >
+                {action.title}
+              </MenuItem>
+            )
+          ))}
+        </Menu>
+      )}
+      {children}
     </div>
   );
 };

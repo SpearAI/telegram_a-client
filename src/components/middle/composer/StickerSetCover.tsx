@@ -1,5 +1,4 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useEffect, useRef } from '../../../lib/teact/teact';
+import { memo, useEffect, useRef } from '../../../lib/teact/teact';
 import { getActions, getGlobal } from '../../../global';
 
 import type { ApiStickerSet } from '../../../api/types';
@@ -8,9 +7,8 @@ import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
 import { STICKER_SIZE_PICKER_HEADER } from '../../../config';
 import { getStickerMediaHash } from '../../../global/helpers';
 import { selectIsAlwaysHighPriorityEmoji } from '../../../global/selectors';
+import { IS_WEBM_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { getFirstLetters } from '../../../util/textFormat';
-import { IS_WEBM_SUPPORTED } from '../../../util/windowEnvironment';
 
 import useColorFilter from '../../../hooks/stickers/useColorFilter';
 import useDynamicColorListener from '../../../hooks/stickers/useDynamicColorListener';
@@ -18,6 +16,7 @@ import useCoordsInSharedCanvas from '../../../hooks/useCoordsInSharedCanvas';
 import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
 import useMedia from '../../../hooks/useMedia';
 import useMediaTransitionDeprecated from '../../../hooks/useMediaTransitionDeprecated';
+import useDevicePixelRatio from '../../../hooks/window/useDevicePixelRatio';
 import useCustomEmoji from '../../common/hooks/useCustomEmoji';
 
 import AnimatedSticker from '../../common/AnimatedSticker';
@@ -32,20 +31,17 @@ type OwnProps = {
   noPlay?: boolean;
   forcePlayback?: boolean;
   observeIntersection: ObserveFn;
-  sharedCanvasRef?: React.RefObject<HTMLCanvasElement>;
 };
 
-const StickerSetCover: FC<OwnProps> = ({
+const StickerSetCover = ({
   stickerSet,
   size = STICKER_SIZE_PICKER_HEADER,
   noPlay,
   forcePlayback,
   observeIntersection,
-  sharedCanvasRef,
-}) => {
+}: OwnProps) => {
   const { loadStickers } = getActions();
-  // eslint-disable-next-line no-null/no-null
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>();
 
   const {
     hasThumbnail, hasVideoThumb, hasAnimatedThumb, hasStaticThumb, thumbCustomEmojiId,
@@ -53,35 +49,42 @@ const StickerSetCover: FC<OwnProps> = ({
 
   const { customEmoji } = useCustomEmoji(thumbCustomEmojiId);
   const hasCustomColor = customEmoji?.shouldUseTextColor;
-  const customColor = useDynamicColorListener(containerRef, !hasCustomColor);
+  const customColor = useDynamicColorListener(containerRef, undefined, !hasCustomColor);
   const colorFilter = useColorFilter(customColor);
 
   const isIntersecting = useIsIntersecting(containerRef, observeIntersection);
   const shouldPlay = isIntersecting && !noPlay;
 
-  const hasOnlyStaticThumb = hasStaticThumb && !hasVideoThumb && !hasAnimatedThumb && !thumbCustomEmojiId;
+  const shouldFallbackToSticker = !hasThumbnail
+    || (hasVideoThumb && !IS_WEBM_SUPPORTED && !hasAnimatedThumb && !hasStaticThumb);
+  const fallbackSticker = shouldFallbackToSticker ? stickerSet.stickers?.[0] : undefined;
 
-  const shouldFallbackToStatic = hasOnlyStaticThumb || (hasVideoThumb && !IS_WEBM_SUPPORTED && !hasAnimatedThumb);
-  const staticHash = shouldFallbackToStatic && getStickerMediaHash(stickerSet.stickers![0], 'preview');
-  const staticMediaData = useMedia(staticHash, !isIntersecting);
-
-  const mediaHash = ((hasThumbnail && !shouldFallbackToStatic) || hasAnimatedThumb) && `stickerSet${stickerSet.id}`;
+  const mediaHash = ((hasThumbnail && !fallbackSticker) || hasAnimatedThumb) && `stickerSet${stickerSet.id}`;
   const mediaData = useMedia(mediaHash, !isIntersecting);
-  const isReady = thumbCustomEmojiId || mediaData || staticMediaData;
+  const fallbackStickerHash = fallbackSticker && getStickerMediaHash(fallbackSticker, 'preview');
+  const fallbackStickerMediaData = useMedia(fallbackStickerHash, !isIntersecting);
+
+  const isReady = thumbCustomEmojiId || mediaData || fallbackStickerMediaData;
+  const thumbDataUri = stickerSet.thumbnail?.dataUri || fallbackSticker?.thumbnail?.dataUri;
   const transitionClassNames = useMediaTransitionDeprecated(isReady);
 
-  const coords = useCoordsInSharedCanvas(containerRef, sharedCanvasRef);
+  const { sharedCanvasRef, coords } = useCoordsInSharedCanvas(containerRef);
+  const dpr = useDevicePixelRatio();
 
   useEffect(() => {
-    if (isIntersecting && !stickerSet.stickers?.length) {
+    if (isIntersecting && shouldFallbackToSticker && !stickerSet.stickers?.length) {
       loadStickers({
         stickerSetInfo: stickerSet,
       });
     }
-  }, [isIntersecting, loadStickers, stickerSet]);
+  }, [isIntersecting, shouldFallbackToSticker, loadStickers, stickerSet]);
 
   return (
-    <div ref={containerRef} className={buildClassName(styles.root, 'sticker-set-cover')}>
+    <div
+      ref={containerRef}
+      className={buildClassName(styles.root, 'sticker-set-cover')}
+      style={`--_size: ${size}px`}
+    >
       {isReady ? (
         thumbCustomEmojiId ? (
           <CustomEmoji
@@ -92,6 +95,7 @@ const StickerSetCover: FC<OwnProps> = ({
           />
         ) : hasAnimatedThumb ? (
           <AnimatedSticker
+            key={dpr}
             className={transitionClassNames}
             tgsUrl={mediaData}
             size={size}
@@ -101,7 +105,7 @@ const StickerSetCover: FC<OwnProps> = ({
             sharedCanvasCoords={coords}
             forceAlways={forcePlayback}
           />
-        ) : (hasVideoThumb && !shouldFallbackToStatic) ? (
+        ) : (hasVideoThumb && !shouldFallbackToSticker) ? (
           <OptimizedVideo
             className={buildClassName(styles.video, transitionClassNames)}
             src={mediaData}
@@ -113,16 +117,21 @@ const StickerSetCover: FC<OwnProps> = ({
           />
         ) : (
           <img
-            src={mediaData || staticMediaData}
+            src={mediaData || fallbackStickerMediaData}
             style={colorFilter}
             className={buildClassName(styles.image, transitionClassNames)}
             alt=""
             draggable={false}
           />
         )
-      ) : (
-        getFirstLetters(stickerSet.title, 2)
-      )}
+      ) : thumbDataUri ? (
+        <img
+          src={thumbDataUri}
+          className={styles.image}
+          alt=""
+          draggable={false}
+        />
+      ) : undefined}
     </div>
   );
 };

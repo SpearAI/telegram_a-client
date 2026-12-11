@@ -1,5 +1,4 @@
-import type { FC } from '../../lib/teact/teact';
-import React, {
+import {
   memo, useCallback, useEffect,
   useRef,
 } from '../../lib/teact/teact';
@@ -7,7 +6,7 @@ import React, {
 import type { ApiCountry } from '../../api/types';
 import type { FormEditDispatch, FormState } from '../../hooks/reducers/usePaymentReducer';
 
-import useOldLang from '../../hooks/useOldLang';
+import useLang from '../../hooks/useLang';
 
 import Checkbox from '../ui/Checkbox';
 import InputText from '../ui/InputText';
@@ -25,9 +24,10 @@ export type OwnProps = {
   needZip?: boolean;
   countryList: ApiCountry[];
   dispatch: FormEditDispatch;
+  isActive?: boolean;
 };
 
-const PaymentInfo: FC<OwnProps> = ({
+const PaymentInfo = ({
   state,
   canSaveCredentials,
   needCardholderName,
@@ -35,9 +35,9 @@ const PaymentInfo: FC<OwnProps> = ({
   needZip,
   countryList,
   dispatch,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const selectCountryRef = useRef<HTMLSelectElement>(null);
+  isActive,
+}: OwnProps) => {
+  const selectCountryRef = useRef<HTMLSelectElement>();
 
   useEffect(() => {
     if (selectCountryRef.current
@@ -75,7 +75,7 @@ const PaymentInfo: FC<OwnProps> = ({
     dispatch({ type: 'changeSaveCredentials', payload: e.target.value });
   }, [dispatch]);
 
-  const lang = useOldLang();
+  const lang = useLang();
 
   const { formErrors = {} } = state;
 
@@ -86,33 +86,36 @@ const PaymentInfo: FC<OwnProps> = ({
         <CardInput
           onChange={handleCardNumberChange}
           value={state.cardNumber}
-          error={formErrors.cardNumber}
+          error={formErrors.cardNumber && lang.withRegular(formErrors.cardNumber)}
+          isActive={isActive}
         />
         {needCardholderName && (
           <InputText
-            label={lang('Checkout.NewCard.CardholderNamePlaceholder')}
+            label={lang('CheckoutNewCardCardholderNamePlaceholder')}
             onChange={handleCardholderChange}
             value={state.cardholder}
             inputMode="text"
             tabIndex={0}
-            error={formErrors.cardholder}
+            error={formErrors.cardholder && lang.withRegular(formErrors.cardholder)}
+            testId="payment-cardholder"
           />
         )}
         <section className="inline-inputs">
           <ExpiryInput
             value={state.expiry}
             onChange={handleExpiryChange}
-            error={formErrors.expiry}
+            error={formErrors.expiry && lang.withRegular(formErrors.expiry)}
           />
           <InputText
-            label={lang('lng_payments_card_cvc')}
+            label={lang('PaymentsCardCvc')}
             onChange={handleCvvChange}
             value={state.cvv}
             inputMode="numeric"
             maxLength={3}
             tabIndex={0}
-            error={formErrors.cvv}
+            error={formErrors.cvv && lang.withRegular(formErrors.cvv)}
             teactExperimentControlled
+            testId="payment-card-cvc"
           />
         </section>
         {needCountry || needZip ? (
@@ -126,7 +129,7 @@ const PaymentInfo: FC<OwnProps> = ({
               value={state.billingCountry}
               hasArrow={Boolean(true)}
               id="billing-country"
-              error={formErrors.billingCountry}
+              error={formErrors.billingCountry && lang.withRegular(formErrors.billingCountry)}
               tabIndex={0}
               ref={selectCountryRef}
             >
@@ -151,7 +154,8 @@ const PaymentInfo: FC<OwnProps> = ({
               inputMode="text"
               tabIndex={0}
               maxLength={12}
-              error={formErrors.billingZip}
+              error={formErrors.billingZip && lang.withRegular(formErrors.billingZip)}
+              testId="payment-billing-zip"
             />
           )}
         </section>
@@ -160,7 +164,7 @@ const PaymentInfo: FC<OwnProps> = ({
             label={lang('PaymentCardSavePaymentInformation')}
             checked={canSaveCredentials ? state.saveCredentials : false}
             tabIndex={0}
-            subLabel={lang(canSaveCredentials ? 'Checkout.NewCard.SaveInfoHelp' : 'Checkout.2FA.Text')}
+            subLabel={lang(canSaveCredentials ? 'CheckoutNewCardSaveInfoHelp' : 'Checkout2FAText')}
             onChange={handleChangeSaveCredentials}
             disabled={!canSaveCredentials}
           />

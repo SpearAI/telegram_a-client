@@ -1,18 +1,21 @@
-import type { ChangeEvent } from 'react';
-import type { FC } from '../../../lib/teact/teact';
-import React, { memo, useCallback, useEffect } from '../../../lib/teact/teact';
+import { memo, useCallback, useEffect } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
+import type { ApiNotifyPeerType, ApiPeerNotifySettings } from '../../../api/types';
+
+import { NOTIFICATION_MAX_VOLUME } from '../../../config';
+import { IS_IOS } from '../../../util/browser/windowEnvironment';
 import {
   checkIfNotificationsSupported,
-  checkIfOfflinePushFailed,
+  checkIfPushSupported,
   playNotifySound,
 } from '../../../util/notifications';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
-import useOldLang from '../../../hooks/useOldLang';
+import useLang from '../../../hooks/useLang';
 import useRunDebounced from '../../../hooks/useRunDebounced';
 
+import Island, { IslandTitle } from '../../gili/layout/Island';
 import Checkbox from '../../ui/Checkbox';
 import RangeSlider from '../../ui/RangeSlider';
 
@@ -22,38 +25,36 @@ type OwnProps = {
 };
 
 type StateProps = {
-  hasPrivateChatsNotifications: boolean;
-  hasPrivateChatsMessagePreview: boolean;
-  hasGroupNotifications: boolean;
-  hasGroupMessagePreview: boolean;
-  hasBroadcastNotifications: boolean;
-  hasBroadcastMessagePreview: boolean;
+  notifyDefaults?: Record<ApiNotifyPeerType, ApiPeerNotifySettings>;
   hasContactJoinedNotifications: boolean;
+  shouldNotifyAboutPinnedMessages: boolean;
   hasWebNotifications: boolean;
   hasPushNotifications: boolean;
+  hasPasscode?: boolean;
+  shouldShowPushPreviewsWhenLocked: boolean;
   notificationSoundVolume: number;
 };
 
-const SettingsNotifications: FC<OwnProps & StateProps> = ({
+const SettingsNotifications = ({
   isActive,
   onReset,
-  hasPrivateChatsNotifications,
-  hasPrivateChatsMessagePreview,
-  hasGroupNotifications,
-  hasGroupMessagePreview,
-  hasBroadcastNotifications,
-  hasBroadcastMessagePreview,
+  notifyDefaults,
   hasContactJoinedNotifications,
+  shouldNotifyAboutPinnedMessages,
   hasPushNotifications,
   hasWebNotifications,
+  hasPasscode,
+  shouldShowPushPreviewsWhenLocked,
   notificationSoundVolume,
-}) => {
+}: OwnProps & StateProps) => {
   const {
     loadNotificationSettings,
+    setSettingOption,
     updateContactSignUpNotification,
     updateNotificationSettings,
     updateWebNotificationSettings,
   } = getActions();
+  const lang = useLang();
 
   useEffect(() => {
     loadNotificationSettings();
@@ -62,75 +63,79 @@ const SettingsNotifications: FC<OwnProps & StateProps> = ({
   const runDebounced = useRunDebounced(500, true);
 
   const areNotificationsSupported = checkIfNotificationsSupported();
-  const areOfflineNotificationsSupported = areNotificationsSupported && !checkIfOfflinePushFailed();
+  const areOfflineNotificationsSupported = areNotificationsSupported
+    && checkIfPushSupported();
+
+  const areChannelsMuted = Boolean(notifyDefaults?.channels?.mutedUntil);
+  const areGroupsMuted = Boolean(notifyDefaults?.groups?.mutedUntil);
+  const areUsersMuted = Boolean(notifyDefaults?.users?.mutedUntil);
 
   const handleSettingsChange = useCallback((
-    e: ChangeEvent<HTMLInputElement>,
-    peerType: 'contact' | 'group' | 'broadcast',
-    setting: 'silent' | 'showPreviews',
+    e: React.ChangeEvent<HTMLInputElement>,
+    peerType: ApiNotifyPeerType,
+    setting: 'mute' | 'showPreviews',
   ) => {
-    const currentIsSilent = peerType === 'contact'
-      ? !hasPrivateChatsNotifications
-      : !(peerType === 'group' ? hasGroupNotifications : hasBroadcastNotifications);
-    const currentShouldShowPreviews = peerType === 'contact'
-      ? hasPrivateChatsMessagePreview
-      : (peerType === 'group' ? hasGroupMessagePreview : hasBroadcastMessagePreview);
+    const currentIsMuted = Boolean(notifyDefaults?.[peerType]?.mutedUntil);
+    const currentShouldShowPreviews = Boolean(notifyDefaults?.[peerType]?.shouldShowPreviews);
 
     updateNotificationSettings({
       peerType,
-      ...(setting === 'silent' && { isSilent: !e.target.checked, shouldShowPreviews: currentShouldShowPreviews }),
-      ...(setting === 'showPreviews' && { shouldShowPreviews: e.target.checked, isSilent: currentIsSilent }),
+      isMuted: setting === 'mute' ? !e.target.checked : currentIsMuted,
+      shouldShowPreviews: setting === 'showPreviews' ? e.target.checked : currentShouldShowPreviews,
     });
-  }, [
-    hasBroadcastMessagePreview, hasBroadcastNotifications,
-    hasGroupMessagePreview, hasGroupNotifications,
-    hasPrivateChatsMessagePreview, hasPrivateChatsNotifications,
-    updateNotificationSettings,
-  ]);
+  }, [notifyDefaults, updateNotificationSettings]);
 
-  const handleWebNotificationsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handleWebNotificationsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const isEnabled = e.target.checked;
     updateWebNotificationSettings({
       hasWebNotifications: isEnabled,
-      ...(!isEnabled && { hasPushNotifications: false }),
+      hasPushNotifications: isEnabled ? undefined : false,
     });
   }, [updateWebNotificationSettings]);
 
-  const handlePushNotificationsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handlePushNotificationsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateWebNotificationSettings({
       hasPushNotifications: e.target.checked,
     });
   }, [updateWebNotificationSettings]);
 
-  const handlePrivateChatsNotificationsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'contact', 'silent');
+  const handlePushPreviewsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    updateWebNotificationSettings({ shouldShowPushPreviewsWhenLocked: e.target.checked });
+  }, [updateWebNotificationSettings]);
+
+  const handlePrivateChatsNotificationsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'users', 'mute');
   }, [handleSettingsChange]);
 
-  const handlePrivateChatsPreviewChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'contact', 'showPreviews');
+  const handlePrivateChatsPreviewChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'users', 'showPreviews');
   }, [handleSettingsChange]);
 
-  const handleGroupsNotificationsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'group', 'silent');
+  const handleGroupsNotificationsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'groups', 'mute');
   }, [handleSettingsChange]);
 
-  const handleGroupsPreviewChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'group', 'showPreviews');
+  const handleGroupsPreviewChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'groups', 'showPreviews');
   }, [handleSettingsChange]);
 
-  const handleChannelsNotificationsChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'broadcast', 'silent');
+  const handleChannelsNotificationsChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'channels', 'mute');
   }, [handleSettingsChange]);
 
-  const handleChannelsPreviewChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    handleSettingsChange(e, 'broadcast', 'showPreviews');
+  const handleChannelsPreviewChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    handleSettingsChange(e, 'channels', 'showPreviews');
   }, [handleSettingsChange]);
 
-  const handleContactNotificationChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+  const handleContactNotificationChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateContactSignUpNotification({
       isSilent: !e.target.checked,
     });
   }, [updateContactSignUpNotification]);
+
+  const handlePinnedMessagesNotificationChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setSettingOption({ shouldNotifyAboutPinnedMessages: e.target.checked });
+  }, [setSettingOption]);
 
   const handleVolumeChange = useCallback((volume: number) => {
     updateWebNotificationSettings({
@@ -139,8 +144,6 @@ const SettingsNotifications: FC<OwnProps & StateProps> = ({
     runDebounced(() => playNotifySound(undefined, volume));
   }, [runDebounced, updateWebNotificationSettings]);
 
-  const lang = useOldLang();
-
   useHistoryBack({
     isActive,
     onBack: onReset,
@@ -148,123 +151,131 @@ const SettingsNotifications: FC<OwnProps & StateProps> = ({
 
   return (
     <div className="settings-content custom-scroll">
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          Web notifications
-        </h4>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('NotificationsWeb')}
+      </IslandTitle>
+      <Island>
         <Checkbox
-          label="Web notifications"
-          // eslint-disable-next-line max-len
-          subLabel={lang(hasWebNotifications ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
+          label={lang('NotificationsWeb')}
+          subLabel={lang(hasWebNotifications ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
           checked={hasWebNotifications}
           disabled={!areNotificationsSupported}
           onChange={handleWebNotificationsChange}
         />
         <Checkbox
-          label="Offline notifications"
+          label={lang('NotificationsOffline')}
           disabled={!hasWebNotifications || !areOfflineNotificationsSupported}
-          // eslint-disable-next-line max-len
-          subLabel={areOfflineNotificationsSupported ? lang(hasPushNotifications ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled') : 'Not supported'}
+          subLabel={areOfflineNotificationsSupported
+            ? lang(hasPushNotifications ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')
+            : lang('SettingsOfflineNotificationUnsupported')}
           checked={hasPushNotifications}
           onChange={handlePushNotificationsChange}
         />
-        <div className="settings-item-slider">
+        {hasPasscode && (
+          <Checkbox
+            label={lang('PushPreviewsWhenLocked')}
+            subLabel={lang('PushPreviewsWhenLockedInfo')}
+            checked={shouldShowPushPreviewsWhenLocked}
+            disabled={!hasWebNotifications || !hasPushNotifications || !areOfflineNotificationsSupported}
+            onChange={handlePushPreviewsChange}
+          />
+        )}
+        {!IS_IOS && (
           <RangeSlider
-            label="Sound"
+            label={lang('NotificationsSound')}
             min={0}
-            max={10}
+            max={NOTIFICATION_MAX_VOLUME}
             disabled={!areNotificationsSupported}
             value={notificationSoundVolume}
             onChange={handleVolumeChange}
           />
-        </div>
-      </div>
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>
-          {lang('AutodownloadPrivateChats')}
-        </h4>
+        )}
+      </Island>
 
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>
+        {lang('AutodownloadPrivateChats')}
+      </IslandTitle>
+      <Island>
         <Checkbox
           label={lang('NotificationsForPrivateChats')}
-          // eslint-disable-next-line max-len
-          subLabel={lang(hasPrivateChatsNotifications ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasPrivateChatsNotifications}
+          subLabel={lang(!areUsersMuted ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={!areUsersMuted}
           onChange={handlePrivateChatsNotificationsChange}
         />
         <Checkbox
           label={lang('MessagePreview')}
-          disabled={!hasPrivateChatsNotifications}
-          // eslint-disable-next-line max-len
-          subLabel={lang(hasPrivateChatsMessagePreview ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasPrivateChatsMessagePreview}
+          disabled={areUsersMuted}
+          subLabel={lang(notifyDefaults?.users?.shouldShowPreviews
+            ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={Boolean(notifyDefaults?.users?.shouldShowPreviews)}
           onChange={handlePrivateChatsPreviewChange}
         />
-      </div>
+      </Island>
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('FilterGroups')}</h4>
-
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('FilterGroups')}</IslandTitle>
+      <Island>
         <Checkbox
           label={lang('NotificationsForGroups')}
-          subLabel={lang(hasGroupNotifications ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasGroupNotifications}
+          subLabel={lang(!areGroupsMuted ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={!areGroupsMuted}
           onChange={handleGroupsNotificationsChange}
         />
         <Checkbox
           label={lang('MessagePreview')}
-          disabled={!hasGroupNotifications}
-          subLabel={lang(hasGroupMessagePreview ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasGroupMessagePreview}
+          disabled={areGroupsMuted}
+          subLabel={lang(notifyDefaults?.groups?.shouldShowPreviews
+            ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={Boolean(notifyDefaults?.groups?.shouldShowPreviews)}
           onChange={handleGroupsPreviewChange}
         />
-      </div>
+      </Island>
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('FilterChannels')}</h4>
-
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('FilterChannels')}</IslandTitle>
+      <Island>
         <Checkbox
           label={lang('NotificationsForChannels')}
-          // eslint-disable-next-line max-len
-          subLabel={lang(hasBroadcastNotifications ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasBroadcastNotifications}
+          subLabel={lang(!areChannelsMuted ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={!areChannelsMuted}
           onChange={handleChannelsNotificationsChange}
         />
         <Checkbox
           label={lang('MessagePreview')}
-          disabled={!hasBroadcastNotifications}
-          // eslint-disable-next-line max-len
-          subLabel={lang(hasBroadcastMessagePreview ? 'UserInfo.NotificationsEnabled' : 'UserInfo.NotificationsDisabled')}
-          checked={hasBroadcastMessagePreview}
+          disabled={areChannelsMuted}
+          subLabel={lang(notifyDefaults?.channels?.shouldShowPreviews
+            ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
+          checked={Boolean(notifyDefaults?.channels?.shouldShowPreviews)}
           onChange={handleChannelsPreviewChange}
         />
-      </div>
+      </Island>
 
-      <div className="settings-item">
-        <h4 className="settings-item-header" dir={lang.isRtl ? 'rtl' : undefined}>{lang('PhoneOther')}</h4>
-
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('PhoneOther')}</IslandTitle>
+      <Island>
         <Checkbox
           label={lang('ContactJoined')}
           checked={hasContactJoinedNotifications}
           onChange={handleContactNotificationChange}
         />
-      </div>
+        <Checkbox
+          label={lang('PinnedMessagesNotifications')}
+          checked={shouldNotifyAboutPinnedMessages}
+          onChange={handlePinnedMessagesNotificationChange}
+        />
+      </Island>
     </div>
   );
 };
 
 export default memo(withGlobal<OwnProps>(
-  (global): StateProps => {
+  (global): Complete<StateProps> => {
     return {
-      hasPrivateChatsNotifications: Boolean(global.settings.byKey.hasPrivateChatsNotifications),
-      hasPrivateChatsMessagePreview: Boolean(global.settings.byKey.hasPrivateChatsMessagePreview),
-      hasGroupNotifications: Boolean(global.settings.byKey.hasGroupNotifications),
-      hasGroupMessagePreview: Boolean(global.settings.byKey.hasGroupMessagePreview),
-      hasBroadcastNotifications: Boolean(global.settings.byKey.hasBroadcastNotifications),
-      hasBroadcastMessagePreview: Boolean(global.settings.byKey.hasBroadcastMessagePreview),
       hasContactJoinedNotifications: Boolean(global.settings.byKey.hasContactJoinedNotifications),
+      shouldNotifyAboutPinnedMessages: global.settings.byKey.shouldNotifyAboutPinnedMessages,
       hasWebNotifications: global.settings.byKey.hasWebNotifications,
       hasPushNotifications: global.settings.byKey.hasPushNotifications,
+      hasPasscode: global.passcode.hasPasscode,
+      shouldShowPushPreviewsWhenLocked: global.settings.byKey.shouldShowPushPreviewsWhenLocked,
       notificationSoundVolume: global.settings.byKey.notificationSoundVolume,
+      notifyDefaults: global.settings.notifyDefaults,
     };
   },
 )(SettingsNotifications));

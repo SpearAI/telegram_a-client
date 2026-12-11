@@ -1,9 +1,19 @@
 import type { API_CHAT_TYPES } from '../../config';
 import type { ApiBotInfo } from './bots';
 import type { ApiBusinessIntro, ApiBusinessLocation, ApiBusinessWorkHours } from './business';
-import type { ApiPeerColor } from './chats';
-import type { ApiDocument, ApiPhoto } from './messages';
-import type { ApiUserStarGift } from './payments';
+import type { ApiAudio, ApiDocument, ApiFormattedText, ApiPhoto } from './messages';
+import type { ApiPeerTheme, ApiWallpaper } from './misc';
+import type {
+  ApiBotVerification,
+  ApiEmojiStatusType,
+  ApiFakeType,
+  ApiPeerSettings,
+  ApiProfileTab,
+  ApiShareTheme,
+  ApiTypePeerColor,
+} from './peers';
+import type { ApiSavedStarGift, ApiStarsRating } from './stars';
+import type { ApiWalletCard } from './wallet';
 
 export interface ApiUser {
   id: string;
@@ -19,27 +29,39 @@ export interface ApiUser {
   lastName?: string;
   noStatus?: boolean;
   usernames?: ApiUsername[];
+  hasUsername?: boolean;
   phoneNumber: string;
   accessHash?: string;
   hasVideoAvatar?: boolean;
   avatarPhotoId?: string;
   botPlaceholder?: string;
-  canBeInvitedToGroup?: boolean;
+  canBotBeInvitedToGroup?: boolean;
   fakeType?: ApiFakeType;
   isAttachBot?: boolean;
-  emojiStatus?: ApiEmojiStatus;
+  emojiStatus?: ApiEmojiStatusType;
   areStoriesHidden?: boolean;
   hasStories?: boolean;
   hasUnreadStories?: boolean;
   maxStoryId?: number;
-  color?: ApiPeerColor;
+  color?: ApiTypePeerColor;
+  profileColor?: ApiTypePeerColor;
   canEditBot?: boolean;
   hasMainMiniApp?: boolean;
   botActiveUsers?: number;
+  botVerificationIconId?: string;
+  paidMessagesStars?: number;
+  isBotForum?: boolean;
+  canManageBotForumTopics?: boolean;
+  canManageBots?: boolean;
+  isGuestChatBot?: boolean;
+  isGuardBot?: boolean;
 }
 
 export interface ApiUserFullInfo {
+  peerTheme?: ApiPeerTheme;
+  wallpaper?: ApiWallpaper;
   isBlocked?: boolean;
+  ttlPeriod?: number;
   bio?: string;
   commonChatsCount?: number;
   pinnedMessageId?: number;
@@ -48,21 +70,39 @@ export interface ApiUserFullInfo {
   fallbackPhoto?: ApiPhoto;
   personalPhoto?: ApiPhoto;
   noVoiceMessages?: boolean;
-  premiumGifts?: ApiPremiumGiftOption[];
   isTranslationDisabled?: true;
   areAdsEnabled?: boolean;
   hasPinnedStories?: boolean;
   isContactRequirePremium?: boolean;
+  shouldDisplayGiftsButton?: boolean;
+  disallowedGifts?: ApiDisallowedGifts;
   birthday?: ApiBirthday;
   personalChannelId?: string;
   personalChannelMessageId?: number;
+  privateForwardName?: string;
   businessLocation?: ApiBusinessLocation;
   businessWorkHours?: ApiBusinessWorkHours;
   businessIntro?: ApiBusinessIntro;
   starGiftCount?: number;
+  starsRating?: ApiStarsRating;
+  starsMyPendingRating?: ApiStarsRating;
+  starsMyPendingRatingDate?: number;
+  isBotCanManageEmojiStatus?: boolean;
+  isBotAccessEmojiGranted?: boolean;
+  hasScheduledMessages?: boolean;
+  botVerification?: ApiBotVerification;
+  paidMessagesStars?: number;
+  settings?: ApiPeerSettings;
+  mainTab?: ApiProfileTab;
+  savedMusic?: ApiAudio;
+  note?: ApiFormattedText;
+  noForwardsMyEnabled?: boolean;
+  noForwardsPeerEnabled?: boolean;
+  isUnofficialSecurityRisk?: boolean;
+  botManagerId?: string;
+  walletCard?: ApiWalletCard;
+  shareTheme?: ApiShareTheme;
 }
-
-export type ApiFakeType = 'fake' | 'scam';
 
 export type ApiUserType = 'userTypeBot' | 'userTypeRegular' | 'userTypeDeleted' | 'userTypeUnknown';
 
@@ -83,8 +123,17 @@ export interface ApiUserCommonChats {
   isFullyLoaded: boolean;
 }
 
-export interface ApiUserGifts {
-  gifts: ApiUserStarGift[];
+export interface ApiUserSavedMusic {
+  byId: Record<string, ApiAudio>;
+  ids: string[];
+  count: number;
+  isFullyLoaded: boolean;
+  isLoading?: boolean;
+  isLoaded?: boolean;
+}
+
+export interface ApiSavedGifts {
+  gifts: ApiSavedStarGift[];
   nextOffset?: string;
 }
 
@@ -97,9 +146,11 @@ export interface ApiUsername {
 export type ApiChatType = typeof API_CHAT_TYPES[number];
 export type ApiAttachMenuPeerType = 'self' | ApiChatType;
 
+export type ApiInlineQueryPeerType = 'self' | 'supergroups' | ApiChatType;
+
 type ApiAttachBotForMenu = {
   isForAttachMenu: true;
-  attachMenuPeerTypes: ApiAttachMenuPeerType[];
+  attachMenuPeerTypes?: ApiAttachMenuPeerType[];
 };
 
 type ApiAttachBotBase = {
@@ -119,20 +170,15 @@ export interface ApiAttachBotIcon {
   document: ApiDocument;
 }
 
-export interface ApiPremiumGiftOption {
-  months: number;
-  currency: string;
-  amount: number;
-  botUrl: string;
-}
-
-export interface ApiEmojiStatus {
-  documentId: string;
-  until?: number;
-}
-
 export interface ApiBirthday {
   day: number;
   month: number;
   year?: number;
+}
+
+export interface ApiDisallowedGifts {
+  shouldDisallowUnlimitedStarGifts?: boolean;
+  shouldDisallowLimitedStarGifts?: boolean;
+  shouldDisallowUniqueStarGifts?: boolean;
+  shouldDisallowPremiumGifts?: boolean;
 }

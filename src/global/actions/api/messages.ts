@@ -1,28 +1,38 @@
 import type {
   ApiAttachment,
   ApiChat,
+  ApiChatType,
+  ApiDraft,
   ApiError,
+  ApiInputDraftReplyInfo,
   ApiInputMessageReplyInfo,
   ApiInputReplyInfo,
+  ApiInputRichMessage,
   ApiInputStoryReplyInfo,
+  ApiInputSuggestedPostInfo,
   ApiMessage,
   ApiMessageEntity,
-  ApiNewPoll,
+  ApiMessageReadMetric,
   ApiOnProgress,
-  ApiPeer,
   ApiSticker,
   ApiStory,
-  ApiStorySkipped,
   ApiUser,
   ApiVideo,
+  MediaContent,
 } from '../../../api/types';
+import type {
+  ForwardMessagesParams,
+  SendMessageParams,
+  TextSummary,
+  ThreadId,
+} from '../../../types';
 import type { MessageKey } from '../../../util/keys/messageKey';
 import type { RequiredGlobalActions } from '../../index';
 import type {
-  ActionReturnType, ApiDraft, GlobalState, TabArgs, WebPageMediaSize,
+  ActionReturnType, GlobalState, ReportSection, TabArgs,
 } from '../../types';
 import { MAIN_THREAD_ID, MESSAGE_DELETED } from '../../../api/types';
-import { LoadMoreDirection, type ThreadId } from '../../../types';
+import { LoadMoreDirection } from '../../../types';
 
 import {
   GIF_MIME_TYPE,
@@ -31,14 +41,22 @@ import {
   MESSAGE_LIST_SLICE,
   RE_TELEGRAM_LINK,
   SERVICE_NOTIFICATIONS_USER_ID,
+  STARS_CURRENCY_CODE,
   SUPPORTED_AUDIO_CONTENT_TYPES,
   SUPPORTED_PHOTO_CONTENT_TYPES,
   SUPPORTED_VIDEO_CONTENT_TYPES,
+  TON_CURRENCY_CODE,
+  VIDEO_PROCESSING_PROGRESS_SHARE,
 } from '../../../config';
+import { revokeAttachmentUrls } from '../../../util/attachments';
+import { ensureProtocol } from '../../../util/browser/url';
+import { IS_IOS } from '../../../util/browser/windowEnvironment';
+import buildUploadingMedia from '../../../util/buildUploadingMedia';
 import { copyTextToClipboardFromPromise } from '../../../util/clipboard';
-import { isDeepLink } from '../../../util/deepLinkParser';
-import { ensureProtocol } from '../../../util/ensureProtocol';
+import { isDeepLink, isWalletTransferLink } from '../../../util/deepLinkParser';
+import { isUserId } from '../../../util/entities/ids';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
+import generateUniqueId from '../../../util/generateUniqueId';
 import {
   areSortedArraysIntersecting,
   buildCollectionByKey,
@@ -46,80 +64,117 @@ import {
   partition,
   split,
   unique,
+  uniqueByField,
 } from '../../../util/iteratees';
 import { getMessageKey, isLocalMessageId } from '../../../util/keys/messageKey';
-import { oldTranslate } from '../../../util/oldLangProvider';
+import { parseTranslationCacheKey } from '../../../util/keys/translationKey';
+import { getTranslationFn, type RegularLangFnParameters } from '../../../util/localization';
+import { formatStarsAsText } from '../../../util/localization/format';
 import { debounce, onTickEnd, rafPromise } from '../../../util/schedulers';
-import { IS_IOS } from '../../../util/windowEnvironment';
+import { getServerTime } from '../../../util/serverTime';
+import { cancelVideoAttachmentProcessing, processVideoAttachment } from '../../../util/videoProcessingQueue';
 import { callApi, cancelApiProgress } from '../../../api/gramjs';
 import {
+  checkRichListItem,
   getIsSavedDialog,
+  getOutgoingMessagesCount,
   getUserFullName,
+  groupMessageIdsByThreadId,
   isChatChannel,
   isChatSuperGroup,
   isDeletedUser,
+  isEphemeralSendSupported,
   isMessageLocal,
   isServiceNotificationMessage,
   isUserBot,
+  isUserRightBanned,
+  resolveEphemeralCommand,
+  runForFocusedTabs,
+  splitMessagesForForwarding,
 } from '../../helpers';
+import { isApiPeerUser } from '../../helpers/peers';
 import {
-  addActionHandler, getActions, getGlobal, setGlobal,
+  addActionHandler, getActions, getGlobal, getPromiseActions, setGlobal,
 } from '../../index';
+import { scheduleEphemeralExpiration } from '../../intervals';
 import {
   addChatMessagesById,
-  addUnreadMentions,
+  batchMessageStoreUpdates,
+  clearMessageSummary,
   deleteSponsoredMessage,
   removeOutlyingList,
   removeRequestedMessageTranslation,
   removeUnreadMentions,
+  removeUnreadPollVotes,
   replaceSettings,
-  replaceThreadParam,
   replaceUserStatuses,
   safeReplacePinnedIds,
   safeReplaceViewportIds,
   updateChat,
   updateChatFullInfo,
   updateChatMessage,
+  updateEphemeralMessage,
+  updateGlobalSearch,
   updateListedIds,
+  updateMessageSummary,
   updateMessageTranslation,
   updateOutlyingLists,
+  updatePeerFullInfo,
   updateQuickReplies,
   updateQuickReplyMessages,
+  updateRequestedAlbumKey,
   updateRequestedMessageTranslation,
+  updateScheduledMessage,
   updateScheduledMessages,
   updateSponsoredMessage,
-  updateThreadInfo,
-  updateThreadUnreadFromForwardedMessage,
-  updateTopic,
+  updateTopicWithState,
+  updateUnreadCounters,
   updateUploadByMessageKey,
   updateUserFullInfo,
 } from '../../reducers';
 import { updateTabState } from '../../reducers/tabs';
 import {
+  replaceThreadLocalStateParam,
+  replaceThreadReadStateParam,
+  updateThreadInfo,
+  updateThreadInfoMessagesCount,
+  updateThreadReadState,
+} from '../../reducers/threads';
+import {
+  selectCanForwardMessage,
+  selectCanForwardMessages,
   selectChat,
   selectChatFullInfo,
   selectChatLastMessageId,
   selectChatMessage,
+  selectChatMessageOrEphemeral,
+  selectChatMessages,
   selectCurrentChat,
   selectCurrentMessageList,
   selectCurrentViewedStory,
-  selectDraft,
-  selectEditingId,
+  selectCustomEmoji,
   selectEditingMessage,
-  selectEditingScheduledId,
+  selectEphemeralMessage,
   selectFirstMessageId,
   selectFirstUnreadId,
   selectFocusedMessageId,
   selectForwardsCanBeSentToChat,
   selectForwardsContainVoiceMessages,
+  selectIsChatBotNotStarted,
+  selectIsChatRestricted,
   selectIsChatWithSelf,
+  selectIsCurrentUserFrozen,
   selectIsCurrentUserPremium,
+  selectIsMonoforumAdmin,
+  selectIsPeerPaidMessagesStarsUnknown,
   selectLanguageCode,
   selectListedIds,
+  selectMessageAlbum,
+  selectMessageIdsByGroupId,
   selectMessageReplyInfo,
-  selectNoWebPage,
   selectOutlyingListByMessageId,
   selectPeer,
+  selectPeerPaidMessagesStars,
   selectPeerStory,
   selectPinnedIds,
   selectPollFromMessage,
@@ -127,21 +182,62 @@ import {
   selectReplyCanBeSentToChat,
   selectScheduledMessage,
   selectSendAs,
-  selectSponsoredMessage,
+  selectStoppableTypingDraftId,
   selectTabState,
-  selectThreadIdFromMessage,
-  selectTopic,
   selectTranslationLanguage,
   selectUser,
   selectUserFullInfo,
   selectUserStatus,
   selectViewportIds,
+  selectWebPage,
 } from '../../selectors';
-import { deleteMessages } from '../apiUpdaters/messages';
+import { makeTrackKeyFromItem, selectPlaybackMedia } from '../../selectors/audioPlayer';
+import {
+  selectDraft,
+  selectEditingId,
+  selectEditingScheduledId,
+  selectNoWebPage,
+  selectSavedDialogIdFromMessage,
+  selectThreadIdFromMessage,
+  selectThreadInfo,
+  selectThreadLocalStateParam,
+  selectThreadReadState,
+} from '../../selectors/threads';
+import {
+  deleteEphemeralMessagesWithAnimation, deleteMessages, updateWithLocalMedia,
+} from '../apiUpdaters/messages';
+
+type SendEphemeralMessagesParams = {
+  chat: ApiChat;
+  receiver: ApiUser;
+  text?: string;
+  entities?: ApiMessageEntity[];
+  richMessage?: ApiInputRichMessage;
+  replyInfo?: ApiInputReplyInfo;
+  attachments?: ApiAttachment[];
+  sticker?: ApiSticker;
+  gif?: ApiVideo;
+  topMsgId?: number;
+  tabId?: number;
+};
 
 const AUTOLOGIN_TOKEN_KEY = 'autologin_token';
+const PAID_MESSAGE_PRICE_CHANGED_LOCAL_ID = 'paidMessagePriceChanged';
+
+const SECOND_IN_MS = 1000;
+// `setTimeout` overflows on delays over ~25 days, so long TTLs are awaited in day-long hops
+const TTL_CLEANUP_MAX_DELAY = 24 * 60 * 60 * SECOND_IN_MS;
+const TTL_CLEANUP_DELAY_BUFFER = SECOND_IN_MS;
 
 const uploadProgressCallbacks = new Map<MessageKey, ApiOnProgress>();
+const processedVideoMessageKeys = new Set<MessageKey>();
+const VIDEO_PROCESSING_FAILED_ERROR = 'VIDEO_PROCESSING_FAILED';
+
+const ttlCleanupTimersByChatId = new Map<string, { timer: number; expiresAt: number }>();
+const chatIdsWithPriceRefresh = new Set<string>();
+const audioForwardTokens = new Map<number, symbol>();
+// Latest preview request per thread, so a slower older response can't overwrite a newer one or a clear
+const webPagePreviewTokens = new Map<string, symbol>();
 
 const runDebouncedForMarkRead = debounce((cb) => cb(), 500, false);
 
@@ -150,6 +246,7 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
     direction = LoadMoreDirection.Around,
     isBudgetPreload = false,
     shouldForceRender = false,
+    forceLastSlice = false,
     onLoaded,
     onError,
     tabId = getCurrentTabId(),
@@ -169,8 +266,9 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
   }
 
   const chat = selectChat(global, chatId);
-  // TODO Revise if `chat.isRestricted` check is needed
-  if (!chat || chat.isRestricted) {
+  const isRestricted = selectIsChatRestricted(global, chatId);
+  // TODO Revise if `isRestricted` check is needed
+  if (!chat || isRestricted) {
     onError?.();
     return;
   }
@@ -179,7 +277,9 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
   const listedIds = selectListedIds(global, chatId, threadId);
 
   if (!viewportIds || !viewportIds.length || direction === LoadMoreDirection.Around) {
-    const offsetId = selectFocusedMessageId(global, chatId, tabId) || selectRealLastReadId(global, chatId, threadId);
+    const offsetId = !forceLastSlice ? (
+      selectFocusedMessageId(global, chatId, tabId) || selectRealLastReadId(global, chatId, threadId)
+    ) : undefined;
     const isOutlying = Boolean(offsetId && listedIds && !listedIds.includes(offsetId));
     const historyIds = (isOutlying
       ? selectOutlyingListByMessageId(global, chatId, threadId, offsetId!)
@@ -195,24 +295,33 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
     if (!areAllLocal) {
       onTickEnd(() => {
         void loadViewportMessages(
-          global, chat, threadId!, offsetId, LoadMoreDirection.Around, isOutlying, isBudgetPreload, onLoaded, tabId,
+          global, chat, threadId, offsetId, LoadMoreDirection.Around, isOutlying, isBudgetPreload, onLoaded, tabId,
         );
       });
     } else {
       onLoaded?.();
     }
   } else {
-    const offsetId = direction === LoadMoreDirection.Backwards ? viewportIds[0] : viewportIds[viewportIds.length - 1];
+    const offsetId = !forceLastSlice ? (
+      direction === LoadMoreDirection.Backwards ? viewportIds[0] : viewportIds[viewportIds.length - 1]
+    ) : undefined;
 
     // Prevent requests with local offsets
-    if (isLocalMessageId(offsetId)) return;
+    if (offsetId && isLocalMessageId(offsetId)) return;
 
     // Prevent unnecessary requests in threads
     if (offsetId === threadId && direction === LoadMoreDirection.Backwards) return;
 
-    const isOutlying = Boolean(listedIds && !listedIds.includes(offsetId));
+    if (direction === LoadMoreDirection.Forwards && offsetId) {
+      const threadInfo = selectThreadInfo(global, chatId, threadId);
+      if (threadInfo?.lastMessageId && offsetId >= threadInfo.lastMessageId) {
+        return;
+      }
+    }
+
+    const isOutlying = Boolean(listedIds && offsetId && !listedIds.includes(offsetId));
     const historyIds = (isOutlying
-      ? selectOutlyingListByMessageId(global, chatId, threadId, offsetId) : listedIds)!;
+      ? selectOutlyingListByMessageId(global, chatId, threadId, offsetId!) : listedIds)!;
     if (historyIds?.length) {
       const {
         newViewportIds, areSomeLocal, areAllLocal,
@@ -230,7 +339,7 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
           isOutlying,
           isBudgetPreload,
           chat,
-          threadId!,
+          threadId,
           direction,
           offsetId,
           onLoaded,
@@ -245,6 +354,19 @@ addActionHandler('loadViewportMessages', (global, actions, payload): ActionRetur
   }
 
   setGlobal(global, { forceOnHeavyAnimation: shouldForceRender });
+});
+
+addActionHandler('cleanupExpiredTtlMessages', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageIds } = payload || {};
+
+  if (chatId) {
+    cleanupExpiredMessagesForChat(actions, chatId, messageIds);
+    return;
+  }
+
+  Object.keys(global.messages.byChatId).forEach((id) => {
+    cleanupExpiredMessagesForChat(actions, id);
+  });
 });
 
 async function loadWithBudget<T extends GlobalState>(
@@ -270,176 +392,540 @@ async function loadWithBudget<T extends GlobalState>(
 
 addActionHandler('loadMessage', async (global, actions, payload): Promise<void> => {
   const {
-    chatId, messageId, replyOriginForId, threadUpdate,
-  } = payload!;
+    chatId, messageId, replyOriginForId,
+  } = payload;
 
   const chat = selectChat(global, chatId);
   if (!chat) {
     return;
   }
 
-  const message = await loadMessage(global, chat, messageId, replyOriginForId);
-  if (message && threadUpdate) {
-    const { lastMessageId, isDeleting } = threadUpdate;
-    global = getGlobal();
-
-    global = updateThreadUnreadFromForwardedMessage(
-      global,
-      message,
-      chatId,
-      lastMessageId,
-      isDeleting,
-    );
-    setGlobal(global);
-  }
-});
-
-addActionHandler('sendMessage', (global, actions, payload): ActionReturnType => {
-  const { messageList, tabId = getCurrentTabId() } = payload;
-
-  const { storyId, peerId: storyPeerId } = selectCurrentViewedStory(global, tabId);
-  const isStoryReply = Boolean(storyId && storyPeerId);
-
-  if (!messageList && !isStoryReply) {
+  const result = await callApi('fetchMessage', { chat, messageId });
+  if (!result) {
     return undefined;
   }
 
+  if (result === MESSAGE_DELETED) {
+    if (replyOriginForId) {
+      global = getGlobal();
+      const replyMessage = selectChatMessage(global, chat.id, replyOriginForId);
+      global = updateChatMessage(global, chat.id, replyOriginForId, {
+        ...replyMessage,
+        replyInfo: undefined,
+      });
+      setGlobal(global);
+    }
+
+    return undefined;
+  }
+
+  global = getGlobal();
+  global = updateChatMessage(global, chat.id, messageId, result.message);
+  setGlobal(global);
+});
+
+let albumLoadQueue = Promise.resolve();
+
+addActionHandler('loadMessageAlbum', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageId } = payload;
+  const chat = selectChat(global, chatId);
+  const groupedId = selectChatMessage(global, chatId, messageId)?.groupedId;
+  // A local album is still being sent, so the server has nothing to add
+  if (!chat || !groupedId || isLocalMessageId(messageId)) return;
+
+  // The mark stays in the state, so tabs share it and deleted items are not requested again
+  const albumKey = `${chatId}_${groupedId}`;
+  if (global.messages.requestedAlbumKeys?.[albumKey]) return;
+
+  global = updateRequestedAlbumKey(global, albumKey, true);
+  setGlobal(global);
+
+  const request = albumLoadQueue.then(() => {
+    // Incoming albums arrive item by item, so the siblings may be here by now
+    global = getGlobal();
+    const message = selectChatMessage(global, chatId, messageId);
+    if (!message || selectMessageAlbum(global, message)!.length > 1) return undefined;
+
+    return callApi('fetchMessages', {
+      chat,
+      threadId: MAIN_THREAD_ID,
+      // History starts below the offset, so the window covers the items on both sides of the message
+      offsetId: messageId + MAX_MEDIA_FILES_FOR_ALBUM,
+      limit: 2 * MAX_MEDIA_FILES_FOR_ALBUM - 1,
+    });
+  });
+  // A failed request must not stop the next ones
+  albumLoadQueue = request.then(() => undefined, () => undefined);
+
+  // A rejected request is cleaned up as an empty one
+  const result = await request.catch(() => undefined);
+  global = getGlobal();
+
+  if (!result) {
+    global = updateRequestedAlbumKey(global, albumKey, false);
+    setGlobal(global);
+    return;
+  }
+
+  const albumMessages = result.messages.filter((message) => message.groupedId === groupedId);
+  global = addChatMessagesById(global, chatId, buildCollectionByKey(albumMessages, 'id'));
+  setGlobal(global);
+});
+
+const richMessageLoads = new Map<string, Promise<void>>();
+
+addActionHandler('loadRichMessage', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageId, isScheduled } = payload;
+
+  const chat = selectChat(global, chatId);
+  if (!chat) {
+    return;
+  }
+
+  // Several callers (expanding, copying, playing) may request the same message while a load is pending
+  const loadKey = `${chatId}-${messageId}${isScheduled ? '-scheduled' : ''}`;
+  let load = richMessageLoads.get(loadKey);
+  if (!load) {
+    load = fetchAndStoreRichMessage(chat, messageId, isScheduled).finally(() => richMessageLoads.delete(loadKey));
+    richMessageLoads.set(loadKey, load);
+  }
+  await load;
+});
+
+async function fetchAndStoreRichMessage(chat: ApiChat, messageId: number, isScheduled?: boolean) {
+  const result = await callApi('fetchRichMessage', { chat, messageId });
+  if (!result) {
+    return;
+  }
+
+  let global = getGlobal();
+  const currentMessage = isScheduled
+    ? selectScheduledMessage(global, chat.id, messageId)
+    : selectChatMessage(global, chat.id, messageId);
+  const partCutoff = currentMessage?.content.richMessage?.partCutoff;
+  const richMessage = result.message.content.richMessage;
+
+  const updatedMessage = {
+    ...result.message,
+    content: {
+      ...result.message.content,
+      richMessage: richMessage && partCutoff !== undefined ? {
+        ...richMessage,
+        partCutoff,
+      } : richMessage,
+    },
+  };
+  global = isScheduled
+    ? updateScheduledMessage(global, chat.id, messageId, updatedMessage)
+    : updateChatMessage(global, chat.id, messageId, updatedMessage);
+  setGlobal(global);
+}
+
+addActionHandler('startEditingMessage', async (global, actions, payload): Promise<void> => {
+  const { messageId, tabId = getCurrentTabId() } = payload;
+  const messageList = selectCurrentMessageList(global, tabId);
+  if (!messageList) {
+    return;
+  }
+
+  const { chatId, threadId, type } = messageList;
+  const isScheduled = type === 'scheduled' || undefined;
+  const message = isScheduled
+    ? selectScheduledMessage(global, chatId, messageId)
+    : selectChatMessage(global, chatId, messageId);
+  if (!message) {
+    return;
+  }
+
+  if (message.content.richMessage?.isPart) {
+    await getPromiseActions().loadRichMessage({ chatId, messageId, isScheduled });
+
+    global = getGlobal();
+    const currentMessageList = selectCurrentMessageList(global, tabId);
+    const richMessage = (isScheduled
+      ? selectScheduledMessage(global, chatId, messageId)
+      : selectChatMessage(global, chatId, messageId))?.content.richMessage;
+    const isSameMessageList = currentMessageList?.chatId === chatId
+      && currentMessageList.threadId === threadId
+      && currentMessageList.type === type;
+
+    if (!isSameMessageList || !richMessage || richMessage.isPart) {
+      return;
+    }
+  }
+
+  actions.setEditingId({ messageId, tabId });
+});
+
+addActionHandler('loadMessagesById', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageIds } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) {
+    return;
+  }
+
+  const messages = await callApi('fetchMessagesById', {
+    chat,
+    messageIds,
+  });
+  if (!messages) return;
+
+  global = getGlobal();
+  global = addChatMessagesById(global, chatId, buildCollectionByKey(messages, 'id'));
+  setGlobal(global);
+});
+
+addActionHandler('sendMessage', async (global, actions, payload): Promise<void> => {
+  const { messageList, noCurrentStoryReply, tabId = getCurrentTabId() } = payload;
+
+  const { storyId, peerId: storyPeerId } = selectCurrentViewedStory(global, tabId);
+  const storyReplyInfo = payload.storyReplyInfo || (!noCurrentStoryReply && storyId && storyPeerId ? {
+    type: 'story',
+    peerId: storyPeerId,
+    storyId,
+  } satisfies ApiInputStoryReplyInfo : undefined);
+  const isStoryReply = Boolean(storyReplyInfo);
+
+  if (!messageList && !isStoryReply) {
+    return;
+  }
+
   let { chatId, threadId, type } = messageList || {};
-  if (isStoryReply) {
-    chatId = storyPeerId!;
+  if (storyReplyInfo) {
+    chatId = storyReplyInfo.peerId;
     threadId = MAIN_THREAD_ID;
     type = 'thread';
   }
 
-  payload = omit(payload, ['tabId']);
+  const { confirmedStars, shouldSendForwards } = payload;
+  payload = omit(payload, ['tabId', 'confirmedStars', 'storyReplyInfo', 'shouldSendForwards', 'noCurrentStoryReply']);
 
   if (type === 'scheduled' && !payload.scheduledAt) {
-    return updateTabState(global, {
+    global = updateTabState(global, {
       contentToBeScheduled: payload,
     }, tabId);
+    setGlobal(global);
+    return;
   }
 
   const chat = selectChat(global, chatId!)!;
+  const user = selectUser(global, chatId!);
   const draft = selectDraft(global, chatId!, threadId!);
-  const isForwarding = selectTabState(global, tabId).forwardMessages?.messageIds?.length;
+  const { forwardMessages } = selectTabState(global, tabId);
+  const hasQueuedForwards = !isStoryReply && forwardMessages.toChatId === chatId
+    && Boolean(forwardMessages.messageIds?.length);
+  const forwardedCount = shouldSendForwards && hasQueuedForwards ? forwardMessages.messageIds!.length : undefined;
+  const isForwarding = Boolean(forwardedCount);
 
-  const draftReplyInfo = !isForwarding && !isStoryReply ? draft?.replyInfo : undefined;
+  const draftReplyInfo = !hasQueuedForwards && !isStoryReply ? draft?.replyInfo : undefined;
+  const draftSuggestedPostInfo = !hasQueuedForwards && !isStoryReply
+    ? draft?.suggestedPostInfo : undefined;
 
-  const storyReplyInfo = isStoryReply ? {
-    type: 'story',
-    peerId: storyPeerId!,
-    storyId: storyId!,
-  } satisfies ApiInputStoryReplyInfo : undefined;
+  const ephemeralCommand = draftReplyInfo?.type !== 'ephemeral' && payload.text
+    ? resolveEphemeralCommand(global, { chat, commandText: payload.text }) : undefined;
+  if (ephemeralCommand && !payload.scheduledAt) {
+    if (!isEphemeralSendSupported(payload)) return;
+
+    const receiver = selectUser(global, ephemeralCommand.botId);
+    if (!receiver) return;
+
+    const replyInfo = draftReplyInfo
+      ? selectMessageReplyInfo(global, chatId!, threadId!, draftReplyInfo)
+      : undefined;
+    void sendEphemeralMessages(global, {
+      chat,
+      receiver,
+      text: payload.text,
+      entities: payload.entities,
+      richMessage: payload.richMessage,
+      replyInfo,
+      attachments: payload.attachments || (payload.attachment ? [payload.attachment] : undefined),
+      sticker: payload.sticker,
+      gif: payload.gif,
+      topMsgId: threadId !== MAIN_THREAD_ID ? Number(threadId) : undefined,
+      tabId,
+    });
+    actions.resetDraftReplyInfo({ chatId: chatId!, threadId: threadId! });
+    actions.clearWebPagePreview({ chatId: chatId!, threadId: threadId! });
+    return;
+  }
+
+  if (draftReplyInfo?.type === 'ephemeral') {
+    if (!isEphemeralSendSupported(payload)) return;
+
+    const replyMessage = selectEphemeralMessage(global, chatId!, draftReplyInfo.replyToMsgId);
+    const receiver = replyMessage?.ephemeralBotId
+      ? selectUser(global, replyMessage.ephemeralBotId) : undefined;
+    if (!replyMessage || !receiver) return;
+
+    void sendEphemeralMessages(global, {
+      chat,
+      receiver,
+      text: payload.text,
+      entities: payload.entities,
+      richMessage: payload.richMessage,
+      replyInfo: draftReplyInfo,
+      attachments: payload.attachments || (payload.attachment ? [payload.attachment] : undefined),
+      sticker: payload.sticker,
+      gif: payload.gif,
+      topMsgId: replyMessage.ephemeralTopMsgId,
+      tabId,
+    });
+    actions.resetDraftReplyInfo({ chatId: chatId!, threadId: threadId! });
+    actions.clearWebPagePreview({ chatId: chatId!, threadId: threadId! });
+    return;
+  }
 
   const messageReplyInfo = selectMessageReplyInfo(global, chatId!, threadId!, draftReplyInfo);
 
   const replyInfo = storyReplyInfo || messageReplyInfo;
-  const lastMessageId = selectChatLastMessageId(global, chatId!);
 
-  const params = {
+  const threadInfo = selectThreadInfo(global, chatId!, threadId!);
+  const lastMessageId = threadId === MAIN_THREAD_ID
+    ? selectChatLastMessageId(global, chatId!) : threadInfo?.lastMessageId;
+
+  const peerStars = await getPeerStarsForMessage(global, chatId!);
+
+  if (peerStars && confirmedStars === undefined) {
+    actions.requestPaidMessageConfirmation({
+      chatId: chatId!,
+      messagePriceInStars: peerStars,
+      messagesCount: getOutgoingMessagesCount({
+        attachmentsCount: payload.attachments?.length,
+        hasText: Boolean(payload.text || payload.richMessage),
+        isGrouped: payload.shouldGroupMessages,
+        forwardedCount,
+      }),
+      onConfirm: {
+        action: 'sendMessage',
+        payload: {
+          ...payload, storyReplyInfo, shouldSendForwards, noCurrentStoryReply: true,
+        },
+      },
+      tabId,
+    });
+    return;
+  }
+
+  const messagePriceInStars = getStarsToPay(peerStars, confirmedStars);
+
+  const suggestedPostPrice = draftSuggestedPostInfo?.price;
+  if (suggestedPostPrice?.amount && !draftReplyInfo) {
+    if (suggestedPostPrice.currency === STARS_CURRENCY_CODE) {
+      const currentBalance = global.stars?.balance?.amount || 0;
+
+      if (suggestedPostPrice.amount > currentBalance) {
+        actions.openStarsBalanceModal({
+          topup: {
+            balanceNeeded: suggestedPostPrice.amount,
+          },
+          tabId,
+        });
+        return;
+      }
+    } else {
+      const currentTonBalance = global.ton?.balance?.amount || 0n;
+      if (suggestedPostPrice.amount > currentTonBalance) {
+        actions.openStarsBalanceModal({
+          currency: TON_CURRENCY_CODE,
+          tabId,
+        });
+        return;
+      }
+    }
+  }
+
+  const suggestedMessage = draftReplyInfo && draftSuggestedPostInfo
+    ? selectChatMessage(global, chatId!, draftReplyInfo.replyToMsgId) : undefined;
+  let suggestedMedia: MediaContent | undefined;
+  if (draftSuggestedPostInfo && suggestedMessage?.content) {
+    suggestedMedia = suggestedMessage.content;
+  }
+
+  if (chat.isBotForum && threadId === MAIN_THREAD_ID && replyInfo?.type === 'message'
+    && user?.canManageBotForumTopics) {
+    const replyMessage = selectChatMessage(global, chatId!, replyInfo.replyToMsgId);
+    const replyThreadId = replyMessage && selectThreadIdFromMessage(global, replyMessage);
+    actions.openThread({
+      chatId: chatId!,
+      threadId: replyThreadId || replyInfo?.replyToTopId || replyInfo?.replyToMsgId,
+      tabId,
+    });
+  }
+
+  const areStickersDisabled = isUserRightBanned(chat, 'sendStickers');
+
+  const diceEmojies = global.appConfig.diceEmojies;
+  let dice = payload.dice;
+  if (!areStickersDisabled && payload.text && !payload.entities?.length && diceEmojies.includes(payload.text)) {
+    dice = payload.text;
+  }
+
+  const params: SendMessageParams = {
     ...payload,
     chat,
     replyInfo,
+    suggestedPostInfo: draftSuggestedPostInfo,
+    suggestedMedia,
     noWebPage: selectNoWebPage(global, chatId!, threadId!),
     sendAs: selectSendAs(global, chatId!),
     lastMessageId,
+    messagePriceInStars,
+    isStoryReply,
+    dice,
+    text: !dice && !payload.richMessage ? payload.text : undefined,
+    entities: payload.richMessage ? undefined : payload.entities,
+    richMessage: payload.richMessage,
+    isPending: messagePriceInStars ? true : undefined,
+    ...suggestedMessage && { isInvertedMedia: suggestedMessage?.isInvertedMedia },
   };
 
   if (!isStoryReply) {
-    actions.clearWebPagePreview({ tabId });
+    actions.clearWebPagePreview({ chatId: chatId!, threadId: threadId! });
   }
 
-  const isSingle = !payload.attachments || payload.attachments.length <= 1;
+  // Create new bot forum topic
+  if (chat.isBotForum && user?.canManageBotForumTopics && threadId === MAIN_THREAD_ID
+    && replyInfo?.type !== 'message'
+  ) {
+    const baseTitle = params.text ?? getTranslationFn()('BotForumTopicTitlePlaceholder');
+    const title = baseTitle.length > 12 ? `${baseTitle.slice(0, 12)}...` : baseTitle;
+    const topic = await callApi('createTopic', {
+      chat,
+      title,
+      isTitleMissing: true,
+      sendAs: params.sendAs,
+    });
+    if (topic) {
+      threadId = topic;
+      params.replyInfo = params.replyInfo?.type === 'message'
+        ? { ...params.replyInfo, replyToTopId: topic }
+        : { type: 'message', replyToMsgId: topic, replyToTopId: topic };
+      getActions().openThread({ chatId: chat.id, threadId: topic });
+    }
+  }
+
+  if (!payload.scheduledAt && !isStoryReply) {
+    actions.animateMessageSending({ chatId: chatId!, threadId: threadId!, tabId });
+  }
+
+  const isSingle = (!payload.attachments || payload.attachments.length <= 1) && !isForwarding;
   const isGrouped = !isSingle && payload.shouldGroupMessages;
+  const localMessages: SendMessageParams[] = [];
+  const queuedSends: SendMessageParams[] = [];
 
   if (isSingle) {
     const { attachments, ...restParams } = params;
-    sendMessage(global, {
+    const sendParams: SendMessageParams = {
       ...restParams,
       attachment: attachments ? attachments[0] : undefined,
       wasDrafted: Boolean(draft),
-    });
+    };
+    queuedSends.push(sendParams);
   } else if (isGrouped) {
     const {
       text, entities, attachments, ...commonParams
     } = params;
     const byType = splitAttachmentsByType(attachments!);
+    // The caption goes to the leading group if it is media, otherwise to the last group:
+    // on the first item of a media group and on the last item of other groups
+    const captionGroupIndex = getIsMediaGroup(byType[0]) ? 0 : byType.length - 1;
 
-    let hasSentCaption = false;
-    byType.forEach((group, groupIndex) => {
-      const groupedAttachments = split(group as ApiAttachment[], MAX_MEDIA_FILES_FOR_ALBUM);
+    for (let groupIndex = 0; groupIndex < byType.length; groupIndex++) {
+      const group = byType[groupIndex];
+      const groupedAttachments = split(group, MAX_MEDIA_FILES_FOR_ALBUM);
       for (let i = 0; i < groupedAttachments.length; i++) {
         const groupedId = `${Date.now()}${groupIndex}${i}`;
+        const isCaptionGroup = groupIndex === captionGroupIndex;
 
-        const isFirst = i === 0 && groupIndex === 0;
-        const isLast = i === groupedAttachments.length - 1 && groupIndex === byType.length - 1;
-
-        if (group[0].quick && !group[0].shouldSendAsFile) {
+        if (getIsMediaGroup(group)) {
           const [firstAttachment, ...restAttachments] = groupedAttachments[i];
-          sendMessage(global, {
+          const hasCaption = isCaptionGroup && i === 0;
+
+          let sendParams: SendMessageParams = {
             ...commonParams,
-            text: isFirst && !hasSentCaption ? text : undefined,
-            entities: isFirst && !hasSentCaption ? entities : undefined,
+            text: hasCaption ? text : undefined,
+            entities: hasCaption ? entities : undefined,
             attachment: firstAttachment,
             groupedId: restAttachments.length > 0 ? groupedId : undefined,
             wasDrafted: Boolean(draft),
-          });
-          hasSentCaption = true;
+          };
+          queuedSends.push(sendParams);
 
-          restAttachments.forEach((attachment: ApiAttachment) => {
-            sendMessage(global, {
+          for (const attachment of restAttachments) {
+            sendParams = {
               ...commonParams,
               attachment,
               groupedId,
-            });
-          });
+            };
+            queuedSends.push(sendParams);
+          }
         } else {
           const firstAttachments = groupedAttachments[i].slice(0, -1);
           const lastAttachment = groupedAttachments[i][groupedAttachments[i].length - 1];
-          firstAttachments.forEach((attachment: ApiAttachment) => {
-            sendMessage(global, {
+          for (const attachment of firstAttachments) {
+            const sendParams = {
               ...commonParams,
               attachment,
               groupedId,
-            });
-          });
+            };
+            queuedSends.push(sendParams);
+          }
 
-          sendMessage(global, {
+          const hasCaption = isCaptionGroup && i === groupedAttachments.length - 1;
+          const sendParams = {
             ...commonParams,
-            text: isLast && !hasSentCaption ? text : undefined,
-            entities: isLast && !hasSentCaption ? entities : undefined,
+            text: hasCaption ? text : undefined,
+            entities: hasCaption ? entities : undefined,
             attachment: lastAttachment,
             groupedId: firstAttachments.length > 0 ? groupedId : undefined,
             wasDrafted: Boolean(draft),
-          });
-          hasSentCaption = true;
+          };
+          queuedSends.push(sendParams);
         }
       }
-    });
+    }
   } else {
     const {
-      text, entities, attachments, replyInfo: replyToForFirstMessage, ...commonParams
+      text, entities, richMessage, attachments, replyInfo: replyToForFirstMessage, ...commonParams
     } = params;
 
-    if (text) {
-      sendMessage(global, {
+    if (text || richMessage) {
+      const sendParams = {
         ...commonParams,
         text,
         entities,
+        richMessage,
         replyInfo: replyToForFirstMessage,
         wasDrafted: Boolean(draft),
-      });
+      };
+      queuedSends.push(sendParams);
     }
 
-    attachments?.forEach((attachment: ApiAttachment) => {
-      sendMessage(global, {
-        ...commonParams,
-        attachment,
-      });
-    });
+    if (attachments) {
+      for (const attachment of attachments) {
+        const sendParams = {
+          ...commonParams,
+          attachment,
+        };
+        queuedSends.push(sendParams);
+      }
+    }
   }
-
-  return undefined;
+  const forwardingGlobal = global;
+  if (isForwarding) {
+    global = getGlobal();
+    global = updateTabState(global, { forwardMessages: {}, isShareMessageModalShown: false }, tabId);
+    setGlobal(global);
+  }
+  await sendWithVideoProcessing(global, queuedSends, localMessages, tabId);
+  if (isForwarding) {
+    const localForwards = await executeForwardMessages(forwardingGlobal, params, tabId);
+    if (localForwards) {
+      localMessages.push(...localForwards);
+    }
+  }
+  if (localMessages?.length) sendMessagesWithNotification(localMessages);
 });
 
 addActionHandler('sendInviteMessages', async (global, actions, payload): Promise<void> => {
@@ -452,9 +938,9 @@ addActionHandler('sendInviteMessages', async (global, actions, payload): Promise
   await Promise.all(userIds.map((userId) => {
     const chat = selectChat(global, userId);
     if (!chat) {
-      return undefined;
+      return Promise.resolve(undefined);
     }
-    const userFullName = getUserFullName(selectUser(global, userId));
+    const userFullName = getUserFullName(getTranslationFn(), selectUser(global, userId));
     if (userFullName) {
       userFullNames.push(userFullName);
     }
@@ -464,31 +950,39 @@ addActionHandler('sendInviteMessages', async (global, actions, payload): Promise
     });
   }));
   return actions.showNotification({
-    message: oldTranslate('Conversation.ShareLinkTooltip.Chat.One', userFullNames.join(', ')),
+    message: {
+      key: 'ConversationShareLinkTooltipChatOne',
+      variables: {
+        user: userFullNames.join(', '),
+      },
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
+    tabId,
+  });
+});
+
+addActionHandler('sendDiceInCurrentChat', (global, actions, payload): ActionReturnType => {
+  const { emoji, tabId = getCurrentTabId() } = payload;
+  const messageList = selectCurrentMessageList(global, tabId);
+  if (!messageList) {
+    return undefined;
+  }
+
+  actions.sendMessage({
+    messageList,
+    dice: emoji,
     tabId,
   });
 });
 
 addActionHandler('editMessage', (global, actions, payload): ActionReturnType => {
   const {
-    messageList, text, entities, attachments, tabId = getCurrentTabId(),
+    messageList, text, entities, richMessage, attachments, tabId = getCurrentTabId(),
   } = payload;
 
   if (!messageList) {
     return;
   }
-
-  let currentMessageKey: MessageKey | undefined;
-  const progressCallback = attachments ? (progress: number, messageKey: MessageKey) => {
-    if (!uploadProgressCallbacks.has(messageKey)) {
-      currentMessageKey = messageKey;
-      uploadProgressCallbacks.set(messageKey, progressCallback!);
-    }
-
-    global = getGlobal();
-    global = updateUploadByMessageKey(global, messageKey, progress);
-    setGlobal(global);
-  } : undefined;
 
   const { chatId, threadId, type: messageListType } = messageList;
   const chat = selectChat(global, chatId);
@@ -500,39 +994,66 @@ addActionHandler('editMessage', (global, actions, payload): ActionReturnType => 
   actions.setEditingId({ messageId: undefined, tabId });
 
   (async () => {
-    await callApi('editMessage', {
+    let attachment = attachments?.[0];
+    if (attachment?.videoProcessing) {
+      setUploadProgress(getMessageKey(message), 0);
+      try {
+        attachment = await processMessageVideo(message, attachment);
+      } catch {
+        actions.showNotification({ message: { key: 'VideoProcessingFailed' }, tabId });
+        return;
+      }
+      if (!attachment) return;
+    }
+
+    await sendWithUploadProgress(global, Boolean(attachments), (progressCallback) => callApi('editMessage', {
       chat,
       message,
-      attachment: attachments ? attachments[0] : undefined,
+      attachment,
       text,
-      entities,
+      entities: richMessage ? undefined : entities,
+      richMessage,
       noWebPage: selectNoWebPage(global, chatId, threadId),
-    }, progressCallback);
-
-    if (progressCallback && currentMessageKey) {
-      global = getGlobal();
-      global = updateUploadByMessageKey(global, currentMessageKey, undefined);
-      setGlobal(global);
-
-      uploadProgressCallbacks.delete(currentMessageKey);
-    }
+    }, progressCallback), message);
   })();
 });
 
-addActionHandler('cancelUploadMedia', (global, actions, payload): ActionReturnType => {
-  const { chatId, messageId } = payload!;
+addActionHandler('editTodo', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, todo, messageId,
+  } = payload;
 
+  const chat = selectChat(global, chatId);
   const message = selectChatMessage(global, chatId, messageId);
+  if (!chat || !message) {
+    return;
+  }
+
+  callApi('editTodo', {
+    chat,
+    message,
+    todo,
+  });
+});
+
+addActionHandler('cancelUploadMedia', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId } = payload;
+
+  const message = selectChatMessageOrEphemeral(global, chatId, messageId)
+    ?? selectScheduledMessage(global, chatId, messageId);
   if (!message) return;
 
-  const progressCallback = message && uploadProgressCallbacks.get(getMessageKey(message));
-  if (progressCallback) {
-    cancelApiProgress(progressCallback);
+  if (message.isEphemeral) {
+    actions.deleteEphemeralMessage({ chatId, messageId });
+    return;
   }
+
+  cancelMessageUpload(message);
+  cancelVideoAttachmentProcessing(getMessageKey(message));
 
   if (isMessageLocal(message)) {
     actions.apiUpdate({
-      '@type': 'deleteMessages',
+      '@type': message.isScheduled ? 'deleteScheduledMessages' : 'deleteMessages',
       ids: [messageId],
       chatId,
     });
@@ -541,18 +1062,25 @@ addActionHandler('cancelUploadMedia', (global, actions, payload): ActionReturnTy
 
 addActionHandler('saveDraft', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, threadId, text,
+    chatId, threadId, text, richMessage,
   } = payload;
-  if (!text) {
+  const chat = selectChat(global, chatId);
+  if ((!text && !richMessage) || !chat) {
     return;
   }
 
   const currentDraft = selectDraft(global, chatId, threadId);
 
+  if (chat.isMonoforum && !currentDraft?.replyInfo && !currentDraft?.suggestedPostInfo) {
+    return; // Monoforum doesn't support drafts outside threads
+  }
+
   const newDraft: ApiDraft = {
-    text,
+    text: richMessage ? undefined : text,
+    richMessage,
     replyInfo: currentDraft?.replyInfo,
     effectId: currentDraft?.effectId,
+    suggestedPostInfo: currentDraft?.suggestedPostInfo,
   };
 
   saveDraft({
@@ -562,7 +1090,7 @@ addActionHandler('saveDraft', (global, actions, payload): ActionReturnType => {
 
 addActionHandler('clearDraft', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, threadId = MAIN_THREAD_ID, isLocalOnly, shouldKeepReply,
+    chatId, threadId = MAIN_THREAD_ID, isLocalOnly, shouldKeepReply, shouldKeepSuggestedPost,
   } = payload;
   const currentDraft = selectDraft(global, chatId, threadId);
   if (!currentDraft) {
@@ -571,12 +1099,18 @@ addActionHandler('clearDraft', (global, actions, payload): ActionReturnType => {
 
   const currentReplyInfo = currentDraft.replyInfo;
 
-  const newDraft: ApiDraft | undefined = shouldKeepReply && currentReplyInfo ? {
-    replyInfo: currentReplyInfo,
-  } : undefined;
+  const newDraft: ApiDraft | undefined = (shouldKeepReply && currentReplyInfo)
+    || (shouldKeepSuggestedPost && currentDraft.suggestedPostInfo) ? {
+      replyInfo: shouldKeepReply ? currentReplyInfo : undefined,
+      suggestedPostInfo: shouldKeepSuggestedPost ? currentDraft.suggestedPostInfo : undefined,
+    } : undefined;
 
   saveDraft({
-    global, chatId, threadId, draft: newDraft, isLocalOnly,
+    global,
+    chatId,
+    threadId,
+    draft: newDraft,
+    isLocalOnly: isLocalOnly || currentReplyInfo?.type === 'ephemeral',
   });
 });
 
@@ -591,17 +1125,34 @@ addActionHandler('updateDraftReplyInfo', (global, actions, payload): ActionRetur
 
   const currentDraft = selectDraft(global, chatId, threadId);
 
-  const updatedReplyInfo = {
-    type: 'message',
-    ...currentDraft?.replyInfo,
-    ...update,
-  } as ApiInputMessageReplyInfo;
+  let updatedReplyInfo: ApiInputDraftReplyInfo;
+  if (update.type === 'ephemeral') {
+    updatedReplyInfo = update;
+  } else {
+    const currentReplyInfo = currentDraft?.replyInfo?.type === 'message'
+      ? currentDraft.replyInfo : undefined;
+    const replyToMsgId = update.replyToMsgId || currentReplyInfo?.replyToMsgId;
+    if (!replyToMsgId) return;
 
-  if (!updatedReplyInfo.replyToMsgId) return;
+    // A new reply target, even with the same id in another chat, drops the previous quote and target
+    const isNewTarget = update.replyToMsgId !== undefined;
+    const baseReplyInfo = currentReplyInfo && isNewTarget
+      ? omit(currentReplyInfo, [
+        'replyToPeerId', 'quoteText', 'quoteRich', 'quoteOffset', 'todoItemId', 'pollOption',
+      ]) : currentReplyInfo;
+
+    updatedReplyInfo = {
+      type: 'message',
+      ...baseReplyInfo,
+      ...update,
+      replyToMsgId,
+    };
+  }
 
   const newDraft: ApiDraft = {
     ...currentDraft,
     replyInfo: updatedReplyInfo,
+    suggestedPostInfo: undefined,
   };
 
   saveDraft({
@@ -610,6 +1161,54 @@ addActionHandler('updateDraftReplyInfo', (global, actions, payload): ActionRetur
 });
 
 addActionHandler('resetDraftReplyInfo', (global, actions, payload): ActionReturnType => {
+  const { chatId, threadId } = payload;
+  const chat = selectChat(global, chatId);
+
+  const currentDraft = selectDraft(global, chatId, threadId);
+  if (chat?.isMonoforum && !currentDraft?.replyInfo && !currentDraft?.suggestedPostInfo) {
+    return; // Monoforum doesn't support drafts outside threads
+  }
+  const newDraft: ApiDraft | undefined = !currentDraft?.text && !currentDraft?.richMessage ? undefined : {
+    ...currentDraft,
+    replyInfo: undefined,
+  };
+
+  saveDraft({
+    global,
+    chatId,
+    threadId,
+    draft: newDraft,
+    isLocalOnly: Boolean(newDraft) || currentDraft?.replyInfo?.type === 'ephemeral',
+  });
+});
+
+addActionHandler('updateDraftSuggestedPostInfo', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId(), ...update } = payload;
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  if (!currentMessageList) {
+    return;
+  }
+
+  const { chatId, threadId } = currentMessageList;
+
+  const currentDraft = selectDraft(global, chatId, threadId);
+
+  const updatedSuggestedPostInfo = {
+    ...currentDraft?.suggestedPostInfo,
+    ...update,
+  } satisfies ApiInputSuggestedPostInfo;
+
+  const newDraft: ApiDraft = {
+    ...currentDraft,
+    suggestedPostInfo: updatedSuggestedPostInfo,
+  };
+
+  saveDraft({
+    global, chatId, threadId, draft: newDraft, isLocalOnly: true, noLocalTimeUpdate: true,
+  });
+});
+
+addActionHandler('resetDraftSuggestedPostInfo', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
   const currentMessageList = selectCurrentMessageList(global, tabId);
   if (!currentMessageList) {
@@ -617,14 +1216,55 @@ addActionHandler('resetDraftReplyInfo', (global, actions, payload): ActionReturn
   }
   const { chatId, threadId } = currentMessageList;
 
-  const currentDraft = selectDraft(global, chatId, threadId);
-  const newDraft: ApiDraft | undefined = !currentDraft?.text ? undefined : {
-    ...currentDraft,
-    replyInfo: undefined,
-  };
-
   saveDraft({
-    global, chatId, threadId, draft: newDraft, isLocalOnly: Boolean(newDraft),
+    global, chatId, threadId, draft: undefined, isLocalOnly: false,
+  });
+});
+
+addActionHandler('initDraftFromSuggestedMessage', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId, tabId = getCurrentTabId() } = payload;
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!message) {
+    return;
+  }
+
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  if (!currentMessageList) {
+    return;
+  }
+
+  const { threadId } = currentMessageList;
+
+  actions.clearDraft({
+    chatId,
+    threadId,
+    isLocalOnly: true,
+  });
+
+  actions.updateDraftReplyInfo({
+    replyToMsgId: messageId,
+    monoforumPeerId: selectSavedDialogIdFromMessage(global, message),
+    tabId,
+  });
+
+  if (message.suggestedPostInfo) {
+    const { scheduleDate, ...messageSuggestedPost } = message.suggestedPostInfo;
+    const now = getServerTime();
+    const futureMin = global.appConfig.starsSuggestedPostFutureMin;
+
+    const validScheduleDate = scheduleDate && scheduleDate > now + futureMin ? scheduleDate : undefined;
+
+    actions.updateDraftSuggestedPostInfo({
+      ...messageSuggestedPost,
+      scheduleDate: validScheduleDate,
+      tabId,
+    });
+  }
+
+  actions.saveDraft({
+    chatId,
+    threadId,
+    text: message.content.text,
   });
 });
 
@@ -633,7 +1273,11 @@ addActionHandler('saveEffectInDraft', (global, actions, payload): ActionReturnTy
     chatId, threadId, effectId,
   } = payload;
 
+  const chat = selectChat(global, chatId);
   const currentDraft = selectDraft(global, chatId, threadId);
+  if (chat?.isMonoforum && !currentDraft?.replyInfo && !currentDraft?.suggestedPostInfo) {
+    return; // Monoforum doesn't support drafts outside threads
+  }
 
   const newDraft = {
     ...currentDraft,
@@ -645,9 +1289,16 @@ addActionHandler('saveEffectInDraft', (global, actions, payload): ActionReturnTy
   });
 });
 
+addActionHandler('updateInsertingPeerIdMention', (global, actions, payload): ActionReturnType => {
+  const { peerId, tabId = getCurrentTabId() } = payload || {};
+  return updateTabState(global, {
+    insertingPeerIdMention: peerId,
+  }, tabId);
+});
+
 async function saveDraft<T extends GlobalState>({
   global, chatId, threadId, draft, isLocalOnly, noLocalTimeUpdate,
-} : {
+}: {
   global: T; chatId: string; threadId: ThreadId; draft?: ApiDraft; isLocalOnly?: boolean; noLocalTimeUpdate?: boolean;
 }) {
   const chat = selectChat(global, chatId);
@@ -659,47 +1310,47 @@ async function saveDraft<T extends GlobalState>({
   const newDraft: ApiDraft | undefined = draft ? {
     ...draft,
     replyInfo,
-    date: Math.floor(Date.now() / 1000),
+    date: (noLocalTimeUpdate && draft.date) || getServerTime(),
     isLocal: true,
   } : undefined;
 
-  global = replaceThreadParam(global, chatId, threadId, 'draft', newDraft);
-  if (!noLocalTimeUpdate) {
-    global = updateChat(global, chatId, { draftDate: newDraft?.date });
-  }
+  global = replaceThreadLocalStateParam(global, chatId, threadId, 'draft', newDraft);
 
   setGlobal(global);
 
-  if (isLocalOnly) return;
+  if (isLocalOnly || draft?.replyInfo?.type === 'ephemeral') return;
 
   const result = await callApi('saveDraft', {
     chat,
     draft: newDraft,
   });
 
-  if (result && newDraft) {
-    newDraft.isLocal = false;
-  }
+  if (!result || !newDraft) return;
 
   global = getGlobal();
-  global = replaceThreadParam(global, chatId, threadId, 'draft', newDraft);
-  global = updateChat(global, chatId, { draftDate: newDraft?.date });
+  if (selectDraft(global, chatId, threadId) !== newDraft) return;
+
+  const savedDraft: ApiDraft = {
+    ...newDraft,
+    isLocal: false,
+  };
+  global = replaceThreadLocalStateParam(global, chatId, threadId, 'draft', savedDraft);
 
   setGlobal(global);
 }
 
 addActionHandler('toggleMessageWebPage', (global, actions, payload): ActionReturnType => {
-  const { chatId, threadId, noWebPage } = payload!;
+  const { chatId, threadId, noWebPage } = payload;
 
-  return replaceThreadParam(global, chatId, threadId, 'noWebPage', noWebPage);
+  return replaceThreadLocalStateParam(global, chatId, threadId, 'noWebPage', noWebPage);
 });
 
 addActionHandler('pinMessage', (global, actions, payload): ActionReturnType => {
   const {
-    messageId, isUnpin, isOneSide, isSilent, tabId = getCurrentTabId(),
+    chatId, messageId, isUnpin, isOneSide, isSilent,
   } = payload;
 
-  const chat = selectCurrentChat(global, tabId);
+  const chat = selectChat(global, chatId);
   if (!chat) {
     return;
   }
@@ -723,17 +1374,20 @@ addActionHandler('unpinAllMessages', async (global, actions, payload): Promise<v
   pinnedIds?.forEach((id) => {
     global = updateChatMessage(global, chatId, id, { isPinned: false });
   });
-  global = replaceThreadParam(global, chat.id, MAIN_THREAD_ID, 'pinnedIds', []);
+  global = replaceThreadLocalStateParam(global, chat.id, threadId, 'pinnedIds', []);
   setGlobal(global);
 });
 
 addActionHandler('deleteMessages', (global, actions, payload): ActionReturnType => {
-  const { messageIds, shouldDeleteForAll, tabId = getCurrentTabId() } = payload!;
+  const {
+    messageIds, shouldDeleteForAll, messageList: payloadMessageList, tabId = getCurrentTabId(),
+  } = payload;
   const currentMessageList = selectCurrentMessageList(global, tabId);
-  if (!currentMessageList) {
+  const messageList = payloadMessageList || currentMessageList;
+  if (!messageList) {
     return;
   }
-  const { chatId, threadId } = currentMessageList;
+  const { chatId, threadId } = messageList;
   const chat = selectChat(global, chatId)!;
   const messageIdsToDelete = messageIds.filter((id) => {
     const message = selectChatMessage(global, chatId, id);
@@ -742,7 +1396,7 @@ addActionHandler('deleteMessages', (global, actions, payload): ActionReturnType 
 
   // Only local messages
   if (!messageIdsToDelete.length && messageIds.length) {
-    deleteMessages(global, isChatChannel(chat) ? chatId : undefined, messageIds, actions);
+    deleteMessages(global, isChatChannel(chat) || isChatSuperGroup(chat) ? chatId : undefined, messageIds, actions);
     return;
   }
 
@@ -752,6 +1406,79 @@ addActionHandler('deleteMessages', (global, actions, payload): ActionReturnType 
   if (editingId && messageIds.includes(editingId)) {
     actions.setEditingId({ messageId: undefined, tabId });
   }
+});
+
+addActionHandler('deleteEphemeralMessage', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageId } = payload;
+  const message = selectEphemeralMessage(global, chatId, messageId);
+  if (!message) return;
+
+  const isLocal = isLocalMessageId(message.id);
+  const shouldDeleteOnServer = !isLocal && (message.isOutgoing || Boolean(message.anchorMsgId));
+  const chat = shouldDeleteOnServer ? selectChat(global, chatId) : undefined;
+  const receiverId = message.anchorMsgId ? message.ephemeralReceiverId : message.ephemeralBotId;
+  const receiver = shouldDeleteOnServer && receiverId ? selectUser(global, receiverId) : undefined;
+  if (shouldDeleteOnServer && (!chat || !receiver)) {
+    runForFocusedTabs(global, (tabId) => {
+      actions.showNotification({ message: { key: 'ErrorUnspecified' }, tabId });
+    });
+    return;
+  }
+
+  cancelMessageUpload(message);
+  cancelVideoAttachmentProcessing(getMessageKey(message));
+  deleteEphemeralMessagesWithAnimation(global, chatId, [message.id]);
+
+  if (!shouldDeleteOnServer) return;
+
+  try {
+    const result = await callApi('deleteEphemeralMessage', {
+      chat: chat!,
+      receiver: receiver!,
+      messageId: message.id,
+    });
+    if (!result) throw new Error();
+  } catch {
+    global = getGlobal();
+    global = updateEphemeralMessage(global, {
+      ...message,
+      isDeleting: undefined,
+    });
+    setGlobal(global);
+    scheduleEphemeralExpiration(global);
+    runForFocusedTabs(global, (tabId) => {
+      actions.showNotification({ message: { key: 'ErrorUnspecified' }, tabId });
+    });
+  }
+});
+
+addActionHandler('resetLocalPaidMessages', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const notifications = selectTabState(global, tabId).notifications;
+  if (!notifications || !notifications.length) return global;
+
+  notifications.forEach((notification) => {
+    if (notification.type === 'paidMessage') {
+      const action = notification.dismissAction;
+      if (action && !Array.isArray(action)) {
+        // @ts-ignore
+        actions[action.action](action.payload);
+      }
+      actions.dismissNotification({ localId: notification.localId, tabId });
+    }
+  });
+  return global;
+});
+
+addActionHandler('deleteParticipantHistory', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, peerId,
+  } = payload;
+  const chat = selectChat(global, chatId)!;
+  const peer = selectPeer(global, peerId)!;
+
+  void callApi('deleteParticipantHistory', { chat, peer });
 });
 
 addActionHandler('deleteScheduledMessages', (global, actions, payload): ActionReturnType => {
@@ -773,7 +1500,7 @@ addActionHandler('deleteScheduledMessages', (global, actions, payload): ActionRe
 });
 
 addActionHandler('deleteHistory', async (global, actions, payload): Promise<void> => {
-  const { chatId, shouldDeleteForAll, tabId = getCurrentTabId() } = payload!;
+  const { chatId, shouldDeleteForAll, tabId = getCurrentTabId() } = payload;
   const chat = selectChat(global, chatId);
   if (!chat) {
     return;
@@ -809,7 +1536,7 @@ addActionHandler('deleteHistory', async (global, actions, payload): Promise<void
 });
 
 addActionHandler('deleteSavedHistory', async (global, actions, payload): Promise<void> => {
-  const { chatId, tabId = getCurrentTabId() } = payload!;
+  const { chatId, tabId = getCurrentTabId() } = payload;
   const chat = selectChat(global, chatId);
   if (!chat) {
     return;
@@ -827,23 +1554,100 @@ addActionHandler('deleteSavedHistory', async (global, actions, payload): Promise
 addActionHandler('reportMessages', async (global, actions, payload): Promise<void> => {
   const {
     messageIds, description = '', option = '', chatId, tabId = getCurrentTabId(),
-  } = payload!;
+  } = payload;
   const chat = selectChat(global, chatId)!;
+  const { selectedMessages, reportModal } = selectTabState(global, tabId);
+  const reportContext = selectedMessages?.reportContext;
+  const reportSections = reportContext?.sections || reportModal?.sections || [];
+  const latestReportSection = reportSections[reportSections.length - 1];
+  const selectedOption = latestReportSection?.type === 'options'
+    ? latestReportSection.options.find((item) => item.option === option)
+    : undefined;
+  const reportTitle = reportContext?.title || selectedOption?.text || latestReportSection?.title;
 
-  const response = await callApi('reportMessages', {
-    peer: chat, messageIds, description, option,
-  });
+  if (reportContext) {
+    global = updateTabState(global, {
+      selectedMessages: {
+        ...selectedMessages,
+        reportContext: {
+          ...reportContext,
+          isSubmitting: true,
+        },
+      },
+    }, tabId);
+    setGlobal(global);
+  }
 
-  if (!response) return;
+  let response;
+  try {
+    const ephemeralMessage = messageIds.length === 1
+      ? selectEphemeralMessage(global, chatId, messageIds[0]) : undefined;
+    if (ephemeralMessage) {
+      const result = await callApi('reportEphemeralMessage', {
+        chat,
+        messageId: ephemeralMessage.id,
+        description,
+        option,
+      });
+      response = result ? { result, error: undefined } : undefined;
+    } else {
+      response = await callApi('reportMessages', {
+        peer: chat, messageIds, description, option,
+      });
+    }
+  } catch (err) {
+    actions.closeReportModal({ tabId });
+    if (reportContext) actions.exitMessageSelectMode({ tabId });
+    throw err;
+  }
+
+  if (!response) {
+    if (!reportContext) return;
+
+    global = getGlobal();
+    const currentSelectedMessages = selectTabState(global, tabId).selectedMessages;
+    const currentReportContext = currentSelectedMessages?.reportContext;
+    if (currentReportContext?.sections !== reportContext.sections) return;
+
+    global = updateTabState(global, {
+      selectedMessages: {
+        ...currentSelectedMessages!,
+        reportContext: {
+          ...currentReportContext,
+          isSubmitting: undefined,
+        },
+      },
+    }, tabId);
+    setGlobal(global);
+    return;
+  }
+
+  if (reportContext) {
+    global = getGlobal();
+    if (selectTabState(global, tabId).selectedMessages?.reportContext?.sections !== reportContext.sections) {
+      return;
+    }
+  }
 
   const { result, error } = response;
 
   if (error === MESSAGE_ID_REQUIRED_ERROR) {
-    actions.showNotification({
-      message: oldTranslate('lng_report_please_select_messages'),
-      tabId,
-    });
-    actions.closeReportModal({ tabId });
+    global = getGlobal();
+    const currentSelectedMessages = selectTabState(global, tabId).selectedMessages;
+    global = updateTabState(global, {
+      reportModal: undefined,
+      selectedMessages: {
+        chatId,
+        messageIds: reportContext ? currentSelectedMessages?.messageIds || [] : [],
+        reportContext: {
+          option,
+          description,
+          title: reportTitle,
+          sections: reportSections,
+        },
+      },
+    }, tabId);
+    setGlobal(global);
     return;
   }
 
@@ -852,30 +1656,36 @@ addActionHandler('reportMessages', async (global, actions, payload): Promise<voi
   if (result.type === 'reported') {
     actions.showNotification({
       message: result
-        ? oldTranslate('ReportPeer.AlertSuccess')
-        : 'An error occurred while submitting your report. Please, try again later.',
+        ? {
+          key: 'ReportPeerAlertSuccess',
+          options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+        }
+        : { key: 'ReportSubmitError' },
       tabId,
     });
     actions.closeReportModal({ tabId });
+    if (reportContext) {
+      actions.exitMessageSelectMode({ tabId });
+    }
     return;
   }
 
   if (result.type === 'selectOption') {
     global = getGlobal();
-    const oldSections = selectTabState(global, tabId).reportModal?.sections;
-    const selectedOption = oldSections?.[oldSections.length - 1]?.options?.find((o) => o.option === option);
     const newSection = {
+      type: 'options',
       title: result.title,
       options: result.options,
-      subtitle: selectedOption?.text,
-    };
+      subtitle: reportTitle,
+    } satisfies ReportSection;
     global = updateTabState(global, {
+      selectedMessages: reportContext ? undefined : selectTabState(global, tabId).selectedMessages,
       reportModal: {
         chatId,
         messageIds,
         description,
         subject: 'message',
-        sections: oldSections ? [...oldSections, newSection] : [newSection],
+        sections: [...reportSections, newSection],
       },
     }, tabId);
     setGlobal(global);
@@ -883,33 +1693,43 @@ addActionHandler('reportMessages', async (global, actions, payload): Promise<voi
 
   if (result.type === 'comment') {
     global = getGlobal();
-    const oldSections = selectTabState(global, tabId).reportModal?.sections;
-    const selectedOption = oldSections?.[oldSections.length - 1]?.options?.find((o) => o.option === option);
     const newSection = {
+      type: 'comment',
       isOptional: result.isOptional,
       option: result.option,
-      title: selectedOption?.text,
-    };
+      title: reportTitle,
+    } satisfies ReportSection;
     global = updateTabState(global, {
+      selectedMessages: reportContext ? undefined : selectTabState(global, tabId).selectedMessages,
       reportModal: {
         chatId,
         messageIds,
         description,
         subject: 'message',
-        sections: oldSections ? [...oldSections, newSection] : [newSection],
+        sections: [...reportSections, newSection],
       },
     }, tabId);
     setGlobal(global);
   }
 });
 
+addActionHandler('stopTypingDraft', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId, randomId } = payload;
+  const draftId = selectStoppableTypingDraftId(global, chatId, threadId);
+  const peer = selectPeer(global, chatId);
+  if (!peer || draftId !== randomId) return;
+
+  actions.apiUpdate({ '@type': 'updateChatTypingDraftStopped', chatId, threadId, id: randomId });
+  await callApi('sendMessageAction', { peer, threadId, action: { type: 'stopDraft', randomId } });
+});
+
 addActionHandler('sendMessageAction', async (global, actions, payload): Promise<void> => {
-  const { action, chatId, threadId } = payload!;
+  const { action, chatId, threadId } = payload;
   if (global.connectionState !== 'connectionStateReady') return;
   if (selectIsChatWithSelf(global, chatId)) return;
 
   const chat = selectChat(global, chatId)!;
-  if (!chat) return;
+  if (!chat || chat.isMonoforum) return;
   const user = selectUser(global, chatId);
   if (user && (isUserBot(user) || isDeletedUser(user))) return;
 
@@ -930,7 +1750,9 @@ addActionHandler('reportChannelSpam', (global, actions, payload): ActionReturnTy
 });
 
 addActionHandler('markMessageListRead', (global, actions, payload): ActionReturnType => {
-  const { maxId, tabId = getCurrentTabId() } = payload!;
+  if (selectIsCurrentUserFrozen(global)) return undefined;
+  const { maxId, tabId = getCurrentTabId() } = payload;
+  if (isLocalMessageId(maxId)) return undefined;
 
   const currentMessageList = selectCurrentMessageList(global, tabId);
   if (!currentMessageList) {
@@ -958,17 +1780,13 @@ addActionHandler('markMessageListRead', (global, actions, payload): ActionReturn
     };
   }
 
+  const threadReadState = selectThreadReadState(global, chatId, threadId);
+  global = replaceThreadReadStateParam(global, chatId, threadId, 'hasUnreadMark', undefined);
+
   const viewportIds = selectViewportIds(global, chatId, threadId, tabId);
   const minId = selectFirstUnreadId(global, chatId, threadId);
 
-  if (threadId !== MAIN_THREAD_ID && !chat.isForum) {
-    global = updateThreadInfo(global, chatId, threadId, {
-      lastReadInboxMessageId: maxId,
-    });
-    return global;
-  }
-
-  if (!viewportIds || !minId || !chat.unreadCount) {
+  if (!viewportIds || !minId || !threadReadState?.unreadCount) {
     return global;
   }
 
@@ -977,65 +1795,74 @@ addActionHandler('markMessageListRead', (global, actions, payload): ActionReturn
     return global;
   }
 
-  const topic = selectTopic(global, chatId, threadId);
-  if (chat.isForum && topic) {
-    global = updateThreadInfo(global, chatId, threadId, {
-      lastReadInboxMessageId: maxId,
-    });
-    const newTopicUnreadCount = Math.max(0, topic.unreadCount - readCount);
-    if (newTopicUnreadCount === 0) {
-      global = updateChat(global, chatId, {
-        unreadCount: Math.max(0, chat.unreadCount - 1),
-      });
-    }
-    return updateTopic(global, chatId, Number(threadId), {
-      unreadCount: newTopicUnreadCount,
-    });
-  }
+  const newUnreadCount = Math.max(0, (threadReadState.unreadCount || 0) - readCount);
+  global = replaceThreadReadStateParam(global, chatId, threadId, 'unreadCount', newUnreadCount);
+  global = replaceThreadReadStateParam(global, chatId, threadId, 'lastReadInboxMessageId', maxId);
 
-  return updateChat(global, chatId, {
-    lastReadInboxMessageId: maxId,
-    unreadCount: Math.max(0, chat.unreadCount - readCount),
-  });
+  return global;
 });
 
-addActionHandler('markMessagesRead', (global, actions, payload): ActionReturnType => {
-  const { messageIds, tabId = getCurrentTabId(), shouldFetchUnreadReactions } = payload!;
+const pendingMediaReadIdsByChat = new Map<string, Set<number>>();
 
-  const chat = selectCurrentChat(global, tabId);
+addActionHandler('markMessagesRead', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageIds } = payload;
+  const chat = selectChat(global, chatId);
   if (!chat) {
     return;
   }
 
-  void callApi('markMessagesRead', { chat, messageIds })
-    .then(() => {
-      if (shouldFetchUnreadReactions) {
-        actions.fetchUnreadReactions({ chatId: chat.id });
-      }
-    });
+  const pendingIds = pendingMediaReadIdsByChat.get(chatId) || new Set<number>();
+  const unreadIds = messageIds.filter((id) => !pendingIds.has(id));
+  if (!unreadIds.length) return;
+
+  pendingMediaReadIdsByChat.set(chatId, pendingIds);
+  unreadIds.forEach((id) => pendingIds.add(id));
+  try {
+    await callApi('markMessagesRead', { chat, messageIds: unreadIds });
+  } finally {
+    unreadIds.forEach((id) => pendingIds.delete(id));
+    if (!pendingIds.size) pendingMediaReadIdsByChat.delete(chatId);
+  }
 });
 
 addActionHandler('loadWebPagePreview', async (global, actions, payload): Promise<void> => {
-  const { text, tabId = getCurrentTabId() } = payload;
+  const { chatId, threadId, text } = payload;
+  const tokenKey = `${chatId}_${threadId}`;
+  const token = Symbol('webPagePreview');
+  webPagePreviewTokens.set(tokenKey, token);
 
   const webPagePreview = await callApi('fetchWebPagePreview', { text });
+  if (webPagePreviewTokens.get(tokenKey) !== token) return;
+  webPagePreviewTokens.delete(tokenKey);
 
   global = getGlobal();
-  global = updateTabState(global, {
-    webPagePreview,
-  }, tabId);
+  global = replaceThreadLocalStateParam(global, chatId, threadId, 'webPagePreviewId', webPagePreview?.id);
   setGlobal(global);
+
+  if (!webPagePreview) return;
+
+  actions.apiUpdate({
+    '@type': 'updateWebPage',
+    webPage: webPagePreview,
+  });
+});
+
+addActionHandler('loadWebPage', async (global, actions, payload): Promise<void> => {
+  const { url, hash } = payload;
+  const webPage = await callApi('fetchWebPage', { url, hash });
+  if (!webPage) return;
+
+  actions.apiUpdate({
+    '@type': 'updateWebPage',
+    webPage,
+  });
 });
 
 addActionHandler('clearWebPagePreview', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
-  if (!selectTabState(global, tabId).webPagePreview) {
-    return undefined;
-  }
+  const { chatId, threadId } = payload;
+  webPagePreviewTokens.delete(`${chatId}_${threadId}`);
 
-  return updateTabState(global, {
-    webPagePreview: undefined,
-  }, tabId);
+  return replaceThreadLocalStateParam(global, chatId, threadId, 'webPagePreviewId', undefined);
 });
 
 addActionHandler('sendPollVote', (global, actions, payload): ActionReturnType => {
@@ -1045,6 +1872,112 @@ addActionHandler('sendPollVote', (global, actions, payload): ActionReturnType =>
   if (chat) {
     void callApi('sendPollVote', { chat, messageId, options });
   }
+});
+
+addActionHandler('appendPollAnswer', async (global, actions, payload): Promise<void> => {
+  const {
+    chatId, messageId, text,
+  } = payload;
+  const chat = selectChat(global, chatId);
+
+  if (!chat) {
+    return;
+  }
+
+  await callApi('appendPollAnswer', { chat, messageId, text });
+});
+
+addActionHandler('toggleTodoCompleted', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId, completedIds, incompletedIds } = payload;
+  const chat = selectChat(global, chatId);
+  const message = selectChatMessage(global, chatId, messageId);
+  const currentUserId = global.currentUserId;
+
+  const currentTodo = message?.content.todo;
+  if (!currentTodo || !currentUserId || !chat) {
+    return;
+  }
+
+  const currentCompletions = currentTodo.completions || [];
+  const currentCompletionIds = currentCompletions.map((c) => c.itemId);
+
+  const newCompletions = [...currentCompletions];
+  const now = getServerTime();
+
+  completedIds.forEach((itemId) => {
+    if (!currentCompletionIds.includes(itemId)) {
+      newCompletions.push({
+        itemId,
+        completedBy: currentUserId,
+        completedAt: now,
+      });
+    }
+  });
+
+  const finalCompletions = newCompletions.filter((c) => !incompletedIds.includes(c.itemId));
+
+  const newContent = {
+    ...message.content,
+    todo: {
+      ...currentTodo,
+      completions: finalCompletions,
+    },
+  };
+
+  const messageUpdate: Partial<ApiMessage> = {
+    ...message,
+    content: newContent,
+  };
+
+  global = updateWithLocalMedia(global, chatId, message.id, false, messageUpdate);
+  setGlobal(global);
+
+  callApi('toggleTodoCompleted', { chat, messageId: message.id, completedIds, incompletedIds });
+});
+addActionHandler('toggleRichMessageListItem', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, messageId, isScheduled, item, isChecked,
+  } = payload;
+  const chat = selectChat(global, chatId);
+  const message = isScheduled
+    ? selectScheduledMessage(global, chatId, messageId)
+    : selectChatMessage(global, chatId, messageId);
+  const richMessage = message?.content.richMessage;
+  if (!chat || !message || !richMessage || richMessage.isPart) return;
+
+  const blocks = checkRichListItem(richMessage.blocks, item, isChecked);
+  // Update locally first, as API updates are throttled and the next click must see this one
+  const messageUpdate = { content: { ...message.content, richMessage: { ...richMessage, blocks } } };
+  global = isScheduled
+    ? updateScheduledMessage(global, chatId, messageId, messageUpdate)
+    : updateChatMessage(global, chatId, messageId, messageUpdate);
+  setGlobal(global);
+
+  void callApi('editMessage', {
+    chat,
+    message,
+    text: '',
+    richMessage: { blocks, isRtl: richMessage.isRtl },
+    isAppliedLocally: true,
+  });
+});
+
+addActionHandler('appendTodoList', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, items, messageId,
+  } = payload;
+
+  const chat = selectChat(global, chatId);
+  const message = selectChatMessage(global, chatId, messageId);
+  if (!chat || !message) {
+    return;
+  }
+
+  callApi('appendTodoList', {
+    chat,
+    message,
+    items,
+  });
 });
 
 addActionHandler('cancelPollVote', (global, actions, payload): ActionReturnType => {
@@ -1083,17 +2016,17 @@ addActionHandler('loadPollOptionResults', async (global, actions, payload): Prom
 
   const tabState = selectTabState(global, tabId);
   const { pollResults } = tabState;
-  const { voters } = tabState.pollResults;
+  const { votesByOption } = pollResults;
+
+  const existingVotes = !shouldResetVoters && votesByOption?.[option] ? votesByOption[option] : [];
+  const newVotes = uniqueByField([...existingVotes, ...result.votes], 'peerId');
 
   global = updateTabState(global, {
     pollResults: {
       ...pollResults,
-      voters: {
-        ...voters,
-        [option]: unique([
-          ...(!shouldResetVoters && voters?.[option] ? voters[option] : []),
-          ...result.votes.map((vote) => vote.peerId),
-        ]),
+      votesByOption: {
+        ...votesByOption,
+        [option]: newVotes,
       },
       offsets: {
         ...(pollResults.offsets ? pollResults.offsets : {}),
@@ -1112,86 +2045,9 @@ addActionHandler('loadExtendedMedia', (global, actions, payload): ActionReturnTy
   }
 });
 
-addActionHandler('forwardMessages', (global, actions, payload): ActionReturnType => {
-  const {
-    isSilent, scheduledAt, tabId = getCurrentTabId(),
-  } = payload;
-
-  const {
-    fromChatId, messageIds, toChatId, withMyScore, noAuthors, noCaptions, toThreadId = MAIN_THREAD_ID,
-  } = selectTabState(global, tabId).forwardMessages;
-
-  const isCurrentUserPremium = selectIsCurrentUserPremium(global);
-  const isToMainThread = toThreadId === MAIN_THREAD_ID;
-
-  const fromChat = fromChatId ? selectChat(global, fromChatId) : undefined;
-  const toChat = toChatId ? selectChat(global, toChatId) : undefined;
-
-  const messages = fromChatId && messageIds
-    ? messageIds
-      .sort((a, b) => a - b)
-      .map((id) => selectChatMessage(global, fromChatId, id)).filter(Boolean)
-    : undefined;
-
-  if (!fromChat || !toChat || !messages || (toThreadId && !isToMainThread && !toChat.isForum)) {
-    return;
-  }
-
-  const sendAs = selectSendAs(global, toChatId!);
-  const draft = selectDraft(global, toChatId!, toThreadId || MAIN_THREAD_ID);
-  const lastMessageId = selectChatLastMessageId(global, toChat.id);
-
-  const [realMessages, serviceMessages] = partition(messages, (m) => !isServiceNotificationMessage(m));
-  if (realMessages.length) {
-    (async () => {
-      await rafPromise(); // Wait one frame for any previous `sendMessage` to be processed
-      callApi('forwardMessages', {
-        fromChat,
-        toChat,
-        toThreadId,
-        messages: realMessages,
-        isSilent,
-        scheduledAt,
-        sendAs,
-        withMyScore,
-        noAuthors,
-        noCaptions,
-        isCurrentUserPremium,
-        wasDrafted: Boolean(draft),
-        lastMessageId,
-      });
-    })();
-  }
-
-  serviceMessages
-    .forEach((message) => {
-      const { text, entities } = message.content.text || {};
-      const { sticker } = message.content;
-
-      const replyInfo = selectMessageReplyInfo(global, toChat.id, toThreadId);
-
-      void sendMessage(global, {
-        chat: toChat,
-        replyInfo,
-        text,
-        entities,
-        sticker,
-        isSilent,
-        scheduledAt,
-        sendAs,
-        lastMessageId,
-      });
-    });
-
-  global = getGlobal();
-  global = updateTabState(global, {
-    forwardMessages: {},
-    isShareMessageModalShown: false,
-  }, tabId);
-  setGlobal(global);
-});
-
 addActionHandler('loadScheduledHistory', async (global, actions, payload): Promise<void> => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const { chatId } = payload;
   const chat = selectChat(global, chatId);
   if (!chat) {
@@ -1210,27 +2066,23 @@ addActionHandler('loadScheduledHistory', async (global, actions, payload): Promi
 
   global = getGlobal();
   global = updateScheduledMessages(global, chat.id, byId);
-  global = replaceThreadParam(global, chat.id, MAIN_THREAD_ID, 'scheduledIds', ids);
-  if (chat?.isForum) {
-    const scheduledPerThread: Record<ThreadId, number[]> = {};
-    messages.forEach((message) => {
-      const threadId = selectThreadIdFromMessage(global, message);
-      const scheduledInThread = scheduledPerThread[threadId] || [];
-      scheduledInThread.push(message.id);
-      scheduledPerThread[threadId] = scheduledInThread;
-    });
 
-    Object.entries(scheduledPerThread).forEach(([threadId, scheduledIds]) => {
-      global = replaceThreadParam(global, chat.id, Number(threadId), 'scheduledIds', scheduledIds);
-    });
+  const idsByThreadId = groupMessageIdsByThreadId(global, chat.id, ids, true);
+  if (!ids.length) {
+    global = updatePeerFullInfo(global, chat.id, { hasScheduledMessages: false });
   }
+
+  Object.entries(idsByThreadId).forEach(([tId, newThreadScheduledIds]) => {
+    const threadId = tId as ThreadId;
+    global = replaceThreadLocalStateParam(global, chat.id, threadId, 'scheduledIds', newThreadScheduledIds);
+  });
   setGlobal(global);
 });
 
 addActionHandler('sendScheduledMessages', (global, actions, payload): ActionReturnType => {
   const {
     chatId, id,
-  } = payload!;
+  } = payload;
 
   const chat = selectChat(global, chatId);
 
@@ -1246,8 +2098,8 @@ addActionHandler('sendScheduledMessages', (global, actions, payload): ActionRetu
 
 addActionHandler('rescheduleMessage', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, messageId, scheduledAt,
-  } = payload!;
+    chatId, messageId, scheduledAt, scheduleRepeatPeriod,
+  } = payload;
 
   const chat = selectChat(global, chatId);
   const message = chat && selectScheduledMessage(global, chat.id, messageId);
@@ -1259,6 +2111,24 @@ addActionHandler('rescheduleMessage', (global, actions, payload): ActionReturnTy
     chat,
     message,
     scheduledAt,
+    scheduleRepeatPeriod,
+  });
+});
+
+addActionHandler('saveVoiceWaveform', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId, waveform } = payload;
+
+  const message = selectChatMessage(global, chatId, messageId);
+  const voice = message?.content.voice;
+  if (!voice || voice.waveform?.length) {
+    return undefined;
+  }
+
+  return updateChatMessage(global, chatId, messageId, {
+    content: {
+      ...message.content,
+      voice: { ...voice, waveform },
+    },
   });
 });
 
@@ -1289,7 +2159,7 @@ addActionHandler('transcribeAudio', async (global, actions, payload): Promise<vo
 addActionHandler('loadCustomEmojis', async (global, actions, payload): Promise<void> => {
   const { ids, ignoreCache } = payload;
   const newCustomEmojiIds = ignoreCache ? ids
-    : unique(ids.filter((documentId) => !global.customEmojis.byId[documentId]));
+    : unique(ids.filter((documentId) => !selectCustomEmoji(global, documentId)));
   const customEmoji = await callApi('fetchCustomEmoji', {
     documentId: newCustomEmojiIds,
   });
@@ -1308,6 +2178,205 @@ addActionHandler('loadCustomEmojis', async (global, actions, payload): Promise<v
   };
   setGlobal(global);
 });
+
+addActionHandler('forwardMessages', (global, actions, payload): ActionReturnType => {
+  const {
+    isSilent, scheduledAt, scheduleRepeatPeriod, tabId = getCurrentTabId(),
+  } = payload;
+  const { toChatId, toThreadId = MAIN_THREAD_ID } = selectTabState(global, tabId).forwardMessages;
+  const toChat = toChatId ? selectChat(global, toChatId) : undefined;
+  if (!toChat) return;
+
+  // `sendMessage` advances the gradient for forwards-with-comment, which go through it instead
+  if (!scheduledAt) {
+    actions.animateMessageSending({ chatId: toChat.id, threadId: toThreadId, tabId });
+  }
+
+  executeForwardMessages(global, { chat: toChat, isSilent, scheduledAt, scheduleRepeatPeriod }, tabId);
+});
+
+async function executeForwardMessages(global: GlobalState, sendParams: SendMessageParams, tabId: number) {
+  const { forwardMessages } = selectTabState(global, tabId);
+  const {
+    fromChatId, messageIds, toChatId, withMyScore, noAuthors, noCaptions, toThreadId = MAIN_THREAD_ID,
+  } = forwardMessages;
+  const { messagePriceInStars, isSilent, scheduledAt, scheduleRepeatPeriod, effectId, attachments } = sendParams;
+  const isForwardOnly = !sendParams.text && !sendParams.richMessage && !attachments?.length;
+  const forwardEffectId = isForwardOnly ? effectId : undefined;
+
+  const isCurrentUserPremium = selectIsCurrentUserPremium(global);
+  const isToMainThread = toThreadId === MAIN_THREAD_ID;
+
+  const fromChat = fromChatId ? selectChat(global, fromChatId) : undefined;
+  const toChat = toChatId ? selectChat(global, toChatId) : undefined;
+
+  const messages = fromChatId && messageIds
+    ? messageIds
+      .sort((a, b) => a - b)
+      .map((id) => selectChatMessageOrEphemeral(global, fromChatId, id)).filter(Boolean)
+    : undefined;
+
+  if (!fromChat || !toChat || !messages || (toThreadId && !isToMainThread && !toChat.isForum)) {
+    return undefined;
+  }
+
+  const privateForwardName = selectUserFullInfo(global, fromChat.id)?.privateForwardName;
+  const sendAs = selectSendAs(global, toChatId!);
+  const draft = selectDraft(global, toChatId!, toThreadId || MAIN_THREAD_ID);
+  const lastMessageId = selectChatLastMessageId(global, toChat.id);
+  const localMessages: SendMessageParams[] = [];
+
+  const [realMessages, serviceMessages] = partition(messages, (m) => !isServiceNotificationMessage(m));
+  const forwardableRealMessages = realMessages.filter((message) => selectCanForwardMessage(global, message));
+  const [ephemeralMessages, regularMessages] = partition(forwardableRealMessages, (message) => message.isEphemeral);
+  for (const messagesToForward of [regularMessages, ephemeralMessages]) {
+    if (!messagesToForward.length) continue;
+
+    const messageSlices = global.config?.maxForwardedCount
+      ? splitMessagesForForwarding(messagesToForward, global.config.maxForwardedCount)
+      : [messagesToForward];
+    for (const slice of messageSlices) {
+      const forwardParams: ForwardMessagesParams = {
+        fromChat,
+        toChat,
+        toThreadId,
+        messages: slice,
+        isSilent,
+        scheduledAt,
+        scheduleRepeatPeriod,
+        sendAs,
+        withMyScore,
+        // A widget always shows which bot it is from: the server keeps its forward header (widget-sandbox sdk-v1 §5.11)
+        noAuthors: noAuthors && !slice.some((message) => message.content.widget),
+        noCaptions,
+        privateForwardName,
+        isCurrentUserPremium,
+        wasDrafted: Boolean(draft),
+        lastMessageId,
+        messagePriceInStars,
+        effectId: forwardEffectId,
+      };
+
+      if (!messagePriceInStars) {
+        callApi('forwardMessages', forwardParams);
+      } else {
+        const forwardedLocalMessagesSlice = await callApi('forwardMessagesLocal', forwardParams);
+        localMessages.push({
+          ...sendParams,
+          forwardParams: { ...forwardParams, forwardedLocalMessagesSlice },
+          forwardedLocalMessagesSlice,
+        });
+      }
+    }
+  }
+
+  for (const message of serviceMessages) {
+    const { text, entities } = message.content.text || {};
+    const { sticker } = message.content;
+
+    const replyInfo = selectMessageReplyInfo(global, toChat.id, toThreadId);
+
+    const params: SendMessageParams = {
+      chat: toChat,
+      replyInfo,
+      text,
+      entities,
+      sticker,
+      isSilent,
+      scheduledAt,
+      scheduleRepeatPeriod,
+      sendAs,
+      lastMessageId,
+      messagePriceInStars,
+    };
+
+    await sendMessageOrReduceLocal(global, params, localMessages);
+  }
+
+  global = getGlobal();
+  if (selectTabState(global, tabId).forwardMessages === forwardMessages) {
+    global = updateTabState(global, {
+      forwardMessages: {},
+      isShareMessageModalShown: false,
+    }, tabId);
+    setGlobal(global);
+  }
+  return localMessages;
+}
+
+function cleanupExpiredMessagesForChat(
+  actions: RequiredGlobalActions,
+  chatId: string,
+  messageIds?: number[],
+) {
+  const global = getGlobal();
+  const byId = selectChatMessages(global, chatId);
+  if (!byId) return;
+
+  const serverTime = getServerTime();
+  const messages = messageIds
+    ? messageIds.map((id) => byId[id]).filter(Boolean)
+    : Object.values(byId);
+
+  const expiredIds: number[] = [];
+  let closestExpiresAt: number | undefined;
+
+  messages.forEach((message) => {
+    if (!message.ttlPeriod) return;
+
+    const expiresAt = message.date + message.ttlPeriod;
+    if (expiresAt <= serverTime) {
+      expiredIds.push(message.id);
+    } else if (!closestExpiresAt || expiresAt < closestExpiresAt) {
+      closestExpiresAt = expiresAt;
+    }
+  });
+
+  if (expiredIds.length) {
+    deleteMessages(global, chatId, expiredIds, actions);
+  }
+
+  const current = ttlCleanupTimersByChatId.get(chatId);
+
+  if (messageIds) {
+    // Incremental pass: only tighten the timer, the scheduled full pass covers the rest
+    if (closestExpiresAt && (!current || closestExpiresAt < current.expiresAt)) {
+      scheduleTtlCleanup(actions, chatId, closestExpiresAt, serverTime);
+    }
+    return;
+  }
+
+  if (current) {
+    clearTimeout(current.timer);
+    ttlCleanupTimersByChatId.delete(chatId);
+  }
+
+  if (closestExpiresAt === undefined) return;
+
+  scheduleTtlCleanup(actions, chatId, closestExpiresAt, serverTime);
+}
+
+function scheduleTtlCleanup(
+  actions: RequiredGlobalActions,
+  chatId: string,
+  expiresAt: number,
+  serverTime: number,
+) {
+  const current = ttlCleanupTimersByChatId.get(chatId);
+  if (current) {
+    clearTimeout(current.timer);
+  }
+
+  const delay = Math.min(
+    (expiresAt - serverTime) * SECOND_IN_MS + TTL_CLEANUP_DELAY_BUFFER,
+    TTL_CLEANUP_MAX_DELAY,
+  );
+  const timer = window.setTimeout(() => {
+    ttlCleanupTimersByChatId.delete(chatId);
+    actions.cleanupExpiredTtlMessages({ chatId });
+  }, delay);
+  ttlCleanupTimersByChatId.set(chatId, { timer, expiresAt });
+}
 
 async function loadViewportMessages<T extends GlobalState>(
   global: T,
@@ -1364,14 +2433,18 @@ async function loadViewportMessages<T extends GlobalState>(
   }
 
   const {
-    messages, count,
+    messages, count, topics,
   } = result;
 
   global = getGlobal();
 
+  const localTypingDrafts = selectThreadLocalStateParam(global, chatId, threadId, 'typingDraftIdByRandomId');
+  const typingDraftMessages = localTypingDrafts ? Object.values(localTypingDrafts)
+    .map((id) => selectChatMessage(global, chatId, id))
+    .filter(Boolean) : [];
   const localMessages = chatId === SERVICE_NOTIFICATIONS_USER_ID
     ? global.serviceNotifications.filter(({ isDeleted }) => !isDeleted).map(({ message }) => message)
-    : [];
+    : typingDraftMessages;
   const allMessages = ([] as ApiMessage[]).concat(messages, localMessages);
   const byId = buildCollectionByKey(allMessages, 'id');
   const ids = Object.keys(byId).map(Number);
@@ -1379,7 +2452,16 @@ async function loadViewportMessages<T extends GlobalState>(
   if (threadId !== MAIN_THREAD_ID && !getIsSavedDialog(chatId, threadId, global.currentUserId)) {
     const threadFirstMessageId = selectFirstMessageId(global, chatId, threadId);
     if ((!ids[0] || threadFirstMessageId === ids[0]) && threadFirstMessageId !== threadId) {
-      ids.unshift(Number(threadId));
+      const threadTopMessage = selectChatMessage(global, chatId, Number(threadId));
+      const groupedIds = threadTopMessage?.groupedId
+        ? selectMessageIdsByGroupId(global, chatId, threadTopMessage.groupedId)
+        : undefined;
+
+      if (groupedIds && groupedIds.length > 1) {
+        ids.unshift(...groupedIds);
+      } else {
+        ids.unshift(Number(threadId));
+      }
     }
   }
 
@@ -1404,47 +2486,22 @@ async function loadViewportMessages<T extends GlobalState>(
     const historyIds = isOutlying && outlyingList ? outlyingList : listedIds;
     if (historyIds) {
       const { newViewportIds } = getViewportSlice(historyIds, offsetId, direction);
-      global = safeReplaceViewportIds(global, chatId, threadId, newViewportIds!, tabId);
+      global = safeReplaceViewportIds(global, chatId, threadId, newViewportIds, tabId);
     }
   }
 
-  if (count) {
-    global = updateThreadInfo(global, chat.id, threadId, {
-      messagesCount: count,
-    });
+  if (count !== undefined) {
+    global = updateThreadInfoMessagesCount(global, chat.id, threadId, count);
   }
+
+  topics.forEach((topicState) => {
+    global = updateTopicWithState(global, chat.id, topicState);
+  });
 
   setGlobal(global);
   onLoaded?.();
-}
 
-async function loadMessage<T extends GlobalState>(
-  global: T, chat: ApiChat, messageId: number, replyOriginForId?: number,
-) {
-  const result = await callApi('fetchMessage', { chat, messageId });
-  if (!result) {
-    return undefined;
-  }
-
-  if (result === MESSAGE_DELETED) {
-    if (replyOriginForId) {
-      global = getGlobal();
-      const replyMessage = selectChatMessage(global, chat.id, replyOriginForId);
-      global = updateChatMessage(global, chat.id, replyOriginForId, {
-        ...replyMessage,
-        replyInfo: undefined,
-      });
-      setGlobal(global);
-    }
-
-    return undefined;
-  }
-
-  global = getGlobal();
-  global = updateChatMessage(global, chat.id, messageId, result.message);
-  setGlobal(global);
-
-  return result.message;
+  getActions().cleanupExpiredTtlMessages({ chatId, messageIds: ids });
 }
 
 function findClosestIndex(sourceIds: number[], offsetId: number) {
@@ -1498,53 +2555,463 @@ function getViewportSlice(
   return { newViewportIds, areSomeLocal, areAllLocal };
 }
 
-async function sendMessage<T extends GlobalState>(global: T, params: {
-  chat: ApiChat;
-  text?: string;
-  entities?: ApiMessageEntity[];
-  replyInfo?: ApiInputReplyInfo;
-  attachment?: ApiAttachment;
-  sticker?: ApiSticker;
-  story?: ApiStory | ApiStorySkipped;
-  gif?: ApiVideo;
-  poll?: ApiNewPoll;
-  isSilent?: boolean;
-  scheduledAt?: number;
-  sendAs?: ApiPeer;
-  groupedId?: string;
-  wasDrafted?: boolean;
-  lastMessageId?: number;
-  isInvertedMedia?: true;
-  effectId?: string;
-  webPageMediaSize?: WebPageMediaSize;
-}) {
-  let currentMessageKey: MessageKey | undefined;
-  const progressCallback = params.attachment ? (progress: number, messageKey: MessageKey) => {
-    if (!uploadProgressCallbacks.has(messageKey)) {
-      currentMessageKey = messageKey;
-      uploadProgressCallbacks.set(messageKey, progressCallback!);
+export async function getPeerStarsForMessage<T extends GlobalState>(
+  global: T,
+  peerId: string,
+): Promise<number | undefined> {
+  if (!selectIsPeerPaidMessagesStarsUnknown(global, peerId)) {
+    return selectPeerPaidMessagesStars(global, peerId);
+  }
+
+  return callApi('fetchPaidMessagesStarsAmount', selectUser(global, peerId)!);
+}
+
+export function getStarsToPay(peerStars: number | undefined, confirmedStars = 0) {
+  return Math.min(peerStars || 0, confirmedStars) || undefined;
+}
+
+export function handlePaidMessageSendError<T extends GlobalState>(
+  global: T, actions: RequiredGlobalActions, chatId: string, error: string,
+) {
+  if (!error.startsWith('ALLOW_PAYMENT_REQUIRED_') || chatIdsWithPriceRefresh.has(chatId)) return;
+
+  chatIdsWithPriceRefresh.add(chatId);
+  onTickEnd(() => chatIdsWithPriceRefresh.delete(chatId));
+
+  if (isUserId(chatId)) {
+    actions.loadFullUser({ userId: chatId });
+  } else {
+    actions.loadFullChat({ chatId, force: true });
+  }
+  Object.values(global.byTabId).forEach(({ id: tabId }) => {
+    actions.showNotification({
+      localId: PAID_MESSAGE_PRICE_CHANGED_LOCAL_ID,
+      message: { key: 'PaidMessagePriceChanged' },
+      tabId,
+    });
+  });
+}
+
+async function sendMessageOrReduceLocal<T extends GlobalState>(
+  global: T,
+  sendParams: SendMessageParams,
+  localMessages: SendMessageParams[],
+) {
+  if (!sendParams.messagePriceInStars) {
+    sendMessage(global, sendParams);
+  } else {
+    const message = sendParams.localMessage || await callApi('sendMessageLocal', sendParams);
+    if (message) {
+      localMessages.push({
+        ...sendParams,
+        localMessage: message,
+      });
+    }
+  }
+}
+
+async function sendWithVideoProcessing<T extends GlobalState>(
+  global: T,
+  sends: SendMessageParams[],
+  localMessages: SendMessageParams[],
+  tabId: number,
+) {
+  if (!sends.some(({ attachment }) => attachment?.videoProcessing)) {
+    for (const sendParams of sends) {
+      await sendMessageOrReduceLocal(global, sendParams, localMessages);
+    }
+    return;
+  }
+
+  const withLocalMessages: SendMessageParams[] = [];
+  for (const sendParams of sends) {
+    const localMessage = await callApi('sendMessageLocal', sendParams);
+    if (localMessage) withLocalMessages.push({ ...sendParams, localMessage });
+  }
+
+  withLocalMessages.forEach(({ attachment, localMessage }) => {
+    if (!attachment?.videoProcessing) return;
+    setUploadProgress(getMessageKey(localMessage!), 0);
+  });
+
+  let pendingGroup: SendMessageParams[] = [];
+  // A dropped item's caption moves to the next surviving singleton or to the last item of the next album
+  let orphanSend: SendMessageParams | undefined;
+  const dropSend = (sendParams: SendMessageParams) => {
+    clearProcessedVideoProgress(getMessageKey(sendParams.localMessage!));
+    if (sendParams.text && sendParams.attachment) orphanSend = sendParams;
+  };
+  const takeOrphanCaption = (sendParams: SendMessageParams): SendMessageParams => {
+    if (!orphanSend) return sendParams;
+
+    const { text, entities, localMessage: orphanMessage } = orphanSend;
+    if (hasLocalMessage(orphanSend)) updateLocalMessageContent(orphanMessage!, omit(orphanMessage!.content, ['text']));
+    orphanSend = undefined;
+    const { localMessage } = sendParams;
+    const content = { ...localMessage!.content, text: orphanMessage!.content.text };
+    return { ...sendParams, text, entities, localMessage: updateLocalMessageContent(localMessage!, content) };
+  };
+  const flushPendingGroup = async () => {
+    const group = pendingGroup.filter((sendParams) => {
+      if (hasLocalMessage(sendParams)) return true;
+      dropSend(sendParams);
+      return false;
+    });
+    pendingGroup = [];
+
+    const lastIndex = group.length - 1;
+    if (lastIndex >= 0) group[lastIndex] = takeOrphanCaption(group[lastIndex]);
+    if (group.length === 1) group[0] = { ...group[0], groupedId: undefined };
+
+    for (const sendParams of group) {
+      await sendMessageOrReduceLocal(global, sendParams, localMessages);
+    }
+  };
+
+  for (const sendParams of withLocalMessages) {
+    if (pendingGroup.length && pendingGroup[0].groupedId !== sendParams.groupedId) {
+      await flushPendingGroup();
     }
 
-    global = getGlobal();
-    global = updateUploadByMessageKey(global, messageKey, progress);
-    setGlobal(global);
-  } : undefined;
+    let prepared: SendMessageParams | undefined = hasLocalMessage(sendParams) ? sendParams : undefined;
+    if (prepared && sendParams.attachment?.videoProcessing) {
+      try {
+        prepared = await processVideoSend(sendParams);
+      } catch {
+        prepared = undefined;
+        const { chatId, id, isScheduled } = sendParams.localMessage!;
+        getActions().apiUpdate({
+          '@type': isScheduled ? 'updateScheduledMessageSendFailed' : 'updateMessageSendFailed',
+          chatId,
+          localId: id,
+          error: VIDEO_PROCESSING_FAILED_ERROR,
+        });
+        getActions().showNotification({ message: { key: 'VideoProcessingFailed' }, tabId });
+      }
+    }
+    if (!prepared || !hasLocalMessage(prepared)) {
+      dropSend(sendParams);
+      continue;
+    }
 
+    if (prepared.groupedId) {
+      pendingGroup.push(prepared);
+    } else {
+      await sendMessageOrReduceLocal(global, takeOrphanCaption(prepared), localMessages);
+    }
+  }
+
+  await flushPendingGroup();
+}
+
+function hasLocalMessage({ localMessage }: SendMessageParams) {
+  return getIsMessageAlive(localMessage!);
+}
+
+function getIsMessageAlive({ chatId, id, isScheduled }: ApiMessage) {
+  const global = getGlobal();
+  const message = isScheduled
+    ? selectScheduledMessage(global, chatId, id) : selectChatMessageOrEphemeral(global, chatId, id);
+  return Boolean(message && !message.isDeleting);
+}
+
+function clearProcessedVideoProgress(messageKey: MessageKey) {
+  processedVideoMessageKeys.delete(messageKey);
+  setUploadProgress(messageKey, undefined);
+}
+
+async function processVideoSend(sendParams: SendMessageParams) {
+  const { attachment, localMessage } = sendParams;
+  const processedAttachment = await processMessageVideo(localMessage!, attachment!);
+  if (!processedAttachment) return undefined;
+
+  return {
+    ...sendParams,
+    attachment: processedAttachment,
+    localMessage: updateLocalMessageContent(localMessage!, buildProcessedContent(localMessage!, processedAttachment)),
+  };
+}
+
+function buildProcessedContent(localMessage: ApiMessage, processedAttachment: ApiAttachment): MediaContent {
+  const { video, ...media } = buildUploadingMedia(processedAttachment);
+
+  return {
+    ...omit(localMessage.content, ['photo', 'document']),
+    ...media,
+    video: video ? { ...video, previewBlobUrl: processedAttachment.previewBlobUrl } : undefined,
+  };
+}
+
+async function processMessageVideo(message: ApiMessage, attachment: ApiAttachment) {
+  const messageKey = getMessageKey(message);
+  let processedAttachment: ApiAttachment | undefined;
+
+  try {
+    processedAttachment = await processVideoAttachment(messageKey, attachment, (progress) => (
+      setUploadProgress(messageKey, progress * VIDEO_PROCESSING_PROGRESS_SHARE)
+    ));
+    if (processedAttachment && !getIsMessageAlive(message)) {
+      revokeAttachmentUrls(processedAttachment, [attachment]);
+      processedAttachment = undefined;
+    }
+    return processedAttachment;
+  } finally {
+    if (processedAttachment) processedVideoMessageKeys.add(messageKey);
+    setUploadProgress(messageKey, processedAttachment ? VIDEO_PROCESSING_PROGRESS_SHARE : undefined);
+  }
+}
+
+function updateLocalMessageContent(localMessage: ApiMessage, content: MediaContent): ApiMessage {
+  getActions().apiUpdate({
+    '@type': localMessage.isScheduled ? 'updateScheduledMessage' : 'updateMessage',
+    chatId: localMessage.chatId,
+    id: localMessage.id,
+    message: { content },
+    isFull: false,
+  });
+
+  return { ...localMessage, content };
+}
+
+function setUploadProgress(messageKey: MessageKey, progress: number | undefined) {
+  let global = getGlobal();
+  global = updateUploadByMessageKey(global, messageKey, progress);
+  setGlobal(global);
+}
+
+async function sendMessage<T extends GlobalState>(global: T, params: SendMessageParams) {
   // @optimization
   if (params.replyInfo || IS_IOS) {
     await rafPromise();
   }
 
-  await callApi('sendMessage', params, progressCallback);
+  await sendWithUploadProgress(global, Boolean(params.attachment), (progressCallback) => (
+    callApi('sendMessage', params, progressCallback)
+  ), params.localMessage);
+}
 
-  if (progressCallback && currentMessageKey) {
-    global = getGlobal();
-    global = updateUploadByMessageKey(global, currentMessageKey, undefined);
-    setGlobal(global);
+export async function sendEphemeralMessages<T extends GlobalState>(
+  global: T,
+  {
+    chat,
+    receiver,
+    text,
+    entities,
+    richMessage,
+    replyInfo,
+    attachments,
+    sticker,
+    gif,
+    topMsgId,
+    tabId,
+  }: SendEphemeralMessagesParams,
+) {
+  if (sticker || gif || !attachments?.length) {
+    await callApi('sendEphemeralMessage', {
+      chat,
+      receiver,
+      text,
+      entities,
+      richMessage,
+      replyInfo,
+      sticker,
+      gif,
+      topMsgId,
+    });
+    return;
+  }
 
-    uploadProgressCallbacks.delete(currentMessageKey);
+  let hasSentCaption = false;
+  let captionPlaceholder: ApiMessage | undefined;
+  for (const attachment of attachments) {
+    if (captionPlaceholder) {
+      removeEphemeralCaption(captionPlaceholder);
+      captionPlaceholder = undefined;
+    }
+
+    const sendParams = {
+      chat,
+      receiver,
+      text: hasSentCaption ? undefined : text,
+      entities: hasSentCaption ? undefined : entities,
+      richMessage: hasSentCaption ? undefined : richMessage,
+      replyInfo,
+      attachment,
+      topMsgId,
+    };
+    let localMessage: ApiMessage | undefined;
+    let preparedAttachment: ApiAttachment | undefined = attachment;
+    if (attachment.videoProcessing) {
+      localMessage = await callApi('sendEphemeralMessageLocal', sendParams);
+      if (!localMessage) continue;
+
+      // A failed or cancelled item keeps its placeholder, and the caption moves to the next item
+      preparedAttachment = await processEphemeralVideo(localMessage, attachment, tabId);
+      if (!preparedAttachment) {
+        if (sendParams.text || sendParams.richMessage) captionPlaceholder = localMessage;
+        continue;
+      }
+
+      localMessage = { ...localMessage, content: buildProcessedContent(localMessage, preparedAttachment) };
+      getActions().apiUpdate({ '@type': 'updateEphemeralMessage', message: localMessage });
+    }
+
+    const result = await sendWithUploadProgress(global, true, (progressCallback) => (
+      callApi('sendEphemeralMessage', { ...sendParams, attachment: preparedAttachment, localMessage }, progressCallback)
+    ), localMessage);
+    if (!result) return;
+    hasSentCaption = true;
   }
 }
+
+async function processEphemeralVideo(localMessage: ApiMessage, attachment: ApiAttachment, tabId?: number) {
+  setUploadProgress(getMessageKey(localMessage), 0);
+
+  try {
+    return await processMessageVideo(localMessage, attachment);
+  } catch {
+    getActions().apiUpdate({
+      '@type': 'updateEphemeralMessage',
+      message: { ...localMessage, sendingState: 'messageSendingStateFailed' },
+    });
+    getActions().showNotification({ message: { key: 'VideoProcessingFailed' }, tabId });
+    return undefined;
+  }
+}
+
+function removeEphemeralCaption({ chatId, id }: ApiMessage) {
+  const global = getGlobal();
+  const message = selectEphemeralMessage(global, chatId, id);
+  if (!message) return;
+
+  getActions().apiUpdate({
+    '@type': 'updateEphemeralMessage',
+    message: { ...message, content: omit(message.content, ['text', 'richMessage']) },
+  });
+}
+
+async function sendWithUploadProgress<T extends GlobalState, TResult>(
+  global: T,
+  hasAttachment: boolean,
+  send: (progressCallback?: ApiOnProgress) => Promise<TResult>,
+  message?: ApiMessage,
+) {
+  if (!hasAttachment) return send();
+
+  let currentMessageKey = message && getMessageKey(message);
+  const startProgress = currentMessageKey && processedVideoMessageKeys.delete(currentMessageKey)
+    ? VIDEO_PROCESSING_PROGRESS_SHARE : 0;
+  const progressCallback: ApiOnProgress = (progress, messageKey: MessageKey) => {
+    if (!currentMessageKey) {
+      currentMessageKey = messageKey;
+      uploadProgressCallbacks.set(messageKey, progressCallback);
+    }
+
+    global = getGlobal();
+    global = updateUploadByMessageKey(global, messageKey, startProgress + (1 - startProgress) * progress);
+    setGlobal(global);
+  };
+  if (currentMessageKey) uploadProgressCallbacks.set(currentMessageKey, progressCallback);
+
+  try {
+    return await send(progressCallback);
+  } finally {
+    if (currentMessageKey) {
+      global = getGlobal();
+      global = updateUploadByMessageKey(global, currentMessageKey, undefined);
+      setGlobal(global);
+
+      if (uploadProgressCallbacks.get(currentMessageKey) === progressCallback) {
+        uploadProgressCallbacks.delete(currentMessageKey);
+      }
+    }
+  }
+}
+
+function cancelMessageUpload(message: ApiMessage) {
+  const progressCallback = uploadProgressCallbacks.get(getMessageKey(message));
+  if (progressCallback) cancelApiProgress(progressCallback);
+}
+
+function sendMessagesWithNotification(allSendParams: SendMessageParams[]) {
+  if (!allSendParams[0]?.chat) return;
+  const starsForOneMessage = allSendParams[0].messagePriceInStars;
+  const sendParams = allSendParams.filter((params) => {
+    if (!params.localMessage || hasLocalMessage(params)) return true;
+    clearProcessedVideoProgress(getMessageKey(params.localMessage));
+    return false;
+  });
+  if (!sendParams.length) return;
+  if (!starsForOneMessage) {
+    getActions().sendMessages({ sendParams });
+    return;
+  }
+  const messageIdsForUndo = sendParams.reduce((ids, params) => {
+    if (params.localMessage?.id) {
+      ids.push(params.localMessage.id);
+    } else if (params.forwardedLocalMessagesSlice?.localMessages) {
+      const forwardedIds = Object.values(params.forwardedLocalMessagesSlice.localMessages)
+        .map((forwardedMessage) => forwardedMessage.id)
+        .filter(Boolean);
+      ids.push(...forwardedIds);
+    }
+    return ids;
+  }, [] as number[]);
+
+  const localForwards = sendParams[0]?.forwardedLocalMessagesSlice?.localMessages;
+  const firstMessage = sendParams[0]?.localMessage
+    || (localForwards && Object.values(localForwards)[0]);
+  if (!firstMessage) return;
+
+  const messagesCount = messageIdsForUndo.length;
+
+  const firstSendParam = sendParams[0];
+  let storySendMessage: RegularLangFnParameters | undefined;
+  if (sendParams.length === 1 && firstSendParam.isStoryReply) {
+    const { gif, sticker, isReaction } = firstSendParam;
+
+    if (gif) {
+      storySendMessage = { key: 'MessageSentPaidToastTitle', variables: { count: 1 }, options: { pluralValue: 1 } };
+    } else if (sticker) {
+      storySendMessage = { key: 'StoryTooltipStickerSent' };
+    } else if (isReaction) {
+      storySendMessage = { key: 'StoryTooltipReactionSent' };
+    }
+  }
+
+  const titleKey: RegularLangFnParameters = storySendMessage || {
+    key: 'MessageSentPaidToastTitle',
+    variables: { count: messagesCount },
+    options: { pluralValue: messagesCount },
+  };
+
+  getActions().sendMessages({ sendParams });
+
+  getActions().showNotification({
+    localId: getMessageKey(firstMessage),
+    title: titleKey,
+    message: {
+      key: 'MessageSentPaidToastText',
+      variables: { amount: formatStarsAsText(getTranslationFn(), starsForOneMessage * messagesCount) },
+    },
+    icon: 'star',
+    shouldUseCustomIcon: true,
+    type: 'paidMessage',
+  });
+}
+
+addActionHandler('sendMessages', async (global, actions, payload): Promise<void> => {
+  const { sendParams } = payload;
+  await Promise.all(sendParams.map(async (params) => {
+    if (params.forwardedLocalMessagesSlice && params.forwardParams) {
+      await rafPromise();
+      await callApi('forwardApiMessages', params.forwardParams);
+    } else {
+      await sendMessage(global, params);
+    }
+  }));
+  if (sendParams.length > 0 && sendParams[0].messagePriceInStars) actions.loadStarStatus();
+});
 
 addActionHandler('loadPinnedMessages', async (global, actions, payload): Promise<void> => {
   const { chatId, threadId } = payload;
@@ -1620,61 +3087,76 @@ addActionHandler('loadSendAs', async (global, actions, payload): Promise<void> =
   }
 
   global = getGlobal();
-  global = updateChat(global, chatId, { sendAsPeerIds: result.sendAs });
+  global = updateChat(global, chatId, { sendAsPeerIds: result });
   setGlobal(global);
 });
 
-addActionHandler('loadSponsoredMessages', async (global, actions, payload): Promise<void> => {
+addActionHandler('loadSendPaidReactionsAs', async (global, actions, payload): Promise<void> => {
   const { chatId } = payload;
   const chat = selectChat(global, chatId);
   if (!chat) {
     return;
   }
 
-  const result = await callApi('fetchSponsoredMessages', { chat });
+  const result = await callApi('fetchSendAs', { chat, isForPaidReactions: true });
+  if (!result) {
+    global = getGlobal();
+    global = updateChat(global, chatId, {
+      sendPaidReactionsAsPeerIds: [],
+    });
+    setGlobal(global);
+
+    return;
+  }
+
+  global = getGlobal();
+  global = updateChat(global, chatId, { sendPaidReactionsAsPeerIds: result });
+  setGlobal(global);
+});
+
+addActionHandler('loadSponsoredMessages', async (global, actions, payload): Promise<void> => {
+  if (selectIsCurrentUserFrozen(global)) return;
+
+  const { peerId } = payload;
+  const peer = selectPeer(global, peerId);
+  if (!peer) {
+    return;
+  }
+
+  if (isApiPeerUser(peer) && selectIsChatBotNotStarted(global, peer.id)) {
+    return;
+  }
+
+  const result = await callApi('fetchSponsoredMessages', { peer });
   if (!result) {
     return;
   }
 
   global = getGlobal();
-  global = updateSponsoredMessage(global, chatId, result.messages[0]);
+  global = updateSponsoredMessage(global, peerId, result.messages[0]);
   setGlobal(global);
 });
 
-addActionHandler('viewSponsoredMessage', (global, actions, payload): ActionReturnType => {
-  const { chatId } = payload;
-  const chat = selectChat(global, chatId);
-  const message = selectSponsoredMessage(global, chatId);
-  if (!chat || !message) {
-    return;
-  }
+addActionHandler('viewSponsored', (global, actions, payload): ActionReturnType => {
+  const { randomId } = payload;
 
-  void callApi('viewSponsoredMessage', { chat, random: message.randomId });
+  void callApi('viewSponsoredMessage', { random: randomId });
 });
 
-addActionHandler('clickSponsoredMessage', (global, actions, payload): ActionReturnType => {
-  const { chatId, isMedia, isFullscreen } = payload;
-  const chat = selectChat(global, chatId);
-  const message = selectSponsoredMessage(global, chatId);
-  if (!chat || !message) {
-    return;
-  }
+addActionHandler('clickSponsored', (global, actions, payload): ActionReturnType => {
+  const { randomId, isMedia, isFullscreen } = payload;
 
   void callApi('clickSponsoredMessage', {
-    chat, random: message.randomId, isMedia, isFullscreen,
+    random: randomId, isMedia, isFullscreen,
   });
 });
 
-addActionHandler('reportSponsoredMessage', async (global, actions, payload): Promise<void> => {
+addActionHandler('reportSponsored', async (global, actions, payload): Promise<void> => {
   const {
-    chatId, randomId, option = '', tabId = getCurrentTabId(),
+    peerId, randomId, option = '', tabId = getCurrentTabId(),
   } = payload;
-  const chat = selectChat(global, chatId);
-  if (!chat) {
-    return;
-  }
 
-  const result = await callApi('reportSponsoredMessage', { chat, randomId, option });
+  const result = await callApi('reportSponsoredMessage', { randomId, option });
 
   if (!result) return;
 
@@ -1686,13 +3168,22 @@ addActionHandler('reportSponsoredMessage', async (global, actions, payload): Pro
 
   if (result.type === 'reported' || result.type === 'hidden') {
     actions.showNotification({
-      message: oldTranslate(result.type === 'reported' ? 'AdReported' : 'AdHidden'),
+      message: {
+        key: result.type === 'reported' ? 'AdReported' : 'AdHidden',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
       tabId,
     });
     actions.closeReportAdModal({ tabId });
 
     global = getGlobal();
-    global = deleteSponsoredMessage(global, chatId);
+    if (peerId) {
+      global = deleteSponsoredMessage(global, peerId);
+    } else {
+      global = updateGlobalSearch(global, {
+        sponsoredPeer: undefined,
+      }, tabId);
+    }
     setGlobal(global);
     return;
   }
@@ -1708,7 +3199,7 @@ addActionHandler('reportSponsoredMessage', async (global, actions, payload): Pro
     };
     global = updateTabState(global, {
       reportAdModal: {
-        chatId,
+        chatId: peerId,
         randomId,
         sections: oldSections ? [...oldSections, newSection] : [newSection],
       },
@@ -1717,7 +3208,7 @@ addActionHandler('reportSponsoredMessage', async (global, actions, payload): Pro
   }
 });
 
-addActionHandler('hideSponsoredMessages', async (global, actions, payload): Promise<void> => {
+addActionHandler('hideSponsored', async (global, actions, payload): Promise<void> => {
   const { tabId = getCurrentTabId() } = payload || {};
   const isCurrentUserPremium = selectIsCurrentUserPremium(global);
   if (!isCurrentUserPremium) {
@@ -1733,118 +3224,309 @@ addActionHandler('hideSponsoredMessages', async (global, actions, payload): Prom
   });
   setGlobal(global);
   actions.showNotification({
-    message: oldTranslate('AdHidden'),
+    message: {
+      key: 'AdHidden',
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
     tabId,
   });
 });
 
-addActionHandler('fetchUnreadMentions', async (global, actions, payload): Promise<void> => {
-  const { chatId, offsetId } = payload;
-  await fetchUnreadMentions(global, chatId, offsetId);
-});
+addActionHandler('loadUnreadMentions', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, offsetId } = payload;
 
-async function fetchUnreadMentions<T extends GlobalState>(global: T, chatId: string, offsetId?: number) {
   const chat = selectChat(global, chatId);
   if (!chat) return;
 
-  const result = await callApi('fetchUnreadMentions', { chat, offsetId });
+  const result = await callApi('fetchUnreadMentions', {
+    chat,
+    threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined,
+    offsetId,
+  });
 
   if (!result) return;
 
-  const { messages } = result;
-
-  const byId = buildCollectionByKey(messages, 'id');
-  const ids = Object.keys(byId).map(Number);
+  const { messages, topics, totalCount } = result;
 
   global = getGlobal();
-  global = addChatMessagesById(global, chat.id, byId);
-  global = addUnreadMentions(global, chatId, chat, ids);
+  global = updateUnreadCounters({
+    global,
+    chatId,
+    threadId,
+    messages,
+    topics,
+    totalCount,
+    unreadCountKey: 'unreadMentionsCount',
+  });
 
   setGlobal(global);
-}
-
-addActionHandler('markMentionsRead', (global, actions, payload): ActionReturnType => {
-  const { messageIds, tabId = getCurrentTabId() } = payload;
-
-  const chat = selectCurrentChat(global, tabId);
-  if (!chat) return;
-
-  global = removeUnreadMentions(global, chat.id, chat, messageIds, true);
-  setGlobal(global);
-
-  actions.markMessagesRead({ messageIds, tabId });
 });
 
-addActionHandler('focusNextMention', async (global, actions, payload): Promise<void> => {
-  const { tabId = getCurrentTabId() } = payload || {};
+addActionHandler('loadUnreadPollVotes', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, offsetId } = payload;
 
-  let chat = selectCurrentChat(global, tabId);
-
+  const chat = selectChat(global, chatId);
   if (!chat) return;
 
-  if (!chat.unreadMentions) {
-    await fetchUnreadMentions(global, chat.id);
-    global = getGlobal();
-    const previousChatId = chat.id;
-    chat = selectCurrentChat(global, tabId);
-    if (!chat?.unreadMentions || previousChatId !== chat.id) return;
+  const result = await callApi('fetchUnreadPollVotes', {
+    chat,
+    threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined,
+    offsetId,
+  });
+
+  if (!result) return;
+
+  const { messages, topics, totalCount } = result;
+
+  global = getGlobal();
+  global = updateUnreadCounters({
+    global,
+    chatId,
+    threadId,
+    messages,
+    topics,
+    totalCount,
+    unreadCountKey: 'unreadPollVotesCount',
+  });
+
+  setGlobal(global);
+});
+
+addActionHandler('approveSuggestedPost', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageId, scheduleDate, tabId = getCurrentTabId() } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+
+  const message = selectChatMessage(global, chatId, messageId);
+
+  const isAdmin = selectIsMonoforumAdmin(global, chatId);
+
+  const price = message?.suggestedPostInfo?.price;
+  if (!isAdmin && price?.amount) {
+    if (price.currency === STARS_CURRENCY_CODE) {
+      const currentBalance = global.stars?.balance?.amount || 0;
+      if (price.amount > currentBalance) {
+        actions.openStarsBalanceModal({
+          topup: {
+            balanceNeeded: price.amount,
+          },
+          tabId,
+        });
+        return;
+      }
+    } else {
+      const currentTonBalance = global.ton?.balance?.amount || 0n;
+      if (price.amount > currentTonBalance) {
+        actions.openStarsBalanceModal({
+          currency: TON_CURRENCY_CODE,
+          tabId,
+        });
+        return;
+      }
+    }
   }
 
-  actions.focusMessage({ chatId: chat.id, messageId: chat.unreadMentions[0], tabId });
-});
+  const result = await callApi('toggleSuggestedPostApproval', {
+    chat,
+    messageId,
+    reject: false,
+    scheduleDate,
+  });
 
-addActionHandler('readAllMentions', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
+  if (!result) return;
 
-  const chat = selectCurrentChat(global, tabId);
-  if (!chat) return undefined;
-
-  callApi('readAllMentions', { chat });
-
-  return updateChat(global, chat.id, {
-    unreadMentionsCount: undefined,
-    unreadMentions: undefined,
+  actions.showNotification({
+    message: { key: 'SuggestedPostApproved' },
+    tabId,
   });
 });
 
-addActionHandler('openUrl', (global, actions, payload): ActionReturnType => {
+addActionHandler('rejectSuggestedPost', async (global, actions, payload): Promise<void> => {
+  const { chatId, messageId, rejectComment, tabId = getCurrentTabId() } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+
+  const result = await callApi('toggleSuggestedPostApproval', {
+    chat,
+    messageId,
+    reject: true,
+    rejectComment,
+  });
+
+  if (!result) return;
+
+  actions.showNotification({
+    message: { key: 'SuggestedPostRejectedNotification' },
+    tabId,
+  });
+});
+
+addActionHandler('markMentionsRead', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageIds } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+
+  global = removeUnreadMentions({
+    global,
+    chatId,
+    ids: messageIds,
+  });
+  setGlobal(global);
+
+  actions.markMessagesRead({ chatId, messageIds });
+});
+
+addActionHandler('markPollVotesRead', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageIds } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+
+  global = removeUnreadPollVotes({
+    global,
+    chatId,
+    ids: messageIds,
+  });
+  setGlobal(global);
+
+  actions.markMessagesRead({ chatId, messageIds });
+});
+
+addActionHandler('focusNextMention', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, tabId = getCurrentTabId() } = payload;
+
+  let readState = selectThreadReadState(global, chatId, threadId);
+
+  if (!readState?.unreadMentions) {
+    await getPromiseActions().loadUnreadMentions({ chatId, threadId });
+
+    global = getGlobal();
+    readState = selectThreadReadState(global, chatId, threadId);
+    if (!readState?.unreadMentions) return;
+  }
+
+  actions.focusMessage({ chatId, messageId: readState.unreadMentions[0], tabId });
+});
+
+addActionHandler('focusNextPollVote', async (global, actions, payload): Promise<void> => {
+  const { chatId, threadId = MAIN_THREAD_ID, tabId = getCurrentTabId() } = payload;
+
+  let readState = selectThreadReadState(global, chatId, threadId);
+
+  if (!readState?.unreadPollVotes?.length) {
+    await getPromiseActions().loadUnreadPollVotes({ chatId, threadId });
+
+    global = getGlobal();
+    readState = selectThreadReadState(global, chatId, threadId);
+    if (!readState?.unreadPollVotes?.length) return;
+  }
+
+  actions.focusMessage({
+    chatId,
+    threadId,
+    messageId: readState.unreadPollVotes[0],
+    tabId,
+    scrollTargetPosition: 'end',
+  });
+});
+
+addActionHandler('readAllMentions', (global, actions, payload): ActionReturnType => {
+  const { chatId, threadId = MAIN_THREAD_ID } = payload;
+
+  const chat = selectChat(global, chatId);
+  if (!chat) return undefined;
+
+  callApi('readAllMentions', { chat, threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined });
+
+  global = updateThreadReadState(global, chatId, threadId, {
+    unreadMentionsCount: 0,
+    unreadMentions: undefined,
+  });
+  return global;
+});
+
+addActionHandler('readAllPollVotes', (global, actions, payload): ActionReturnType => {
+  const { chatId, threadId = MAIN_THREAD_ID } = payload;
+
+  const chat = selectChat(global, chatId);
+  if (!chat) return undefined;
+
+  callApi('readAllPollVotes', { chat, threadId: threadId !== MAIN_THREAD_ID ? threadId : undefined });
+
+  global = updateThreadReadState(global, chatId, threadId, {
+    unreadPollVotesCount: 0,
+    unreadPollVotes: undefined,
+  });
+  return global;
+});
+
+addActionHandler('openUrl', async (global, actions, payload): Promise<void> => {
   const {
-    url, shouldSkipModal, ignoreDeepLinks, tabId = getCurrentTabId(),
+    url, shouldSkipModal, ignoreDeepLinks, tryInstant, previewId, linkContext, tabId = getCurrentTabId(),
   } = payload;
-  const urlWithProtocol = ensureProtocol(url)!;
+  const urlWithProtocol = ensureProtocol(url);
+  const parsedUrl = new URL(urlWithProtocol);
 
   if (!ignoreDeepLinks && isDeepLink(urlWithProtocol)) {
+    // A transfer link hidden under other text is first shown to the user for confirmation, as in the native apps
+    if (!shouldSkipModal && isWalletTransferLink(urlWithProtocol)) {
+      actions.toggleSafeLinkModal({ url: urlWithProtocol, tabId });
+      return;
+    }
+
     actions.closeStoryViewer({ tabId });
     actions.closePaymentModal({ tabId });
 
-    actions.openTelegramLink({ url, tabId });
+    actions.openTelegramLink({ url, linkContext, tabId });
     return;
   }
 
-  const { appConfig, config } = global;
-  if (appConfig) {
-    const parsedUrl = new URL(urlWithProtocol);
-
-    if (config?.autologinToken && appConfig.autologinDomains.includes(parsedUrl.hostname)) {
-      parsedUrl.searchParams.set(AUTOLOGIN_TOKEN_KEY, config.autologinToken);
-      window.open(parsedUrl.href, '_blank', 'noopener');
+  if (tryInstant) {
+    const localWebPage = previewId ? selectWebPage(global, previewId) : undefined;
+    if (localWebPage?.webpageType === 'full' && localWebPage.cachedPage) {
+      actions.openBrowserTab({ tab: { type: 'instantView', webPageId: localWebPage.id }, tabId });
       return;
     }
 
-    if (appConfig.urlAuthDomains.includes(parsedUrl.hostname)) {
-      actions.closeStoryViewer({ tabId });
+    const webPage = await callApi('fetchWebPage', { url: urlWithProtocol });
+    if (webPage) {
+      actions.apiUpdate({
+        '@type': 'updateWebPage',
+        webPage,
+      });
+    }
 
-      actions.requestLinkUrlAuth({ url, tabId });
+    if (webPage?.webpageType === 'full' && webPage.cachedPage) {
+      actions.openBrowserTab({ tab: { type: 'instantView', webPageId: webPage.id }, tabId });
       return;
     }
   }
 
-  const shouldDisplayModal = !urlWithProtocol.match(RE_TELEGRAM_LINK) && !shouldSkipModal;
+  const { appConfig, config } = global;
+  if (
+    parsedUrl.protocol === 'https:'
+    && config?.autologinToken
+    && appConfig.autologinDomains.includes(parsedUrl.hostname)
+  ) {
+    parsedUrl.searchParams.set(AUTOLOGIN_TOKEN_KEY, config.autologinToken);
+    window.open(parsedUrl.href, '_blank', 'noopener');
+    return;
+  }
+
+  if (appConfig.urlAuthDomains.includes(parsedUrl.hostname)) {
+    actions.closeStoryViewer({ tabId });
+
+    actions.requestLinkUrlAuth({ url, tabId });
+    return;
+  }
+
+  const isWhitelisted = appConfig.whitelistedDomains.includes(parsedUrl.hostname);
+
+  const shouldDisplayModal = !urlWithProtocol.match(RE_TELEGRAM_LINK) && !shouldSkipModal && !isWhitelisted;
 
   if (shouldDisplayModal) {
     actions.toggleSafeLinkModal({ url: urlWithProtocol, tabId });
   } else {
-    window.open(urlWithProtocol, '_blank', 'noopener');
+    window.open(parsedUrl, '_blank', 'noopener');
   }
 });
 
@@ -1909,15 +3591,22 @@ addActionHandler('openChatOrTopicWithReplyInDraft', (global, actions, payload): 
     replyToMsgId: replyingInfo.messageId,
     replyToTopId: replyingInfo.toThreadId,
     replyToPeerId: currentChatId,
+    monoforumPeerId: replyingInfo.toThreadId,
     quoteText: replyingInfo.quoteText,
+    quoteRich: replyingInfo.quoteRich,
+    quoteOffset: replyingInfo.quoteOffset,
   } as ApiInputMessageReplyInfo;
 
   const currentReplyInfo = replyingInfo.messageId
     ? newReplyInfo : selectDraft(global, currentChatId, currentThreadId)?.replyInfo;
   if (!currentReplyInfo) return;
+  if (currentReplyInfo.type === 'ephemeral') return;
 
   if (!selectReplyCanBeSentToChat(global, toChatId, currentChatId, currentReplyInfo)) {
-    actions.showNotification({ message: oldTranslate('Chat.SendNotAllowedText'), tabId });
+    actions.showNotification({ message: {
+      key: 'ChatSendNotAllowedText',
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    }, tabId });
     return;
   }
 
@@ -1948,7 +3637,17 @@ addActionHandler('setForwardChatOrTopic', async (global, actions, payload): Prom
   if (isSelectForwardsContainVoiceMessages && user && !await checkIfVoiceMessagesAllowed(global, user, chatId)) {
     actions.showDialog({
       data: {
-        message: oldTranslate('VoiceMessagesRestrictedByPrivacy', getUserFullName(user)),
+        type: 'localized',
+        text: {
+          key: 'NoVoiceMessagesAllowed',
+          variables: {
+            user: getUserFullName(getTranslationFn(), user),
+          },
+          options: {
+            withNodes: true,
+            withMarkdown: true,
+          },
+        },
       },
       tabId,
     });
@@ -1976,7 +3675,7 @@ addActionHandler('setForwardChatOrTopic', async (global, actions, payload): Prom
 });
 
 addActionHandler('forwardToSavedMessages', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
+  const { scheduledAt, tabId = getCurrentTabId() } = payload || {};
   global = updateTabState(global, {
     forwardMessages: {
       ...selectTabState(global, tabId).forwardMessages,
@@ -1986,7 +3685,184 @@ addActionHandler('forwardToSavedMessages', (global, actions, payload): ActionRet
   setGlobal(global);
 
   actions.exitMessageSelectMode({ tabId });
-  actions.forwardMessages({ isSilent: true, tabId });
+  actions.forwardMessages({ isSilent: true, scheduledAt, tabId });
+});
+
+interface ForwardToChatOptions {
+  global: GlobalState;
+  fromChat: ApiChat;
+  toChat: ApiChat;
+  toThreadId?: ThreadId;
+  realMessages: ApiMessage[];
+  serviceMessages: ApiMessage[];
+  comment?: string;
+  withMyScore?: boolean;
+  noAuthors?: boolean;
+  noCaptions?: boolean;
+  isCurrentUserPremium: boolean;
+}
+
+function forwardMessagesToChat({
+  global,
+  fromChat,
+  toChat,
+  toThreadId = MAIN_THREAD_ID,
+  realMessages,
+  serviceMessages,
+  comment,
+  withMyScore,
+  noAuthors,
+  noCaptions,
+  isCurrentUserPremium,
+}: ForwardToChatOptions) {
+  const privateForwardName = selectUserFullInfo(global, fromChat.id)?.privateForwardName;
+  const sendAs = selectSendAs(global, toChat.id);
+  const threadInfo = toThreadId !== MAIN_THREAD_ID ? selectThreadInfo(global, toChat.id, toThreadId) : undefined;
+  const lastMessageId = toThreadId === MAIN_THREAD_ID
+    ? selectChatLastMessageId(global, toChat.id)
+    : threadInfo?.lastMessageId;
+  const messagePriceInStars = selectPeerPaidMessagesStars(global, toChat.id);
+  const targetMessageList = {
+    chatId: toChat.id,
+    threadId: toThreadId,
+    type: 'thread',
+  } as const;
+
+  if (comment) {
+    sendMessage(global, {
+      chat: toChat,
+      messageList: targetMessageList,
+      text: comment,
+      sendAs,
+      lastMessageId,
+      messagePriceInStars,
+    });
+  }
+
+  if (realMessages.length) {
+    const [ephemeralMessages, regularMessages] = partition(realMessages, (message) => message.isEphemeral);
+    const messageGroups = [regularMessages, ephemeralMessages].filter((messages) => messages.length);
+
+    for (const messagesToForward of messageGroups) {
+      const messageSlices = global.config?.maxForwardedCount
+        ? splitMessagesForForwarding(messagesToForward, global.config.maxForwardedCount)
+        : [messagesToForward];
+
+      for (const slice of messageSlices) {
+        const forwardParams: ForwardMessagesParams = {
+          fromChat,
+          toChat,
+          toThreadId,
+          messages: slice,
+          isSilent: true,
+          sendAs,
+          withMyScore,
+          noAuthors,
+          noCaptions,
+          privateForwardName,
+          isCurrentUserPremium,
+          wasDrafted: false,
+          lastMessageId,
+          messagePriceInStars,
+        };
+
+        callApi('forwardMessages', forwardParams);
+      }
+    }
+  }
+
+  for (const message of serviceMessages) {
+    const { text, entities } = message.content.text || {};
+    const { sticker } = message.content;
+
+    sendMessage(global, {
+      chat: toChat,
+      messageList: targetMessageList,
+      text,
+      entities,
+      sticker,
+      isSilent: true,
+      sendAs,
+      lastMessageId,
+      messagePriceInStars,
+    });
+  }
+}
+
+addActionHandler('forwardToMultipleChats', (global, actions, payload): ActionReturnType => {
+  const { targets, comment, tabId = getCurrentTabId() } = payload;
+
+  const {
+    fromChatId, messageIds, withMyScore, noAuthors, noCaptions,
+  } = selectTabState(global, tabId).forwardMessages;
+
+  const fromChat = fromChatId ? selectChat(global, fromChatId) : undefined;
+  const isCurrentUserPremium = selectIsCurrentUserPremium(global);
+
+  const messages = fromChatId && messageIds
+    ? messageIds
+      .sort((a, b) => a - b)
+      .map((id) => selectChatMessageOrEphemeral(global, fromChatId, id)).filter(Boolean)
+    : undefined;
+
+  if (!fromChat || !messages?.length) {
+    actions.exitForwardMode({ tabId });
+    return;
+  }
+
+  const [realMessages, serviceMessages] = partition(messages, (m) => !isServiceNotificationMessage(m));
+  const forwardableRealMessages = realMessages.filter((message) => selectCanForwardMessage(global, message));
+
+  if (!forwardableRealMessages.length && !serviceMessages.length) {
+    actions.exitForwardMode({ tabId });
+    return;
+  }
+
+  const hasUnconfirmedPrice = targets.some(({ chatId, confirmedStars = 0 }) => (
+    (selectPeerPaidMessagesStars(global, chatId) || 0) > confirmedStars
+  ));
+  if (hasUnconfirmedPrice) {
+    actions.showNotification({ message: { key: 'PaidMessagePriceChanged' }, tabId });
+    return;
+  }
+
+  for (const { chatId, topicId } of targets) {
+    const toChat = selectChat(global, chatId);
+    if (!toChat) continue;
+
+    forwardMessagesToChat({
+      global,
+      fromChat,
+      toChat,
+      toThreadId: topicId || MAIN_THREAD_ID,
+      realMessages: forwardableRealMessages,
+      serviceMessages,
+      comment,
+      withMyScore,
+      noAuthors,
+      noCaptions,
+      isCurrentUserPremium,
+    });
+  }
+
+  actions.showNotification({
+    message: {
+      key: 'FwdMessagesToChats',
+      variables: { count: targets.length },
+      options: {
+        pluralValue: targets.length,
+        withNodes: true,
+        withMarkdown: true,
+        renderTextFilters: ['br', 'links'],
+      },
+    },
+    tabId,
+  });
+
+  actions.exitForwardMode({ tabId });
+  actions.exitMessageSelectMode({ tabId });
+
+  return undefined;
 });
 
 addActionHandler('forwardStory', (global, actions, payload): ActionReturnType => {
@@ -2022,15 +3898,111 @@ addActionHandler('forwardStory', (global, actions, payload): ActionReturnType =>
   setGlobal(global);
 });
 
-addActionHandler('requestMessageTranslation', (global, actions, payload): ActionReturnType => {
+addActionHandler('forwardAudio', async (global, actions, payload): Promise<void> => {
   const {
-    chatId, id, toLanguageCode = selectTranslationLanguage(global), tabId = getCurrentTabId(),
+    toChatId, toThreadId = MAIN_THREAD_ID, confirmedStars, tabId = getCurrentTabId(),
   } = payload;
 
-  global = updateRequestedMessageTranslation(global, chatId, id, toLanguageCode, tabId);
-  global = replaceSettings(global, {
-    translationLanguage: toLanguageCode,
+  const { audioItem } = selectTabState(global, tabId).forwardMessages;
+  const toChat = selectChat(global, toChatId);
+  if (!toChat || !audioItem) {
+    return;
+  }
+
+  const forwardToken = Symbol('audioForward');
+  audioForwardTokens.set(tabId, forwardToken);
+
+  const peerStars = await getPeerStarsForMessage(global, toChatId);
+
+  global = getGlobal();
+  if (audioForwardTokens.get(tabId) !== forwardToken) {
+    return;
+  }
+  const currentItem = selectTabState(global, tabId).forwardMessages.audioItem;
+  if (!currentItem || makeTrackKeyFromItem(currentItem) !== makeTrackKeyFromItem(audioItem)) {
+    return;
+  }
+  audioForwardTokens.delete(tabId);
+
+  // Resolved after the await, since the source message may have changed meanwhile
+  const media = selectPlaybackMedia(global, audioItem);
+  const audio = media?.mediaType === 'audio' ? media : undefined;
+  const canForward = audioItem.type !== 'message'
+    || selectCanForwardMessages(global, audioItem.chatId, [audioItem.messageId]);
+  if (!audio || !canForward) {
+    return;
+  }
+
+  if (peerStars && confirmedStars === undefined) {
+    actions.requestPaidMessageConfirmation({
+      chatId: toChatId,
+      messagePriceInStars: peerStars,
+      messagesCount: 1,
+      onConfirm: { action: 'forwardAudio', payload: { toChatId, toThreadId } },
+      tabId,
+    });
+    return;
+  }
+
+  const messagePriceInStars = getStarsToPay(peerStars, confirmedStars);
+
+  const lastMessageId = selectChatLastMessageId(global, toChatId);
+  const topicId = typeof toThreadId === 'number' && toThreadId !== MAIN_THREAD_ID ? toThreadId : undefined;
+  void sendMessage(global, {
+    chat: toChat,
+    audio,
+    lastMessageId,
+    messagePriceInStars,
+    isPending: messagePriceInStars ? true : undefined,
+    replyInfo: topicId ? { type: 'message', replyToMsgId: topicId, replyToTopId: topicId } : undefined,
   });
+
+  actions.showNotification({
+    message: toChatId === global.currentUserId ? {
+      key: 'AudioForwardedToSaved',
+      options: { withNodes: true, withMarkdown: true },
+    } : { key: 'AudioForwardedToChat' },
+    tabId,
+  });
+
+  global = getGlobal();
+  global = updateTabState(global, {
+    forwardMessages: {},
+    isShareMessageModalShown: false,
+  }, tabId);
+  setGlobal(global);
+});
+
+addActionHandler('sendAudioToSavedMessages', (global, actions, payload): ActionReturnType => {
+  const { audio, tabId = getCurrentTabId() } = payload;
+
+  const chat = selectChat(global, global.currentUserId!);
+  if (!chat) return;
+
+  void sendMessage(global, {
+    chat,
+    audio,
+    lastMessageId: selectChatLastMessageId(global, chat.id),
+  });
+
+  actions.showNotification({
+    message: { key: 'AudioForwardedToSaved', options: { withNodes: true, withMarkdown: true } },
+    tabId,
+  });
+});
+
+addActionHandler('requestMessageTranslation', (global, actions, payload): ActionReturnType => {
+  const {
+    chatId, id, toLanguageCode = selectTranslationLanguage(global), tone, tabId = getCurrentTabId(),
+  } = payload;
+
+  global = updateRequestedMessageTranslation(global, chatId, id, toLanguageCode, tone, tabId);
+
+  if (!tone) {
+    global = replaceSettings(global, {
+      translationLanguage: toLanguageCode,
+    });
+  }
 
   return global;
 });
@@ -2047,13 +4019,14 @@ addActionHandler('showOriginalMessage', (global, actions, payload): ActionReturn
 
 addActionHandler('markMessagesTranslationPending', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, messageIds, toLanguageCode = selectLanguageCode(global),
+    chatId, messageIds, requestId, toLanguageCode = selectLanguageCode(global), tone,
   } = payload;
 
   messageIds.forEach((id) => {
     global = updateMessageTranslation(global, chatId, id, toLanguageCode, {
       isPending: true,
-    });
+      requestId,
+    }, tone);
   });
 
   return global;
@@ -2061,21 +4034,78 @@ addActionHandler('markMessagesTranslationPending', (global, actions, payload): A
 
 addActionHandler('translateMessages', (global, actions, payload): ActionReturnType => {
   const {
-    chatId, messageIds, toLanguageCode = selectLanguageCode(global),
+    chatId, messageIds, toLanguageCode = selectLanguageCode(global), tone,
   } = payload;
 
   const chat = selectChat(global, chatId);
   if (!chat) return undefined;
 
-  actions.markMessagesTranslationPending({ chatId, messageIds, toLanguageCode });
+  const requestId = generateUniqueId();
+  actions.markMessagesTranslationPending({ chatId, messageIds, requestId, toLanguageCode, tone });
 
-  callApi('translateText', {
-    chat,
-    messageIds,
-    toLanguageCode,
-  });
+  const [richMessageIds, textMessageIds] = partition(
+    messageIds, (id) => Boolean(selectChatMessage(global, chatId, id)?.content.richMessage),
+  );
+
+  if (textMessageIds.length) {
+    callApi('translateText', {
+      chat,
+      messageIds: textMessageIds,
+      requestId,
+      toLanguageCode,
+      tone,
+    });
+  }
+  if (richMessageIds.length) {
+    callApi('translateRichMessage', {
+      chat,
+      messageIds: richMessageIds,
+      requestId,
+      toLanguageCode,
+      tone,
+    });
+  }
 
   return global;
+});
+
+addActionHandler('summarizeMessage', async (global, actions, payload): Promise<void> => {
+  const {
+    chatId, id, toLanguageCode, onError,
+  } = payload;
+  const chat = selectChat(global, chatId);
+  if (!chat) return;
+
+  const { languageCode, tone } = toLanguageCode
+    ? parseTranslationCacheKey(toLanguageCode)
+    : { languageCode: undefined, tone: undefined };
+  const apiTone = tone === 'neutral' ? undefined : tone;
+
+  const placeholderSummary: TextSummary = {
+    isPending: true,
+    text: undefined,
+  };
+
+  global = updateMessageSummary(global, chatId, id, placeholderSummary, toLanguageCode);
+  setGlobal(global);
+
+  const result = await callApi('fetchMessageSummary', { chat, id, toLanguageCode: languageCode, tone: apiTone });
+  if (!result) {
+    global = getGlobal();
+    global = clearMessageSummary(global, chatId, id, toLanguageCode);
+    setGlobal(global);
+    onError?.();
+    return;
+  }
+
+  const summary: TextSummary = {
+    isPending: false,
+    text: result,
+  };
+
+  global = getGlobal();
+  global = updateMessageSummary(global, chatId, id, summary, toLanguageCode);
+  setGlobal(global);
 });
 
 // https://github.com/telegramdesktop/tdesktop/blob/11906297d82b6ff57b277da5251d2e6eb3d8b6d0/Telegram/SourceFiles/api/api_views.cpp#L22
@@ -2089,7 +4119,6 @@ function incrementViews() {
     viewsIncrementTimeout = undefined;
   }
 
-  // eslint-disable-next-line eslint-multitab-tt/no-getactions-in-actions
   const { loadMessageViews } = getActions();
   Object.entries(idsToIncrementViews).forEach(([chatId, ids]) => {
     loadMessageViews({ chatId, ids: Array.from(ids), shouldIncrement: true });
@@ -2116,6 +4145,8 @@ addActionHandler('scheduleForViewsIncrement', (global, actions, payload): Action
 addActionHandler('loadMessageViews', async (global, actions, payload): Promise<void> => {
   const { chatId, ids, shouldIncrement } = payload;
 
+  if (selectIsCurrentUserFrozen(global)) return;
+
   const chat = selectChat(global, chatId);
   if (!chat) return;
 
@@ -2128,18 +4159,65 @@ addActionHandler('loadMessageViews', async (global, actions, payload): Promise<v
   if (!result) return;
 
   global = getGlobal();
-  result.viewsInfo.forEach((update) => {
-    global = updateChatMessage(global, chatId, update.id, {
-      viewsCount: update.views,
-      forwardsCount: update.forwards,
-    }, true);
+  global = batchMessageStoreUpdates(global, (batchGlobal) => {
+    result.viewsInfo.forEach((update) => {
+      batchGlobal = updateChatMessage(batchGlobal, chatId, update.id, {
+        viewsCount: update.views,
+        forwardsCount: update.forwards,
+      }, true);
 
-    if (update.threadInfo) {
-      global = updateThreadInfo(global, chatId, update.id, update.threadInfo);
-    }
+      if (update.threadInfo) {
+        batchGlobal = updateThreadInfo(batchGlobal, update.threadInfo);
+      }
+    });
+    return batchGlobal;
   });
 
   setGlobal(global);
+});
+
+const SEND_READ_METRICS_TIMEOUT = 1000;
+let readMetricsReportTimeout: number | undefined;
+let readMetricsToReport: Record<string, ApiMessageReadMetric[]> = {};
+
+function reportMessageReadMetrics() {
+  if (readMetricsReportTimeout) {
+    clearTimeout(readMetricsReportTimeout);
+    readMetricsReportTimeout = undefined;
+  }
+
+  const currentReadMetricsToReport = readMetricsToReport;
+  readMetricsToReport = {};
+
+  const global = getGlobal();
+  if (selectIsCurrentUserFrozen(global)) return;
+
+  Object.entries(currentReadMetricsToReport).forEach(([chatId, metrics]) => {
+    if (!metrics.length) return;
+
+    const chat = selectChat(global, chatId);
+    if (!chat) return;
+
+    void callApi('reportMessageReadMetrics', { chat, metrics });
+  });
+}
+
+addActionHandler('scheduleMessageReadMetricsReport', (global, actions, payload): ActionReturnType => {
+  const { chatId, metrics } = payload;
+
+  if (!metrics.length) return undefined;
+
+  if (!readMetricsReportTimeout) {
+    readMetricsReportTimeout = window.setTimeout(reportMessageReadMetrics, SEND_READ_METRICS_TIMEOUT);
+  }
+
+  if (!readMetricsToReport[chatId]) {
+    readMetricsToReport[chatId] = [];
+  }
+
+  readMetricsToReport[chatId].push(...metrics);
+
+  return undefined;
 });
 
 addActionHandler('loadFactChecks', async (global, actions, payload): Promise<void> => {
@@ -2238,13 +4316,19 @@ addActionHandler('copyMessageLink', async (global, actions, payload): Promise<vo
   const chat = selectChat(global, chatId);
   if (!chat) {
     actions.showNotification({
-      message: oldTranslate('ErrorOccurred'),
+      message: {
+        key: 'GeneralError',
+        options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+      },
       tabId,
     });
     return;
   }
   const showErrorOccurredNotification = () => actions.showNotification({
-    message: oldTranslate('ErrorOccurred'),
+    message: {
+      key: 'GeneralError',
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
     tabId,
   });
 
@@ -2253,7 +4337,10 @@ addActionHandler('copyMessageLink', async (global, actions, payload): Promise<vo
     return;
   }
   const showLinkCopiedNotification = () => actions.showNotification({
-    message: oldTranslate('LinkCopied'),
+    message: {
+      key: 'LinkCopied',
+      options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
+    },
     tabId,
   });
   const callApiExportMessageLinkPromise = callApi('exportMessageLink', {
@@ -2262,6 +4349,84 @@ addActionHandler('copyMessageLink', async (global, actions, payload): Promise<vo
   await copyTextToClipboardFromPromise(
     callApiExportMessageLinkPromise, showLinkCopiedNotification, showErrorOccurredNotification,
   );
+});
+
+const MESSAGES_TO_REPORT_DELIVERY = new Map<string, number[]>();
+let reportDeliveryTimeout: number | undefined;
+addActionHandler('reportMessageDelivery', (global, actions, payload): ActionReturnType => {
+  const { chatId, messageId } = payload;
+  const currentIds = MESSAGES_TO_REPORT_DELIVERY.get(chatId) || [];
+  currentIds.push(messageId);
+  MESSAGES_TO_REPORT_DELIVERY.set(chatId, currentIds);
+
+  if (!reportDeliveryTimeout) {
+    // Slightly unsafe in the multitab environment, but there is no better way to do it now.
+    // Not critical if user manages to close the tab in a show window before the report is sent.
+    reportDeliveryTimeout = window.setTimeout(() => {
+      reportDeliveryTimeout = undefined;
+
+      MESSAGES_TO_REPORT_DELIVERY.forEach((messageIds, cId) => {
+        const chat = selectChat(global, cId);
+        if (!chat) return;
+
+        callApi('reportMessagesDelivery', { chat, messageIds });
+      });
+      MESSAGES_TO_REPORT_DELIVERY.clear();
+    }, 500);
+  }
+});
+
+addActionHandler('openPreparedInlineMessageModal', async (global, actions, payload): Promise<void> => {
+  const {
+    botId, messageId, webAppKey, tabId = getCurrentTabId(),
+  } = payload;
+
+  const bot = selectUser(global, botId);
+  if (!bot) return;
+
+  const result = await callApi('fetchPreparedInlineMessage', {
+    bot,
+    id: messageId,
+  });
+  if (!result) {
+    actions.sendWebAppEvent({
+      webAppKey,
+      event: {
+        eventType: 'prepared_message_failed',
+        eventData: { error: 'MESSAGE_EXPIRED' },
+      },
+      tabId,
+    });
+    return;
+  }
+
+  global = getGlobal();
+  global = updateTabState(global, {
+    preparedMessageModal: {
+      message: result,
+      webAppKey,
+      botId,
+    },
+  }, tabId);
+  setGlobal(global);
+});
+
+addActionHandler('openSharePreparedMessageModal', (global, actions, payload): ActionReturnType => {
+  const {
+    webAppKey, message, tabId = getCurrentTabId(),
+  } = payload;
+
+  const supportedFilters = message.peerTypes?.filter((type): type is ApiChatType => type !== 'self');
+
+  global = getGlobal();
+  global = updateTabState(global, {
+    sharePreparedMessageModal: {
+      webAppKey,
+      filter: supportedFilters,
+      message,
+    },
+  }, tabId);
+  setGlobal(global);
 });
 
 function countSortedIds(ids: number[], from: number, to: number) {
@@ -2290,9 +4455,10 @@ function splitAttachmentsByType(attachments: ApiAttachment[]) {
       return acc;
     }
 
+    // GIFs are never grouped, so each one stays a separate message in its place
     const type = getAttachmentType(attachment);
     const previousType = getAttachmentType(arr[index - 1]);
-    if (type === previousType) {
+    if (type === previousType && type !== 'gif') {
       acc[acc.length - 1].push(attachment);
     } else {
       acc.push([attachment]);
@@ -2302,13 +4468,17 @@ function splitAttachmentsByType(attachments: ApiAttachment[]) {
   }, [] as ApiAttachment[][]);
 }
 
+function getIsMediaGroup(group: ApiAttachment[]) {
+  return Boolean(group[0].quick && !group[0].shouldSendAsFile);
+}
+
 function getAttachmentType(attachment: ApiAttachment) {
   const {
     shouldSendAsFile, mimeType,
   } = attachment;
   if (SUPPORTED_AUDIO_CONTENT_TYPES.has(mimeType)) return 'audio';
   if (shouldSendAsFile) return 'file';
-  if (mimeType === GIF_MIME_TYPE) return 'gif';
+  if (mimeType === GIF_MIME_TYPE || attachment.shouldSendAsGif || attachment.gif) return 'gif';
   if (SUPPORTED_PHOTO_CONTENT_TYPES.has(mimeType) || SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType)) return 'media';
   if (attachment.voice) return 'voice';
   return 'file';

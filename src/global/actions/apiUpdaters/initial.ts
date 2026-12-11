@@ -3,28 +3,35 @@ import type {
   ApiUpdateAuthorizationState,
   ApiUpdateConnectionState,
   ApiUpdateCurrentUser,
+  ApiUpdatePasskeyOption,
   ApiUpdateServerTimeOffset,
   ApiUpdateSession,
+  ApiUpdateUserAlreadyAuthorized,
 } from '../../../api/types';
-import type { LangCode } from '../../../types';
 import type { RequiredGlobalActions } from '../../index';
 import type { ActionReturnType, GlobalState } from '../../types';
 
-import { SESSION_USER_KEY } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { getShippingError, shouldClosePaymentModal } from '../../../util/getReadableErrorText';
-import { unique } from '../../../util/iteratees';
-import { oldSetLanguage } from '../../../util/oldLangProvider';
-import { clearWebTokenAuth } from '../../../util/routing';
+import { retryLocalization } from '../../../util/localization';
+import { getAccountsInfo, getAccountSlotUrl } from '../../../util/multiaccount';
 import { setServerTimeOffset } from '../../../util/serverTime';
+import { updateSessionUserId } from '../../../util/sessions';
+import { finishWebLogin, rejectWebLogin } from '../../../util/webLogin';
 import { forceWebsync } from '../../../util/websync';
-import { isChatChannel, isChatSuperGroup } from '../../helpers';
 import {
-  addActionHandler, getGlobal, setGlobal,
+  addActionHandler, getActions, getGlobal, setGlobal,
 } from '../../index';
+import {
+  getOpenedShortpollChannelIds,
+  resetOpenedChannelShortpollState,
+  syncOpenedShortpollChannelIds,
+} from '../../openedChannelShortpoll';
 import { updateUser, updateUserFullInfo } from '../../reducers';
+import { updateAuth } from '../../reducers/auth';
 import { updateTabState } from '../../reducers/tabs';
 import { selectTabState } from '../../selectors';
+import { selectSharedSettings } from '../../selectors/sharedState';
 
 addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
   switch (update['@type']) {
@@ -40,8 +47,16 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       onUpdateAuthorizationError(global, update);
       break;
 
+    case 'updateUserAlreadyAuthorized':
+      onUpdateUserAlreadyAuthorized(global, update);
+      break;
+
     case 'updateWebAuthTokenFailed':
       onUpdateWebAuthTokenFailed(global);
+      break;
+
+    case 'updatePasskeyOption':
+      onUpdatePasskeyOption(global, update);
       break;
 
     case 'updateConnectionState':
@@ -64,6 +79,7 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       global = { ...global, isSynced: false };
       setGlobal(global);
 
+      global = getGlobal();
       onUpdateConnectionState(global, actions, {
         '@type': 'updateConnectionState',
         connectionState: 'connectionStateConnecting',
@@ -72,7 +88,13 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       break;
 
     case 'requestSync':
+      resetOpenedChannelShortpollState();
+      syncOpenedShortpollChannelIds(global);
       actions.sync();
+      break;
+
+    case 'requestChatSync':
+      actions.syncChat({ chatId: update.chatId });
       break;
 
     case 'updateFetchingDifference':
@@ -88,88 +110,92 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
         } else if (shouldClosePaymentModal(update.error)) {
           actions.closePaymentModal({ tabId });
         } else if (actions.showDialog) {
-          actions.showDialog({ data: update.error, tabId });
+          actions.showDialog({ data: { type: 'error', ...update.error }, tabId });
         }
       });
 
+      break;
+    }
+
+    case 'notSupportedInFrozenAccount': {
+      actions.showNotification({
+        title: {
+          key: 'NotificationTitleNotSupportedInFrozenAccount',
+        },
+        message: {
+          key: 'NotificationMessageNotSupportedInFrozenAccount',
+        },
+        tabId: getCurrentTabId(),
+      });
       break;
     }
   }
 });
 
 function onUpdateApiReady<T extends GlobalState>(global: T) {
-  void oldSetLanguage(global.settings.byKey.language as LangCode);
+  void retryLocalization(selectSharedSettings(global).language);
 }
 
 function onUpdateAuthorizationState<T extends GlobalState>(global: T, update: ApiUpdateAuthorizationState) {
-  global = getGlobal();
-
-  const wasAuthReady = global.authState === 'authorizationStateReady';
+  const wasAuthReady = global.auth.state === 'authorizationStateReady';
   const authState = update.authorizationState;
 
-  global = {
-    ...global,
-    authState,
-    authIsLoading: false,
-  };
+  global = updateAuth(global, {
+    state: authState,
+    isLoading: false,
+  });
   setGlobal(global);
-
   global = getGlobal();
 
   switch (authState) {
     case 'authorizationStateLoggingOut':
       void forceWebsync(false);
 
-      global = {
-        ...global,
+      global = updateAuth(global, {
         isLoggingOut: true,
-      };
+      });
       setGlobal(global);
       break;
     case 'authorizationStateWaitCode':
-      global = {
-        ...global,
-        authIsCodeViaApp: update.isCodeViaApp,
-      };
+      global = updateAuth(global, {
+        isCodeViaApp: update.isCodeViaApp,
+      });
       setGlobal(global);
       break;
     case 'authorizationStateWaitPassword':
-      global = {
-        ...global,
-        authHint: update.hint,
-      };
+      global = updateAuth(global, {
+        hint: update.hint,
+      });
 
       if (update.noReset) {
-        global = {
-          ...global,
+        global = updateAuth(global, {
           hasWebAuthTokenPasswordRequired: true,
-        };
+        });
       }
 
       setGlobal(global);
       break;
     case 'authorizationStateWaitQrCode':
-      global = {
-        ...global,
-        authIsLoadingQrCode: false,
-        authQrCode: update.qrCode,
-      };
+      global = updateAuth(global, {
+        isLoadingQrCode: false,
+        qrCode: update.qrCode,
+      });
       setGlobal(global);
       break;
     case 'authorizationStateReady': {
+      getActions().loadChatThemes();
       if (wasAuthReady) {
         break;
       }
 
       void forceWebsync(true);
 
-      global = {
-        ...global,
+      global = updateAuth(global, {
         isLoggingOut: false,
-      };
+      });
       Object.values(global.byTabId).forEach(({ id: tabId }) => {
         global = updateTabState(global, {
-          isInactive: false,
+          inactiveReason: undefined,
         }, tabId);
       });
       setGlobal(global);
@@ -180,22 +206,44 @@ function onUpdateAuthorizationState<T extends GlobalState>(global: T, update: Ap
 }
 
 function onUpdateAuthorizationError<T extends GlobalState>(global: T, update: ApiUpdateAuthorizationError) {
-  global = getGlobal();
-  global = {
-    ...global,
-    authError: update.message,
-  };
+  if (update.errorCode === 'PASSKEY_CREDENTIAL_NOT_FOUND') {
+    getActions().showNotification({
+      message: update.errorKey,
+      tabId: getCurrentTabId(),
+    });
+    return;
+  }
+
+  global = updateAuth(global, {
+    errorKey: update.errorKey,
+  });
   setGlobal(global);
 }
 
-function onUpdateWebAuthTokenFailed<T extends GlobalState>(global: T) {
-  clearWebTokenAuth();
-  global = getGlobal();
+function onUpdateUserAlreadyAuthorized<T extends GlobalState>(global: T, update: ApiUpdateUserAlreadyAuthorized) {
+  const { userId } = update;
+  if (global.currentUserId === userId) return;
 
-  global = {
-    ...global,
+  const accounts = getAccountsInfo();
+  const slot = Object.entries(accounts).find(([_, info]) => info.userId === userId)?.[0];
+  if (!slot) return;
+  const url = getAccountSlotUrl(Number(slot));
+  window.location.replace(url);
+}
+
+function onUpdateWebAuthTokenFailed<T extends GlobalState>(global: T) {
+  rejectWebLogin();
+
+  global = updateAuth(global, {
     hasWebAuthTokenFailed: true,
-  };
+  });
+  setGlobal(global);
+}
+
+function onUpdatePasskeyOption<T extends GlobalState>(global: T, update: ApiUpdatePasskeyOption) {
+  global = updateAuth(global, {
+    passkeyOption: update.option,
+  });
   setGlobal(global);
 }
 
@@ -204,7 +252,6 @@ function onUpdateConnectionState<T extends GlobalState>(
 ) {
   const { connectionState } = update;
 
-  global = getGlobal();
   const tabState = selectTabState(global, getCurrentTabId());
   if (connectionState === 'connectionStateReady' && tabState.isMasterTab && tabState.multitabNextAction) {
     // @ts-ignore
@@ -223,15 +270,10 @@ function onUpdateConnectionState<T extends GlobalState>(
   setGlobal(global);
 
   if (global.isSynced) {
-    const channelStackIds = Object.values(global.byTabId)
-      .flatMap((tab) => tab.messageLists)
-      .map((messageList) => messageList.chatId)
-      .filter((chatId) => {
-        const chat = global.chats.byId[chatId];
-        return chat && (isChatChannel(chat) || isChatSuperGroup(chat));
-      });
-    if (connectionState === 'connectionStateReady' && channelStackIds.length) {
-      unique(channelStackIds).forEach((chatId) => {
+    const channelStackIds = getOpenedShortpollChannelIds(global);
+
+    if (connectionState === 'connectionStateReady' && tabState.isMasterTab && channelStackIds.length) {
+      channelStackIds.forEach((chatId) => {
         actions.requestChannelDifference({ chatId });
       });
     }
@@ -244,7 +286,7 @@ function onUpdateConnectionState<T extends GlobalState>(
 
 function onUpdateSession<T extends GlobalState>(global: T, actions: RequiredGlobalActions, update: ApiUpdateSession) {
   const { sessionData } = update;
-  const { authRememberMe, authState } = global;
+  const { rememberMe, state } = global.auth;
   const isEmpty = !sessionData || !sessionData.mainDcId;
 
   const isTest = sessionData?.isTest;
@@ -259,7 +301,7 @@ function onUpdateSession<T extends GlobalState>(global: T, actions: RequiredGlob
     setGlobal(global);
   }
 
-  if (!authRememberMe || authState !== 'authorizationStateReady' || isEmpty) {
+  if (!rememberMe || state !== 'authorizationStateReady' || isEmpty) {
     return;
   }
 
@@ -281,14 +323,5 @@ function onUpdateCurrentUser<T extends GlobalState>(global: T, update: ApiUpdate
   setGlobal(global);
 
   updateSessionUserId(currentUser.id);
-}
-
-function updateSessionUserId(currentUserId: string) {
-  const sessionUserAuth = localStorage.getItem(SESSION_USER_KEY);
-  if (!sessionUserAuth) return;
-
-  const userAuth = JSON.parse(sessionUserAuth);
-  userAuth.id = currentUserId;
-
-  localStorage.setItem(SESSION_USER_KEY, JSON.stringify(userAuth));
+  finishWebLogin(currentUser.id);
 }

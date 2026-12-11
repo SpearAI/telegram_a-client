@@ -1,14 +1,23 @@
 import type { ApiPeer, ApiUser, ApiUserStatus } from '../../api/types';
-import type { OldLangFn } from '../../hooks/useOldLang';
+import type { RegularLangKey } from '../../types/language';
+import type { LangFn } from '../../util/localization';
 
 import { ANONYMOUS_USER_ID, SERVICE_NOTIFICATIONS_USER_ID } from '../../config';
-import { formatFullDate, formatTime } from '../../util/dates/dateFormat';
+import { DAY } from '../../util/dates/units';
 import { orderBy } from '../../util/iteratees';
+import { formatRecentTimestamp, secondsToDate } from '../../util/localization/dateFormat';
 import { formatPhoneNumber } from '../../util/phoneNumber';
-import { prepareSearchWordsForNeedle } from '../../util/searchWords';
-import { getServerTime, getServerTimeOffset } from '../../util/serverTime';
+import { getServerTime } from '../../util/serverTime';
 
-export function getUserFirstOrLastName(user?: ApiUser) {
+const BOT_STATUS_KEYS: Record<string, RegularLangKey> = {
+  app: 'BotStatusApp',
+  agent: 'BotStatusAgent',
+  ai: 'BotStatusAi',
+  game: 'BotStatusGame',
+  gay: 'BotStatusNonBinary',
+};
+
+export function getUserFirstOrLastName(lang: LangFn, user?: ApiUser) {
   if (!user) {
     return undefined;
   }
@@ -22,7 +31,7 @@ export function getUserFirstOrLastName(user?: ApiUser) {
 
     case 'userTypeDeleted':
     case 'userTypeUnknown': {
-      return 'Deleted';
+      return lang('Deleted');
     }
 
     default:
@@ -30,13 +39,13 @@ export function getUserFirstOrLastName(user?: ApiUser) {
   }
 }
 
-export function getUserFullName(user?: ApiUser) {
+export function getUserFullName(lang: LangFn, user?: ApiUser) {
   if (!user) {
     return undefined;
   }
 
   if (isDeletedUser(user)) {
-    return 'Deleted Account';
+    return lang('HiddenName');
   }
 
   switch (user.type) {
@@ -66,7 +75,7 @@ export function getUserFullName(user?: ApiUser) {
 }
 
 export function getUserStatus(
-  lang: OldLangFn, user: ApiUser, userStatus: ApiUserStatus | undefined,
+  lang: LangFn, user: ApiUser, userStatus: ApiUserStatus | undefined,
 ) {
   if (user.id === SERVICE_NOTIFICATIONS_USER_ID) {
     return lang('ServiceNotifications');
@@ -78,9 +87,11 @@ export function getUserStatus(
 
   if (user.type && user.type === 'userTypeBot') {
     if (user.botActiveUsers) {
-      return lang('BotUsers', user.botActiveUsers, 'i');
+      return lang('Users', { count: lang.number(user.botActiveUsers) }, { pluralValue: user.botActiveUsers });
     }
-    return lang('Bot');
+    const username = getMainUsername(user)?.toLowerCase();
+    const suffix = username && Object.keys(BOT_STATUS_KEYS).find((key) => username.endsWith(key));
+    return lang(suffix ? BOT_STATUS_KEYS[suffix] : 'Bot');
   }
 
   if (!userStatus) {
@@ -103,54 +114,9 @@ export function getUserStatus(
     case 'userStatusOffline': {
       const { wasOnline } = userStatus;
 
-      if (!wasOnline) return lang('LastSeen.Offline');
+      if (!wasOnline) return lang('LastSeenOffline');
 
-      const serverTimeOffset = getServerTimeOffset();
-      const now = new Date(Date.now() + serverTimeOffset * 1000);
-      const wasOnlineDate = new Date(wasOnline * 1000);
-
-      if (wasOnlineDate >= now) {
-        return lang('LastSeen.JustNow');
-      }
-
-      const diff = new Date(now.getTime() - wasOnlineDate.getTime());
-
-      // within a minute
-      if (diff.getTime() / 1000 < 60) {
-        return lang('LastSeen.JustNow');
-      }
-
-      // within an hour
-      if (diff.getTime() / 1000 < 60 * 60) {
-        const minutes = Math.floor(diff.getTime() / 1000 / 60);
-        return lang('LastSeen.MinutesAgo', minutes);
-      }
-
-      // today
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const serverToday = new Date(today.getTime() + serverTimeOffset * 1000);
-      if (wasOnlineDate > serverToday) {
-        // up to 6 hours ago
-        if (diff.getTime() / 1000 < 6 * 60 * 60) {
-          const hours = Math.floor(diff.getTime() / 1000 / 60 / 60);
-          return lang('LastSeen.HoursAgo', hours);
-        }
-
-        // other
-        return lang('LastSeen.TodayAt', formatTime(lang, wasOnlineDate));
-      }
-
-      // yesterday
-      const yesterday = new Date();
-      yesterday.setDate(now.getDate() - 1);
-      yesterday.setHours(0, 0, 0, 0);
-      const serverYesterday = new Date(yesterday.getTime() + serverTimeOffset * 1000);
-      if (wasOnlineDate > serverYesterday) {
-        return lang('LastSeen.YesterdayAt', formatTime(lang, wasOnlineDate));
-      }
-
-      return lang('LastSeen.AtDate', formatFullDate(lang, wasOnlineDate));
+      return formatRecentTimestamp(lang, secondsToDate(wasOnline), { context: 'lastSeen' });
     }
 
     case 'userStatusOnline': {
@@ -227,40 +193,15 @@ export function sortUserIds(
 
     switch (userStatus.type) {
       case 'userStatusRecently':
-        return now - 60 * 60 * 24;
+        return now - DAY;
       case 'userStatusLastWeek':
-        return now - 60 * 60 * 24 * 7;
+        return now - DAY * 7;
       case 'userStatusLastMonth':
-        return now - 60 * 60 * 24 * 7 * 30;
+        return now - DAY * 7 * 30;
       default:
         return 0;
     }
   }, 'desc');
-}
-
-export function filterUsersByName(
-  userIds: string[],
-  usersById: Record<string, ApiUser>,
-  query?: string,
-  currentUserId?: string,
-  savedMessagesLang?: string,
-) {
-  if (!query) {
-    return userIds;
-  }
-
-  const searchWords = prepareSearchWordsForNeedle(query);
-
-  return userIds.filter((id) => {
-    const user = usersById[id];
-    if (!user) {
-      return false;
-    }
-
-    const name = id === currentUserId ? savedMessagesLang : getUserFullName(user);
-
-    return (name && searchWords(name)) || Boolean(user.usernames?.find(({ username }) => searchWords(username)));
-  });
 }
 
 export function getMainUsername(userOrChat: ApiPeer) {

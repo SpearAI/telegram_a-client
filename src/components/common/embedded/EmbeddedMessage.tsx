@@ -1,95 +1,114 @@
-import type { FC } from '../../../lib/teact/teact';
-import React, { useMemo, useRef } from '../../../lib/teact/teact';
+import {
+  Fragment, useCallback, useEffect, useMemo, useRef, useState,
+} from '../../../lib/teact/teact';
 
 import type {
   ApiChat,
+  ApiInputSuggestedPostInfo,
   ApiMessage, ApiPeer, ApiReplyInfo, MediaContainer,
 } from '../../../api/types';
-import type { ChatTranslatedMessages } from '../../../global/types';
+import type { GlobalState } from '../../../global/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
+import type { TranslatedMessage, TranslationTone } from '../../../types';
 import type { IconName } from '../../../types/icons';
 
-import { CONTENT_NOT_SUPPORTED } from '../../../config';
+import { TON_CURRENCY_CODE } from '../../../config';
+import { requestMeasure } from '../../../lib/fasterdom/fasterdom';
 import {
-  getMessageIsSpoiler,
-  getMessageMediaHash,
-  getMessageRoundVideo,
-  getSenderTitle,
-  isActionMessage,
   isChatChannel,
   isChatGroup,
   isMessageTranslatable,
-  isUserId,
 } from '../../../global/helpers';
-import { getMediaContentTypeDescription } from '../../../global/helpers/messageSummary';
+import { getPeerTitle } from '../../../global/helpers/peers';
+import { filterPreviewEntities, getMessagePreviewMedia } from '../../../global/helpers/preview/messagePreview';
+import { selectReplyOptionText, selectWebPageFromMessage } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
-import freezeWhenClosed from '../../../util/hoc/freezeWhenClosed';
-import { getPictogramDimensions } from '../helpers/mediaDimensions';
-import { getPeerColorClass } from '../helpers/peerColor';
+import { isUserId } from '../../../util/entities/ids';
+import { formatCalendarDate, secondsToDate } from '../../../util/localization/dateFormat';
+import { formatStarsAsIcon, formatTonAsIcon } from '../../../util/localization/format';
+import { normalizeRichQuote } from '../../../util/text/richQuote';
+import sliceFormattedText from '../../../util/text/sliceFormattedText';
 import renderText from '../helpers/renderText';
 import { renderTextWithEntities } from '../helpers/renderTextWithEntities';
 
-import { useFastClick } from '../../../hooks/useFastClick';
-import { useIsIntersecting } from '../../../hooks/useIntersectionObserver';
-import useMedia from '../../../hooks/useMedia';
-import useOldLang from '../../../hooks/useOldLang';
-import useThumbnail from '../../../hooks/useThumbnail';
+import useSelector from '../../../hooks/data/useSelector';
+import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
+import useResizeObserver from '../../../hooks/useResizeObserver';
+import useUniqueId from '../../../hooks/useUniqueId';
 import useMessageTranslation from '../../middle/message/hooks/useMessageTranslation';
 
-import ActionMessage from '../../middle/ActionMessage';
+import RichText from '../../iv/RichText';
 import RippleEffect from '../../ui/RippleEffect';
+import CompactMediaPreview from '../CompactMediaPreview';
 import Icon from '../icons/Icon';
-import MediaSpoiler from '../MediaSpoiler';
-import MessageSummary from '../MessageSummary';
-import EmojiIconBackground from './EmojiIconBackground';
+import MessagePreview from '../MessagePreview';
+import PeerColorWrapper from '../PeerColorWrapper';
 
 import './EmbeddedMessage.scss';
 
 type OwnProps = {
   className?: string;
   replyInfo?: ApiReplyInfo;
+  suggestedPostInfo?: ApiInputSuggestedPostInfo;
   message?: ApiMessage;
   sender?: ApiPeer;
   senderChat?: ApiChat;
   forwardSender?: ApiPeer;
+  composerForwardSenders?: ApiPeer[];
   title?: string;
   customText?: string;
   noUserColors?: boolean;
   isProtected?: boolean;
   isInComposer?: boolean;
-  chatTranslations?: ChatTranslatedMessages;
+  translation?: TranslatedMessage;
   requestedChatTranslationLanguage?: string;
+  requestedChatTranslationTone?: TranslationTone;
   isOpen?: boolean;
+  isMediaNsfw?: boolean;
+  noCaptions?: boolean;
+  pictogramActionIcon?: IconName;
   observeIntersectionForLoading?: ObserveFn;
   observeIntersectionForPlaying?: ObserveFn;
-  onClick: ((e: React.MouseEvent) => void);
+  onClick?: ((e: React.MouseEvent) => void);
+  onPictogramClick?: ((e: React.MouseEvent) => void);
 };
 
 const NBSP = '\u00A0';
 const EMOJI_SIZE = 17;
 
-const EmbeddedMessage: FC<OwnProps> = ({
+function selectQuoteLengthMax(global: GlobalState) {
+  return global.appConfig.quoteLengthMax;
+}
+
+const EmbeddedMessage = ({
   className,
   message,
   replyInfo,
+  suggestedPostInfo,
   sender,
   senderChat,
   forwardSender,
+  composerForwardSenders,
   title,
   customText,
   isProtected,
   isInComposer,
   noUserColors,
-  chatTranslations,
+  translation,
   requestedChatTranslationLanguage,
+  requestedChatTranslationTone,
+  isMediaNsfw,
+  noCaptions,
+  pictogramActionIcon,
   observeIntersectionForLoading,
   observeIntersectionForPlaying,
   onClick,
-}) => {
-  // eslint-disable-next-line no-null/no-null
-  const ref = useRef<HTMLDivElement>(null);
-  const isIntersecting = useIsIntersecting(ref, observeIntersectionForLoading);
-
+  onPictogramClick,
+}: OwnProps) => {
+  const containerId = useUniqueId();
+  const quoteRich = replyInfo?.type === 'message' ? replyInfo.quoteRich : undefined;
+  const normalizedQuoteRich = useMemo(() => quoteRich?.map(normalizeRichQuote), [quoteRich]);
   const containedMedia: MediaContainer | undefined = useMemo(() => {
     const media = (replyInfo?.type === 'message' && replyInfo.replyMedia) || message?.content;
     if (!media) {
@@ -100,76 +119,209 @@ const EmbeddedMessage: FC<OwnProps> = ({
       content: media,
     };
   }, [message, replyInfo]);
+  const optionMedia = message || containedMedia;
+  const selectOptionText = useCallback((global: GlobalState) => (
+    optionMedia && replyInfo?.type === 'message'
+      ? selectReplyOptionText(global, optionMedia, replyInfo) : undefined
+  ), [optionMedia, replyInfo]);
+  const replyOptionText = useSelector(selectOptionText);
+  // Poll options always show a check, like in other clients; todo items reflect their completion
+  const isReplyOptionCompleted = replyInfo?.type === 'message' && (
+    replyInfo.pollOption !== undefined
+    || optionMedia?.content.todo?.completions?.some((completion) => completion.itemId === replyInfo.todoItemId)
+  );
+  const selectContainedWebPage = useCallback((global: GlobalState) => (
+    containedMedia ? selectWebPageFromMessage(global, containedMedia) : undefined
+  ), [containedMedia]);
+  const replyWebPage = replyInfo?.type === 'message' ? replyInfo.replyWebPage : undefined;
+  const webPage = useSelector(selectContainedWebPage);
+  const previewMedia = useMemo(() => (
+    containedMedia && getMessagePreviewMedia(containedMedia, { webPage: replyWebPage || webPage })
+  ), [containedMedia, replyWebPage, webPage]);
+  const hasPictogram = Boolean(previewMedia);
 
-  const mediaHash = containedMedia && getMessageMediaHash(containedMedia, 'pictogram');
-  const mediaBlobUrl = useMedia(mediaHash, !isIntersecting);
-  const mediaThumbnail = useThumbnail(containedMedia);
-  const isRoundVideo = Boolean(message && getMessageRoundVideo(message));
-  const isSpoiler = Boolean(message && getMessageIsSpoiler(message));
+  const isSpoiler = previewMedia?.isSpoiler || isMediaNsfw;
   const isQuote = Boolean(replyInfo?.type === 'message' && replyInfo.isQuote);
   const replyForwardInfo = replyInfo?.type === 'message' ? replyInfo.replyFrom : undefined;
+  const isMultiline = isQuote || Boolean(replyForwardInfo);
+  const quoteLengthMax = useSelector(selectQuoteLengthMax);
+
+  // A rebuilt reply info is still the same reply, so only its target and quote reset the expansion
+  const replyToMsgId = replyInfo?.type === 'message' ? replyInfo.replyToMsgId : undefined;
+  const replyQuoteText = replyInfo?.type === 'message' ? replyInfo.quoteText?.text : undefined;
+
+  const textRef = useRef<HTMLParagraphElement>();
+  const [isClamped, setIsClamped] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const checkIsClamped = useLastCallback(() => {
+    requestMeasure(() => {
+      const element = textRef.current;
+      if (element) setIsClamped(element.scrollHeight > element.clientHeight);
+    });
+  });
+  useResizeObserver(textRef, checkIsClamped, !isMultiline || isExpanded);
+
+  // The component is reused when the composer switches to another reply
+  useEffect(() => {
+    setIsExpanded(false);
+    setIsClamped(false);
+    if (isMultiline) checkIsClamped();
+  }, [isMultiline, message?.id, replyToMsgId, replyQuoteText, checkIsClamped]);
+
+  const canExpand = isMultiline && isClamped && !isExpanded;
+
+  const handleClick = useLastCallback((e: React.MouseEvent) => {
+    if (canExpand) {
+      e.stopPropagation();
+      setIsExpanded(true);
+      return;
+    }
+
+    onClick?.(e);
+  });
 
   const shouldTranslate = message && isMessageTranslatable(message);
-  const { translatedText } = useMessageTranslation(
-    chatTranslations, message?.chatId, shouldTranslate ? message?.id : undefined, requestedChatTranslationLanguage,
+  const { translatedText, translatedRichMessage } = useMessageTranslation(
+    translation, message?.chatId, shouldTranslate ? message?.id : undefined,
+    requestedChatTranslationLanguage, requestedChatTranslationTone,
   );
 
-  const lang = useOldLang();
+  // Edits and translations can grow the text without resizing the clamped box
+  useEffect(() => {
+    if (isMultiline) checkIsClamped();
+  }, [isMultiline, message, translatedText, translatedRichMessage, checkIsClamped]);
 
-  const senderTitle = sender ? getSenderTitle(lang, sender)
+  const lang = useLang();
+
+  const senderTitle = sender ? getPeerTitle(lang, sender)
     : (replyForwardInfo?.hiddenUserName || message?.forwardInfo?.hiddenUserName);
-  const senderChatTitle = senderChat ? getSenderTitle(lang, senderChat) : undefined;
-  const forwardSenderTitle = forwardSender ? getSenderTitle(lang, forwardSender)
+
+  const forwardSendersTitle = useMemo(() => {
+    if (!composerForwardSenders) return undefined;
+
+    const peerTitles = composerForwardSenders.map((peer) => getPeerTitle(lang, peer)).filter(Boolean);
+    return lang.conjunction(peerTitles);
+  }, [composerForwardSenders, lang]);
+
+  const senderChatTitle = senderChat ? getPeerTitle(lang, senderChat) : undefined;
+  const forwardSenderTitle = forwardSender ? getPeerTitle(lang, forwardSender)
     : message?.forwardInfo?.hiddenUserName;
   const areSendersSame = sender && sender.id === forwardSender?.id;
 
-  const { handleClick, handleMouseDown } = useFastClick(onClick);
-
   function renderTextContent() {
+    const isFree = !(suggestedPostInfo?.price?.amount);
+    if (suggestedPostInfo) {
+      if (isFree && !suggestedPostInfo.scheduleDate) {
+        return lang('ComposerEmbeddedMessageSuggestedPostDescription');
+      }
+      const priceText = suggestedPostInfo.price
+        ? (suggestedPostInfo.price.currency === TON_CURRENCY_CODE
+          ? formatTonAsIcon(lang, suggestedPostInfo.price.amount, {
+            className: 'suggested-price-ton-icon',
+          })
+          : formatStarsAsIcon(lang, suggestedPostInfo.price.amount, {
+            className: 'suggested-price-star-icon',
+          }))
+        : '';
+      const scheduleText = suggestedPostInfo.scheduleDate
+        ? formatCalendarDate(lang, secondsToDate(suggestedPostInfo.scheduleDate), { isShort: true, withTime: true })
+        : '';
+      if (priceText && !scheduleText) {
+        return (
+          <span className="suggested-post-price-wrapper">
+            {
+              lang('TitleSuggestedPostAmountForAnyTime',
+                { amount: priceText },
+                {
+                  withNodes: true,
+                  withMarkdown: true,
+                })
+            }
+          </span>
+        );
+      }
+      return (
+        <span className="suggested-post-price-wrapper">
+          {priceText}
+          {scheduleText ? ` • ${scheduleText}` : ''}
+        </span>
+      );
+    }
+
+    if (replyOptionText) {
+      return (
+        <>
+          <Icon
+            name={isReplyOptionCompleted ? 'select-filled' : 'placeholder'}
+            className={buildClassName('embedded-option-icon in-text-icon', !isReplyOptionCompleted && 'is-incomplete')}
+          />
+          {renderTextWithEntities({
+            ...filterPreviewEntities(replyOptionText),
+            asPreview: true,
+            emojiSize: EMOJI_SIZE,
+            observeIntersectionForLoading,
+            observeIntersectionForPlaying,
+          })}
+        </>
+      );
+    }
+
+    if (normalizedQuoteRich?.length) {
+      return normalizedQuoteRich.map((text, index) => (
+        <Fragment key={index}>
+          {index > 0 && '\n'}
+          <RichText
+            text={text}
+            asPreview
+            unsupportedText={lang('MessageUnsupported')}
+            containerId={containerId}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+          />
+        </Fragment>
+      ));
+    }
+
     if (replyInfo?.type === 'message' && replyInfo.quoteText) {
+      const quoteText = sliceFormattedText(filterPreviewEntities(replyInfo.quoteText), quoteLengthMax);
+
       return renderTextWithEntities({
-        text: replyInfo.quoteText.text,
-        entities: replyInfo.quoteText.entities,
-        noLineBreaks: isInComposer,
+        text: quoteText.text,
+        entities: quoteText.entities,
+        asPreview: true,
         emojiSize: EMOJI_SIZE,
       });
     }
 
     if (!message) {
-      return customText || renderMediaContentType(containedMedia) || NBSP;
+      if (customText) return customText;
+
+      return containedMedia
+        ? (
+          <MessagePreview
+            message={containedMedia}
+            replyWebPage={replyWebPage}
+            thumbs="external"
+            emojiSize={EMOJI_SIZE}
+          />
+        )
+        : NBSP;
     }
 
-    if (isActionMessage(message)) {
-      return (
-        <ActionMessage
-          message={message}
-          isEmbedded
-          observeIntersectionForLoading={observeIntersectionForLoading}
-          observeIntersectionForPlaying={observeIntersectionForPlaying}
-        />
-      );
+    if (noCaptions) {
+      return lang('EmbeddedMessageNoCaption');
     }
 
     return (
-      <MessageSummary
+      <MessagePreview
         message={message}
-        noEmoji={Boolean(mediaThumbnail)}
+        thumbs={hasPictogram ? 'external' : undefined}
         translatedText={translatedText}
+        translatedRichMessage={translatedRichMessage}
         observeIntersectionForLoading={observeIntersectionForLoading}
         observeIntersectionForPlaying={observeIntersectionForPlaying}
         emojiSize={EMOJI_SIZE}
       />
-    );
-  }
-
-  function renderMediaContentType(media?: MediaContainer) {
-    if (!media || media.content.text) return NBSP;
-    const description = getMediaContentTypeDescription(lang, media.content, {});
-    if (!description || description === CONTENT_NOT_SUPPORTED) return NBSP;
-    return (
-      <span>
-        {renderText(description)}
-      </span>
     );
   }
 
@@ -184,14 +336,28 @@ const EmbeddedMessage: FC<OwnProps> = ({
       return renderText(title);
     }
 
-    if (!senderTitle) {
-      return NBSP;
+    if (suggestedPostInfo && replyInfo) {
+      return lang('TitleSuggestedChanges');
+    }
+
+    if (suggestedPostInfo) {
+      return lang('ComposerEmbeddedMessageSuggestedPostTitle');
+    }
+
+    if (!senderTitle && !forwardSendersTitle) {
+      // Keep the sender subtree structure stable while the peer is still loading — replacing
+      // a bare text node with an element subtree later makes WebKit shift `scrollTop`
+      return (
+        <span className="embedded-sender-wrapper">
+          <span className="embedded-sender">{NBSP}</span>
+        </span>
+      );
     }
 
     let icon: IconName | undefined;
     if (senderChat) {
       if (isChatChannel(senderChat)) {
-        icon = 'channel-filled';
+        icon = 'megaphone-filled';
       }
 
       if (isChatGroup(senderChat)) {
@@ -199,13 +365,21 @@ const EmbeddedMessage: FC<OwnProps> = ({
       }
     }
 
-    const isReplyToQuote = isInComposer && Boolean(replyInfo && 'quoteText' in replyInfo && replyInfo?.quoteText);
+    const isReplyToQuote = isInComposer && replyInfo?.type === 'message'
+      && Boolean(replyInfo.quoteText || replyInfo.quoteRich?.length);
 
     return (
-      <>
+      <span className="embedded-sender-wrapper">
         {checkShouldRenderSenderTitle() && (
           <span className="embedded-sender">
-            {renderText(isReplyToQuote ? lang('ReplyToQuote', senderTitle) : senderTitle)}
+            {!composerForwardSenders && senderTitle
+              && renderText(isReplyToQuote ? lang('ReplyToQuote', { senderTitle }) : senderTitle)}
+            {forwardSendersTitle && renderText(lang('ComposerTitleForwardFrom', {
+              users: forwardSendersTitle,
+            }, {
+              withNodes: true,
+              withMarkdown: true,
+            }))}
           </span>
         )}
         {icon && <Icon name={icon} className="embedded-chat-icon" />}
@@ -214,80 +388,74 @@ const EmbeddedMessage: FC<OwnProps> = ({
             {renderText(senderChatTitle)}
           </span>
         )}
-      </>
+      </span>
+    );
+  }
+
+  function renderForwardSender() {
+    return forwardSenderTitle && !areSendersSame && (
+      <span className="embedded-forward-sender-wrapper">
+        <Icon name={forwardSender ? 'share-filled' : 'forward'} className="embedded-origin-icon" />
+        <span className="forward-sender-title">
+          {renderText(forwardSenderTitle)}
+        </span>
+      </span>
     );
   }
 
   return (
-    <div
-      ref={ref}
+    <PeerColorWrapper
+      peer={sender}
+      emojiIconClassName="EmbeddedMessage--background-icons"
+      shouldReset
+      isReply={Boolean(replyInfo)}
+      noUserColors={noUserColors}
       className={buildClassName(
         'EmbeddedMessage',
         className,
-        getPeerColorClass(sender, noUserColors, true),
         isQuote && 'is-quote',
-        mediaThumbnail && 'with-thumb',
+        hasPictogram && 'with-thumb',
+        'no-selection',
+        composerForwardSenders && 'is-input-forward',
+        suggestedPostInfo && 'is-suggested-post',
       )}
       dir={lang.isRtl ? 'rtl' : undefined}
-      onClick={handleClick}
-      onMouseDown={handleMouseDown}
+      data-testid="embedded-message"
+      onClick={onClick || canExpand ? handleClick : undefined}
     >
-      <div className="hover-effect" />
       <RippleEffect />
-      {mediaThumbnail && renderPictogram(mediaThumbnail, mediaBlobUrl, isRoundVideo, isProtected, isSpoiler)}
-      {sender?.color?.backgroundEmojiId && (
-        <EmojiIconBackground
-          emojiDocumentId={sender.color.backgroundEmojiId}
-          className="EmbeddedMessage--background-icons"
+      {previewMedia && (
+        <CompactMediaPreview
+          media={previewMedia.media}
+          className="embedded-thumb"
+          isPictogram
+          isRound={previewMedia.isRound}
+          isProtected={isProtected}
+          isSpoiler={isSpoiler}
+          actionIcon={pictogramActionIcon}
+          observeIntersectionForLoading={observeIntersectionForLoading}
+          observeIntersectionForPlaying={observeIntersectionForPlaying}
+          onClick={onPictogramClick}
         />
       )}
       <div className="message-text">
-        <p className={buildClassName('embedded-text-wrapper', isQuote && 'multiline')}>
+        <p
+          ref={textRef}
+          className={buildClassName(
+            'embedded-text-wrapper shared-canvas-container',
+            isMultiline && 'multiline',
+            isExpanded && 'expanded',
+          )}
+        >
           {renderTextContent()}
         </p>
         <div className="message-title">
           {renderSender()}
-          {forwardSenderTitle && !areSendersSame && (
-            <>
-              <Icon name={forwardSender ? 'share-filled' : 'forward'} className="embedded-origin-icon" />
-              {renderText(forwardSenderTitle)}
-            </>
-          )}
+          {renderForwardSender()}
         </div>
       </div>
-    </div>
+    </PeerColorWrapper>
   );
 };
-
-function renderPictogram(
-  thumbDataUri: string,
-  blobUrl?: string,
-  isRoundVideo?: boolean,
-  isProtected?: boolean,
-  isSpoiler?: boolean,
-) {
-  const { width, height } = getPictogramDimensions();
-
-  const srcUrl = blobUrl || thumbDataUri;
-
-  return (
-    <div className={buildClassName('embedded-thumb', isRoundVideo && 'round')}>
-      {!isSpoiler && (
-        <img
-          src={srcUrl}
-          width={width}
-          height={height}
-          alt=""
-          className="pictogram"
-          draggable={false}
-        />
-      )}
-      <MediaSpoiler thumbDataUri={srcUrl} isVisible={Boolean(isSpoiler)} width={width} height={height} />
-      {isProtected && <span className="protector" />}
-    </div>
-  );
-}
-
-export const ClosableEmbeddedMessage = freezeWhenClosed(EmbeddedMessage);
 
 export default EmbeddedMessage;

@@ -1,4 +1,4 @@
-import React, { memo } from '../../lib/teact/teact';
+import { memo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import type { ApiUser } from '../../api/types';
@@ -9,14 +9,13 @@ import { selectTabState, selectUser } from '../../global/selectors';
 import { LOCAL_TGS_URLS } from './helpers/animatedAssets';
 import renderText from './helpers/renderText';
 
+import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
-import useOldLang from '../../hooks/useOldLang';
 
 import Button from '../ui/Button';
 import Modal, { ANIMATION_DURATION } from '../ui/Modal';
 import Separator from '../ui/Separator';
 import AnimatedIconWithPreview from './AnimatedIconWithPreview';
-import Icon from './icons/Icon';
 
 import styles from './PrivacySettingsNoticeModal.module.scss';
 
@@ -32,7 +31,6 @@ type StateProps = {
 const CLOSE_ANIMATION_DURATION = ANIMATION_DURATION + ANIMATION_END_DELAY;
 
 const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & StateProps) => {
-  const lang = useOldLang();
   const {
     updateGlobalPrivacySettings,
     openPremiumModal,
@@ -41,7 +39,10 @@ const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & Sta
     setPrivacyVisibility,
     loadUser,
   } = getActions();
-  const userName = getUserFirstOrLastName(user);
+
+  const lang = useLang();
+
+  const userName = getUserFirstOrLastName(lang, user);
 
   const handleShowReadTime = useLastCallback(() => {
     updateGlobalPrivacySettings({ shouldHideReadMarks: false });
@@ -84,12 +85,11 @@ const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & Sta
           className={styles.closeButton}
           color="translucent"
           round
-          size="smaller"
+          size="tiny"
           onClick={handleClose}
-          ariaLabel="Close"
-        >
-          <Icon name="close" />
-        </Button>
+          ariaLabel={lang('Close')}
+          iconName="close"
+        />
         <AnimatedIconWithPreview
           tgsUrl={isReadDate ? LOCAL_TGS_URLS.ReadTime : LOCAL_TGS_URLS.LastSeen}
           size={84}
@@ -102,15 +102,11 @@ const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & Sta
         </h2>
         <p className={styles.desc}>
           {renderText(
-            lang(
-              isReadDate ? 'PremiumReadText1' : 'PremiumLastSeenText1Locked',
-              userName,
-            ),
+            lang(isReadDate ? 'PremiumReadText1' : 'PremiumLastSeenText1Locked', { user: userName }),
             ['simple_markdown'],
           )}
         </p>
         <Button
-          size="smaller"
           onClick={isReadDate ? handleShowReadTime : handleShowLastSeen}
           className={styles.button}
         >
@@ -120,13 +116,12 @@ const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & Sta
         <h2 className={styles.header}>{lang('PremiumReadHeader2')}</h2>
         <p className={styles.desc}>
           {renderText(
-            lang(isReadDate ? 'PremiumReadText2' : 'PremiumLastSeenText2', userName),
+            lang(isReadDate ? 'PremiumReadText2' : 'PremiumLastSeenText2', { user: userName }),
             ['simple_markdown'],
           )}
         </p>
         <Button
           withPremiumGradient
-          size="smaller"
           onClick={handleOpenPremium}
           className={styles.button}
         >
@@ -138,7 +133,7 @@ const PrivacySettingsNoticeModal = ({ isOpen, isReadDate, user }: OwnProps & Sta
 };
 
 export default memo(
-  withGlobal<OwnProps>((global): StateProps => {
+  withGlobal<OwnProps>((global): Complete<StateProps> => {
     const { chatId, isReadDate } = selectTabState(global).privacySettingsNoticeModal || {};
     const user = chatId ? selectUser(global, chatId) : undefined;
 

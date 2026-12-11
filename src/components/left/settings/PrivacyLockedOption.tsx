@@ -1,7 +1,9 @@
-import React, { memo } from '../../../lib/teact/teact';
+import { memo } from '../../../lib/teact/teact';
 import { getActions } from '../../../global';
 
-import useOldLang from '../../../hooks/useOldLang';
+import buildClassName from '../../../util/buildClassName';
+
+import useLang from '../../../hooks/useLang';
 
 import Icon from '../../common/icons/Icon';
 
@@ -9,19 +11,24 @@ import styles from './PrivacyLockedOption.module.scss';
 
 type OwnProps = {
   label: string;
+  isChecked?: boolean;
 };
 
-function PrivacyLockedOption({ label }: OwnProps) {
-  const lang = useOldLang();
+function PrivacyLockedOption({ label, isChecked }: OwnProps) {
   const { showNotification } = getActions();
+
+  const lang = useLang();
 
   return (
     <div
-      className={styles.contactsAndPremiumOptionTitle}
+      className={buildClassName(
+        styles.root,
+        isChecked && styles.checked,
+      )}
       onClick={() => showNotification({ message: lang('OptionPremiumRequiredMessage') })}
     >
       <span>{label}</span>
-      <Icon name="lock-badge" className={styles.lockIcon} />
+      <Icon name="lock-filled" className={styles.lockIcon} />
     </div>
   );
 }

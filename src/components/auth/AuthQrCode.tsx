@@ -11,6 +11,9 @@ import { selectSharedSettings } from '../../global/selectors/sharedState';
 import buildClassName from '../../util/buildClassName';
 import { loadAndChangeLanguage } from '../../util/localization';
 import { createStyledQrCode } from '../../util/qrCode/buildStyledQrCode';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
 import { LOCAL_TGS_URLS } from '../common/helpers/animatedAssets';
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
@@ -26,6 +29,7 @@ import useMultiaccountInfo from '../../hooks/useMultiaccountInfo';
 import AnimatedIcon from '../common/AnimatedIcon';
 import Button from '../ui/Button';
 import Loading from '../ui/Loading';
+/* <-- NREACH CODE END --> */
 
 type StateProps = {
   auth: GlobalState['auth'];
@@ -146,6 +150,9 @@ const AuthCode = ({
         />
       )}
       <div className="auth-form qr">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <div className="qr-outer">
           <div
             className={buildClassName('qr-inner', transitionClassNames)}
@@ -167,7 +174,9 @@ const AuthCode = ({
           </div>
           {!isQrMounted && <div className="qr-loading"><Loading /></div>}
         </div>
-        <h1>{lang('LoginQRTitle')}</h1>
+        {/* <-- NREACH CODE START --> */}
+        <h1>Connect Telegram to nReach</h1>
+        {/* <-- NREACH CODE END --> */}
         <ol>
           <li><span>{lang('LoginQRHelp1')}</span></li>
           <li><span>{lang('LoginQRHelp2', undefined, { withNodes: true, withMarkdown: true })}</span></li>
@@ -188,6 +197,9 @@ const AuthCode = ({
             {continueText}
           </Button>
         )}
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

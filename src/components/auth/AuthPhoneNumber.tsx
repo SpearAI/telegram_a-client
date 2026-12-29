@@ -13,6 +13,9 @@ import preloadFonts from '../../util/fonts';
 import { loadAndChangeLanguage } from '../../util/localization';
 import { getAccountSlotUrl } from '../../util/multiaccount';
 import { formatPhoneNumber, getCountryCodeByIso, getCountryFromPhoneNumber } from '../../util/phoneNumber';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
 
@@ -28,6 +31,7 @@ import InputText from '../ui/InputText';
 import Loading from '../ui/Loading';
 import CountryCodeInput from './CountryCodeInput';
 
+/* <-- NREACH CODE END --> */
 import monkeyPath from '../../assets/monkey.svg';
 
 type StateProps = {
@@ -255,9 +259,16 @@ const AuthPhoneNumber = ({
         />
       )}
       <div className="auth-form">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <div id="logo" />
-        <h1>{lang('AuthTitle')}</h1>
-        <p className="note">{lang('StartText')}</p>
+        {/* <-- NREACH CODE START --> */}
+        <h1>Connect Telegram to nReach</h1>
+        <p className="note">
+          Sign in with your phone number to link your Telegram account with nReach CRM.
+        </p>
+        {/* <-- NREACH CODE END --> */}
         <form className="form" action="" onSubmit={handleSubmit}>
           <CountryCodeInput
             id="sign-in-phone-code"
@@ -322,6 +333,9 @@ const AuthPhoneNumber = ({
             </Button>
           )}
         </form>
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

@@ -7,6 +7,9 @@ import type { GlobalState } from '../../global/types';
 
 import { IS_TOUCH_ENV } from '../../util/browser/windowEnvironment';
 import { pick } from '../../util/iteratees';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
 
 import useHistoryBack from '../../hooks/useHistoryBack';
 import useLang from '../../hooks/useLang';
@@ -15,6 +18,7 @@ import Icon from '../common/icons/Icon';
 import TrackingMonkey from '../common/TrackingMonkey';
 import InputText from '../ui/InputText';
 import Loading from '../ui/Loading';
+/* <-- NREACH CODE END --> */
 
 type StateProps = {
   auth: GlobalState['auth'];
@@ -89,6 +93,9 @@ const AuthCode = ({
   return (
     <div id="auth-code-form" className="custom-scroll">
       <div className="auth-form">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <TrackingMonkey
           code={code}
           codeLength={CODE_LENGTH}
@@ -125,6 +132,9 @@ const AuthCode = ({
           inputMode="numeric"
         />
         {isLoading && <Loading />}
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

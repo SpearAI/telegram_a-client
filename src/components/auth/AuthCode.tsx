@@ -10,6 +10,7 @@ import { pick } from '../../util/iteratees';
 /* <-- NREACH CODE START --> */
 import NReachAuthFooter from '../../nreach/NReachAuthFooter';
 import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 
 import useHistoryBack from '../../hooks/useHistoryBack';
 import useLang from '../../hooks/useLang';
@@ -18,7 +19,6 @@ import Icon from '../common/icons/Icon';
 import TrackingMonkey from '../common/TrackingMonkey';
 import InputText from '../ui/InputText';
 import Loading from '../ui/Loading';
-/* <-- NREACH CODE END --> */
 
 type StateProps = {
   auth: GlobalState['auth'];

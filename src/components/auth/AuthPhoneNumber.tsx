@@ -16,6 +16,7 @@ import { formatPhoneNumber, getCountryCodeByIso, getCountryFromPhoneNumber } fro
 /* <-- NREACH CODE START --> */
 import NReachAuthFooter from '../../nreach/NReachAuthFooter';
 import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
 
@@ -31,7 +32,6 @@ import InputText from '../ui/InputText';
 import Loading from '../ui/Loading';
 import CountryCodeInput from './CountryCodeInput';
 
-/* <-- NREACH CODE END --> */
 import monkeyPath from '../../assets/monkey.svg';
 
 type StateProps = {
@@ -263,12 +263,8 @@ const AuthPhoneNumber = ({
         <NReachAuthHeader />
         {/* <-- NREACH CODE END --> */}
         <div id="logo" />
-        {/* <-- NREACH CODE START --> */}
-        <h1>Connect Telegram to nReach</h1>
-        <p className="note">
-          Sign in with your phone number to link your Telegram account with nReach CRM.
-        </p>
-        {/* <-- NREACH CODE END --> */}
+        <h1>{lang('AuthTitle')}</h1>
+        <p className="note">{lang('StartText')}</p>
         <form className="form" action="" onSubmit={handleSubmit}>
           <CountryCodeInput
             id="sign-in-phone-code"

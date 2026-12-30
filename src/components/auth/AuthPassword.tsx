@@ -7,12 +7,12 @@ import { pick } from '../../util/iteratees';
 /* <-- NREACH CODE START --> */
 import NReachAuthFooter from '../../nreach/NReachAuthFooter';
 import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 
 import useLang from '../../hooks/useLang';
 
 import PasswordForm from '../common/PasswordForm';
 import MonkeyPassword from '../common/PasswordMonkey';
-/* <-- NREACH CODE END --> */
 
 type StateProps = {
   auth: GlobalState['auth'];

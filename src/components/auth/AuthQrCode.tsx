@@ -14,6 +14,7 @@ import { createStyledQrCode } from '../../util/qrCode/buildStyledQrCode';
 /* <-- NREACH CODE START --> */
 import NReachAuthFooter from '../../nreach/NReachAuthFooter';
 import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 import { LOCAL_TGS_URLS } from '../common/helpers/animatedAssets';
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
@@ -29,7 +30,6 @@ import useMultiaccountInfo from '../../hooks/useMultiaccountInfo';
 import AnimatedIcon from '../common/AnimatedIcon';
 import Button from '../ui/Button';
 import Loading from '../ui/Loading';
-/* <-- NREACH CODE END --> */
 
 type StateProps = {
   auth: GlobalState['auth'];
@@ -174,9 +174,7 @@ const AuthCode = ({
           </div>
           {!isQrMounted && <div className="qr-loading"><Loading /></div>}
         </div>
-        {/* <-- NREACH CODE START --> */}
-        <h1>Connect Telegram to nReach</h1>
-        {/* <-- NREACH CODE END --> */}
+        <h1>{lang('LoginQRTitle')}</h1>
         <ol>
           <li><span>{lang('LoginQRHelp1')}</span></li>
           <li><span>{lang('LoginQRHelp2', undefined, { withNodes: true, withMarkdown: true })}</span></li>

@@ -4,6 +4,10 @@ import { getActions, withGlobal } from '../../global';
 import type { GlobalState } from '../../global/types';
 
 import { pick } from '../../util/iteratees';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 
 import useLang from '../../hooks/useLang';
 
@@ -34,6 +38,9 @@ const AuthPassword = ({
   return (
     <div id="auth-password-form" className="custom-scroll">
       <div className="auth-form">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <MonkeyPassword isPasswordVisible={showPassword} />
         <h1>{lang('LoginHeaderPassword')}</h1>
         <p className="note">{lang('LoginEnterPasswordDescription')}</p>
@@ -46,6 +53,9 @@ const AuthPassword = ({
           onChangePasswordVisibility={handleChangePasswordVisibility}
           onSubmit={handleSubmit}
         />
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

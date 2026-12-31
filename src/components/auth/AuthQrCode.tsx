@@ -11,6 +11,10 @@ import { selectSharedSettings } from '../../global/selectors/sharedState';
 import buildClassName from '../../util/buildClassName';
 import { loadAndChangeLanguage } from '../../util/localization';
 import { createStyledQrCode } from '../../util/qrCode/buildStyledQrCode';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 import { LOCAL_TGS_URLS } from '../common/helpers/animatedAssets';
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
@@ -146,6 +150,9 @@ const AuthCode = ({
         />
       )}
       <div className="auth-form qr">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <div className="qr-outer">
           <div
             className={buildClassName('qr-inner', transitionClassNames)}
@@ -188,6 +195,9 @@ const AuthCode = ({
             {continueText}
           </Button>
         )}
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

@@ -13,6 +13,10 @@ import preloadFonts from '../../util/fonts';
 import { loadAndChangeLanguage } from '../../util/localization';
 import { getAccountSlotUrl } from '../../util/multiaccount';
 import { formatPhoneNumber, getCountryCodeByIso, getCountryFromPhoneNumber } from '../../util/phoneNumber';
+/* <-- NREACH CODE START --> */
+import NReachAuthFooter from '../../nreach/NReachAuthFooter';
+import NReachAuthHeader from '../../nreach/NReachAuthHeader';
+/* <-- NREACH CODE END --> */
 import { navigateBack } from './helpers/backNavigation';
 import { getSuggestedLanguage } from './helpers/getSuggestedLanguage';
 
@@ -255,6 +259,9 @@ const AuthPhoneNumber = ({
         />
       )}
       <div className="auth-form">
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthHeader />
+        {/* <-- NREACH CODE END --> */}
         <div id="logo" />
         <h1>{lang('AuthTitle')}</h1>
         <p className="note">{lang('StartText')}</p>
@@ -322,6 +329,9 @@ const AuthPhoneNumber = ({
             </Button>
           )}
         </form>
+        {/* <-- NREACH CODE START --> */}
+        <NReachAuthFooter />
+        {/* <-- NREACH CODE END --> */}
       </div>
     </div>
   );

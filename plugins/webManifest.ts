@@ -46,13 +46,15 @@ export default function buildWebManifestPlugin({ id, isProductionApp }: Options)
 }
 
 function buildManifest(id: string | undefined, isProductionApp: boolean, icons: object[]) {
-  const name = isProductionApp ? 'Telegram Web' : 'Telegram Web Beta';
+  /* <-- NREACH CODE START --> */
+  const name = isProductionApp ? 'nReach Telegram' : 'nReach Telegram Beta';
 
   return JSON.stringify({
     id,
     name,
     short_name: name,
-    description: 'Telegram is a cloud-based mobile and desktop messaging app with a focus on security and speed.',
+    description: 'nReach Telegram CRM integration client. Connect your Telegram account to manage chats inside nReach.',
+    /* <-- NREACH CODE END --> */
     start_url: './',
     icons,
     share_target: {
